@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Box,
@@ -7,6 +7,8 @@ import {
   Code2,
   Cpu,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   FolderOpen,
   History,
@@ -16,13 +18,22 @@ import {
   Printer,
   RotateCcw,
   Ruler,
+  Scale,
   Sliders,
   Sparkles,
   Trash2,
+  Upload,
   Wand2,
+  Wrench,
 } from 'lucide-react'
 import { api } from '../api'
-import type { CADProject, CADTemplate, InstalledModel } from '../types'
+import type {
+  CADKernelStatus,
+  CADProject,
+  CADTemplate,
+  EngineeringMaterial,
+  InstalledModel,
+} from '../types'
 import { CadViewport3D } from './CadViewport3D'
 
 interface CadStudioPanelProps {
@@ -56,6 +67,15 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
   const [templates, setTemplates] = useState<CADTemplate[]>([])
   const [projects, setProjects] = useState<CADProject[]>([])
   const [activeProject, setActiveProject] = useState<CADProject | null>(null)
+  const [kernelStatus, setKernelStatus] = useState<CADKernelStatus | null>(null)
+  const [materials, setMaterials] = useState<EngineeringMaterial[]>([])
+  const [selectedMaterialId, setSelectedMaterialId] = useState<string>('aluminum_6061')
+  const [partNames, setPartNames] = useState<string[]>([])
+  const [hiddenParts, setHiddenParts] = useState<string[]>([])
+  const [opValue, setOpValue] = useState<number>(2.0)
+  const [applyingOp, setApplyingOp] = useState(false)
+  const [importingFile, setImportingFile] = useState(false)
+  const importInputRef = useRef<HTMLInputElement | null>(null)
 
   const [prompt, setPrompt] = useState('')
   const [refineMode, setRefineMode] = useState(false)
@@ -98,15 +118,24 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
       nextDraft[p.name] = p.value
     }
     setParamDraft(nextDraft)
+    setHiddenParts([])
+    setPartNames(proj.stats.part_names || [])
     setViewMode(proj.stats.has_3d ? '3d' : 'blueprint')
     setReloadNonce(Date.now())
   }
 
   const loadWorkspace = async () => {
     try {
-      const [tpls, projs] = await Promise.all([api.listCadTemplates(), api.listCadProjects()])
+      const [tpls, projs, ks, mats] = await Promise.all([
+        api.listCadTemplates(),
+        api.listCadProjects(),
+        api.getCadKernelStatus().catch(() => null),
+        api.listCadMaterials().catch(() => []),
+      ])
       setTemplates(tpls)
       setProjects(projs)
+      if (ks) setKernelStatus(ks)
+      if (mats.length) setMaterials(mats)
       if (!activeProject && projs.length > 0) {
         const full = await api.getCadProject(projs[0].id)
         syncProjectState(full)
@@ -248,7 +277,56 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
       setActiveProject(null)
       setEditorCode('')
       setParamDraft({})
+      setPartNames([])
+      setHiddenParts([])
     }
+  }
+
+  const handleImportCadFile = async (file: File | null) => {
+    if (!file) return
+    setImportingFile(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const imported = await api.importCadFile(file)
+      syncProjectState(imported)
+      setNotice(
+        `Imported "${file.name}" (${fmtDim(imported.stats.width_mm, units)} × ${fmtDim(imported.stats.depth_mm, units)} × ${fmtDim(imported.stats.height_mm, units)} ${units}).`,
+      )
+      setProjects(await api.listCadProjects())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'CAD file import failed')
+    } finally {
+      setImportingFile(false)
+      if (importInputRef.current) importInputRef.current.value = ''
+    }
+  }
+
+  const handleDirectOp = async (
+    op: string,
+    extra: Record<string, number | string> = {},
+    label?: string,
+  ) => {
+    if (!activeProject) return
+    setApplyingOp(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await api.applyCadDirectOp(activeProject.id, { op, ...extra })
+      syncProjectState(updated)
+      setNotice(`Applied Direct Op: ${label || op} → saved as new version snapshot.`)
+      setProjects(await api.listCadProjects())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Direct op '${op}' failed`)
+    } finally {
+      setApplyingOp(false)
+    }
+  }
+
+  const togglePartVisibility = (name: string) => {
+    setHiddenParts((prev) =>
+      prev.includes(name) ? prev.filter((p) => p !== name) : [...prev, name],
+    )
   }
 
   const templateCategories = ['All', ...Array.from(new Set(templates.map((t) => t.category || 'General')))]
@@ -276,7 +354,9 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                   Penelope CAD Studio
                 </h1>
                 <span className="rounded-full border border-cyan-400/35 bg-cyan-500/15 px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-cyan-200">
-                  Parametric 3D + 2D
+                  {kernelStatus?.opencascade_available
+                    ? `OpenCASCADE B-Rep v${kernelStatus.build123d_version || '0.14'} · STEP`
+                    : 'Parametric 3D + 2D'}
                 </span>
               </div>
             </div>
@@ -284,6 +364,23 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
 
           {/* Compact Engineering Options Bar */}
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".step,.stp,.stl,.obj"
+              className="hidden"
+              onChange={(e) => handleImportCadFile(e.target.files?.[0] || null)}
+            />
+            <button
+              type="button"
+              disabled={importingFile}
+              onClick={() => importInputRef.current?.click()}
+              title="Import external .STEP, .STP, .STL, or .OBJ CAD file"
+              className="flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
+            >
+              <Upload className="h-3 w-3" />
+              {importingFile ? 'Importing...' : 'Import STEP/STL'}
+            </button>
             <select
               value={designMode}
               disabled={generating}
@@ -516,6 +613,65 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                     </div>
                   </div>
 
+                  {/* Fusion 360 Direct Modeling Operations Strip */}
+                  {activeProject.stats.has_3d && viewMode === '3d' && (
+                    <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-white/8 bg-[#0c111e] px-2.5 py-1.5 text-[10.5px]">
+                      <span className="flex items-center gap-1 font-bold uppercase tracking-wider text-cyan-300">
+                        <Wrench className="h-3 w-3" />
+                        Modify:
+                      </span>
+                      <label className="flex items-center gap-1 text-slate-400" title="Fillet radius / Chamfer / Shell wall (mm)">
+                        <span>mm:</span>
+                        <input
+                          type="number"
+                          min={0.3}
+                          max={25}
+                          step={0.5}
+                          value={opValue}
+                          onChange={(e) => setOpValue(Math.max(0.3, Number(e.target.value) || 1.5))}
+                          className="w-12 rounded border border-white/12 bg-[#151c30] px-1 py-0.5 text-right font-mono text-[10.5px] text-cyan-200 outline-none"
+                        />
+                      </label>
+                      {(
+                        [
+                          { label: 'Fillet', op: 'fillet', extra: { radius: opValue } },
+                          { label: 'Chamfer', op: 'chamfer', extra: { length: opValue } },
+                          { label: 'Shell', op: 'shell', extra: { thickness: opValue } },
+                          { label: 'Mirror X', op: 'mirror', extra: { axis: 'x' } },
+                          { label: 'Scale +15%', op: 'scale', extra: { factor: 1.15 } },
+                          {
+                            label: 'Linear ×2',
+                            op: 'linear_pattern',
+                            extra: {
+                              count: 2,
+                              dx: Math.round(Math.max(activeProject.stats.width_mm * 1.15, 30)),
+                            },
+                          },
+                          {
+                            label: 'Radial ×4',
+                            op: 'circular_pattern',
+                            extra: { count: 4 },
+                          },
+                          {
+                            label: 'Center Bore',
+                            op: 'bore',
+                            extra: { radius: Math.max(opValue * 2, 3.0) },
+                          },
+                        ] as const
+                      ).map((item) => (
+                        <button
+                          key={item.label}
+                          type="button"
+                          disabled={applyingOp || generating}
+                          onClick={() => handleDirectOp(item.op, item.extra, item.label)}
+                          className="rounded-md border border-white/10 bg-[#151c30] px-2 py-0.5 font-medium text-slate-200 transition hover:border-cyan-400/50 hover:bg-cyan-500/15 hover:text-cyan-200 disabled:opacity-45"
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   {/* Active Canvas */}
                   {viewMode === '3d' && activeProject.stats.has_3d ? (
                     <CadViewport3D
@@ -527,6 +683,11 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                       }
                       reloadKey={reloadNonce}
                       title={activeProject.title}
+                      units={units}
+                      hiddenParts={hiddenParts}
+                      onPartsDetected={(detected) => {
+                        if (detected.length > 0) setPartNames(detected)
+                      }}
                     />
                   ) : viewMode === 'blueprint' ? (
                     <div className="overflow-hidden rounded-xl border border-cyan-500/25 bg-[#09111f] p-2">
@@ -583,32 +744,84 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                       ))}
                     </div>
 
-                    {activeProject.stats.has_3d && activeProject.stats.pla_grams && (
-                      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/8 bg-[#0c111e] px-2.5 py-1 text-[10.5px] text-slate-300">
-                        <Printer className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>
-                          PLA: <strong className="text-slate-100">{activeProject.stats.pla_grams}g</strong>
-                        </span>
-                        <span className="text-slate-600">·</span>
-                        <span>
-                          Est: <strong className="text-slate-100">${activeProject.stats.est_cost_usd?.toFixed(2)}</strong>
-                        </span>
-                        <span className="text-slate-600">·</span>
-                        <span className="flex items-center gap-1">
-                          <Clock className="h-3 w-3 text-sky-400" />
-                          {fmtPrintTime(activeProject.stats.est_print_min)}
-                        </span>
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-bold ${
-                            activeProject.stats.fits_256_bed
-                              ? 'bg-emerald-500/18 text-emerald-300'
-                              : 'bg-amber-500/20 text-amber-200'
-                          }`}
-                        >
-                          {activeProject.stats.fits_256_bed ? 'Fits 256mm Bed' : '>256mm Bed'}
-                        </span>
-                      </div>
-                    )}
+                    {activeProject.stats.has_3d && (() => {
+                      const activeMat =
+                        materials.find((m) => m.id === selectedMaterialId) || materials[0]
+                      const massG =
+                        (activeMat && activeProject.stats.material_masses_g?.[activeMat.id]) ??
+                        activeProject.stats.pla_grams ??
+                        0
+                      const matCost =
+                        activeMat && massG > 0
+                          ? (massG / 1000) * activeMat.cost_per_kg
+                          : activeProject.stats.est_cost_usd ?? 0
+                      const com = activeProject.stats.center_of_mass_mm
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-white/8 bg-[#0c111e] px-2.5 py-1 text-[10.5px] text-slate-300">
+                          <Scale className="h-3.5 w-3.5 text-cyan-400" />
+                          {materials.length > 0 && (
+                            <select
+                              value={selectedMaterialId}
+                              onChange={(e) => setSelectedMaterialId(e.target.value)}
+                              title="Engineering Material for Mass, Cost & Yield Analysis"
+                              className="rounded border border-white/12 bg-[#141b2e] px-1.5 py-0.5 text-[10.5px] font-semibold text-cyan-200 outline-none"
+                            >
+                              {materials.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <span>
+                            Mass:{' '}
+                            <strong className="text-slate-100">
+                              {massG >= 1000
+                                ? `${(massG / 1000).toFixed(2)} kg`
+                                : `${massG.toFixed(1)} g`}
+                            </strong>
+                          </span>
+                          <span className="text-slate-600">·</span>
+                          <span>
+                            Est: <strong className="text-slate-100">${matCost.toFixed(2)}</strong>
+                          </span>
+                          {activeMat && (
+                            <>
+                              <span className="text-slate-600">·</span>
+                              <span className="text-slate-400">
+                                Yield <strong className="text-slate-200">{activeMat.yield_mpa} MPa</strong>
+                              </span>
+                            </>
+                          )}
+                          {com && (
+                            <>
+                              <span className="text-slate-600">·</span>
+                              <span className="font-mono text-[10px] text-slate-400" title="Center of Mass (mm)">
+                                CoM [{com[0].toFixed(1)}, {com[1].toFixed(1)}, {com[2].toFixed(1)}]
+                              </span>
+                            </>
+                          )}
+                          {activeProject.stats.est_print_min ? (
+                            <>
+                              <span className="text-slate-600">·</span>
+                              <span className="flex items-center gap-1">
+                                <Clock className="h-3 w-3 text-sky-400" />
+                                {fmtPrintTime(activeProject.stats.est_print_min)}
+                              </span>
+                            </>
+                          ) : null}
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-bold ${
+                              activeProject.stats.fits_256_bed
+                                ? 'bg-emerald-500/18 text-emerald-300'
+                                : 'bg-amber-500/20 text-amber-200'
+                            }`}
+                          >
+                            {activeProject.stats.fits_256_bed ? 'Fits 256mm Bed' : '>256mm Bed'}
+                          </span>
+                        </div>
+                      )
+                    })()}
                   </div>
                 </>
               ) : (
@@ -665,9 +878,54 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
               </div>
 
               <div className="flex-1 overflow-y-auto p-3 text-xs">
-                {/* TAB 1: LIVE PARAMETRIC SLIDERS */}
+                {/* TAB 1: LIVE PARAMETRIC SLIDERS + PART VISIBILITY TREE */}
                 {inspectorTab === 'params' && (
                   <div className="space-y-3">
+                    {/* Fusion-style Part & Body Visibility Tree */}
+                    {activeProject?.stats.has_3d && partNames.length > 0 && (
+                      <div className="rounded-lg border border-white/8 bg-[#0c101c] p-2">
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-cyan-300">
+                            <Layers className="h-3 w-3" />
+                            Bodies / Parts ({partNames.length})
+                          </span>
+                          {hiddenParts.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setHiddenParts([])}
+                              className="text-[10px] font-semibold text-cyan-300 hover:text-cyan-200"
+                            >
+                              Show All
+                            </button>
+                          )}
+                        </div>
+                        <div className="space-y-1">
+                          {partNames.map((pname) => {
+                            const isHidden = hiddenParts.includes(pname)
+                            return (
+                              <button
+                                key={pname}
+                                type="button"
+                                onClick={() => togglePartVisibility(pname)}
+                                className={`flex w-full items-center justify-between rounded-md px-2 py-1 text-[11px] transition ${
+                                  isHidden
+                                    ? 'bg-white/3 text-slate-500 line-through'
+                                    : 'bg-[#141a2c] text-slate-200 hover:bg-[#1a2238]'
+                                }`}
+                              >
+                                <span className="truncate font-mono">{pname}</span>
+                                {isHidden ? (
+                                  <EyeOff className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                                ) : (
+                                  <Eye className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                                )}
+                              </button>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    )}
+
                     {activeProject?.parameters && activeProject.parameters.length > 0 ? (
                       <>
                         <div className="flex items-center justify-between">

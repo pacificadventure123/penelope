@@ -424,10 +424,34 @@ export interface CADStats {
   watertight: boolean
   connected_components?: number
   material_parts?: number
+  part_names?: string[]
+  has_step?: boolean
+  center_of_mass_mm?: [number, number, number]
+  inertia_diag?: [number, number, number]
+  material_masses_g?: Record<string, number>
   pla_grams?: number
   est_cost_usd?: number
   est_print_min?: number
   fits_256_bed?: boolean
+}
+
+export interface EngineeringMaterial {
+  id: string
+  name: string
+  density_g_cm3: number
+  yield_mpa: number
+  cost_per_kg: number
+  infill_factor: number
+  category: string
+}
+
+export interface CADKernelStatus {
+  opencascade_available: boolean
+  kernel_name: string
+  build123d_version: string
+  formats_export: string[]
+  formats_import: string[]
+  capabilities: string[]
 }
 
 export interface CADParameter {
