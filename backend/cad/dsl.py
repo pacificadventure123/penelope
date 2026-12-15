@@ -10,6 +10,25 @@ import ezdxf
 import manifold3d as mf
 import numpy as np
 import trimesh
+from trimesh.visual.material import PBRMaterial
+
+
+CAD_MATERIALS: dict[str, dict[str, Any]] = {
+    "paint": {"rgba": [220, 38, 38, 255], "metallic": 0.55, "roughness": 0.22},
+    "paint_red": {"rgba": [220, 38, 38, 255], "metallic": 0.55, "roughness": 0.22},
+    "paint_blue": {"rgba": [37, 99, 235, 255], "metallic": 0.58, "roughness": 0.22},
+    "paint_emerald": {"rgba": [16, 185, 129, 255], "metallic": 0.52, "roughness": 0.24},
+    "paint_silver": {"rgba": [203, 213, 225, 255], "metallic": 0.78, "roughness": 0.20},
+    "paint_orange": {"rgba": [249, 115, 22, 255], "metallic": 0.50, "roughness": 0.24},
+    "paint_black": {"rgba": [24, 24, 27, 255], "metallic": 0.45, "roughness": 0.26},
+    "rubber": {"rgba": [28, 30, 36, 255], "metallic": 0.02, "roughness": 0.88},
+    "alloy": {"rgba": [214, 222, 232, 255], "metallic": 0.88, "roughness": 0.22},
+    "chrome": {"rgba": [235, 242, 250, 255], "metallic": 0.96, "roughness": 0.10},
+    "glass": {"rgba": [18, 28, 46, 255], "metallic": 0.25, "roughness": 0.08},
+    "carbon": {"rgba": [36, 40, 48, 255], "metallic": 0.35, "roughness": 0.42},
+    "headlight": {"rgba": [248, 250, 255, 255], "metallic": 0.10, "roughness": 0.12, "emissive": [0.85, 0.92, 1.0]},
+    "taillight": {"rgba": [239, 45, 45, 255], "metallic": 0.15, "roughness": 0.16, "emissive": [0.95, 0.12, 0.12]},
+}
 
 
 class CADSecurityError(RuntimeError):
@@ -93,6 +112,7 @@ class PenelopeCAD:
     def __init__(self) -> None:
         self._result: Solid | None = None
         self._parts: list[Solid] = []
+        self._labeled_parts: list[tuple[str, str, Solid]] = []  # (name, material, solid)
         self._entities_2d: list[dict[str, Any]] = []
         self._title: str = "Penelope CAD Model"
 
@@ -105,9 +125,22 @@ class PenelopeCAD:
         self._result = solid
         return solid
 
-    def add(self, solid: Solid) -> Solid:
-        if isinstance(solid, Solid):
-            self._parts.append(solid)
+    def add(self, solid: Solid, material: str = "paint", name: str = "") -> Solid:
+        return self.part(solid, material=material, name=name)
+
+    def part(self, solid: Solid, material: str = "paint", name: str = "") -> Solid:
+        """
+        Registers a semantic colored/PBR solid part (e.g., material='paint'|'rubber'|'alloy'|'glass'|'headlight'|'taillight'|'carbon'|'chrome').
+        All registered parts automatically combine into BOTH the single watertight STL and the multi-material PBR GLB preview!
+        """
+        if not isinstance(solid, Solid):
+            raise CADExecutionError("cad.part() expects a Solid object.")
+        mat_key = str(material or "paint").strip().lower()
+        if mat_key not in CAD_MATERIALS:
+            mat_key = "paint"
+        part_name = str(name or f"{mat_key}_{len(self._labeled_parts) + 1}")
+        self._parts.append(solid)
+        self._labeled_parts.append((part_name, mat_key, solid))
         return solid
 
     # --- 3D Primitives ---
@@ -406,6 +439,55 @@ class PenelopeCAD:
             spoke_parts.append(sp)
 
         return self.union(*spoke_parts).rotate(90, 0, 0)
+
+    def add_wheel(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        outer_r: float = 13.5,
+        width: float = 9.5,
+        *,
+        rim_r: float | None = None,
+        spokes: int = 5,
+    ) -> Solid:
+        """
+        Adds a multi-material wheel at (x, y, z): matte dark 'rubber' tire + metallic 'alloy' multi-spoke rim & hub.
+        Registers both parts for PBR GLB preview and returns the combined watertight Solid.
+        """
+        r_out = max(4.0, float(outer_r))
+        w = max(3.0, float(width))
+        r_rim = float(rim_r) if rim_r is not None else r_out * 0.64
+        r_hub = r_rim * 0.34
+        bev = min(w * 0.18, r_out * 0.14)
+        mid_w = max(1.0, w - 2.0 * bev)
+
+        tire_mid = self.cylinder(radius=r_out, height=mid_w, segments=48, center=True)
+        sh_top = self.cone(r_out, r_out - bev * 0.7, bev, segments=48, center=True).translate(0, 0, (mid_w + bev) / 2.0)
+        sh_bot = self.cone(r_out - bev * 0.7, r_out, bev, segments=48, center=True).translate(0, 0, -(mid_w + bev) / 2.0)
+        tire_outer = tire_mid + sh_top + sh_bot
+        tire_inner_cut = self.cylinder(radius=r_rim * 0.96, height=w + 2.0, segments=40, center=True)
+        tire = (tire_outer - tire_inner_cut).rotate(90, 0, 0).translate(x, y, z)
+
+        rim_barrel = (
+            self.cylinder(radius=r_rim + 0.4, height=w * 0.76, segments=40, center=True)
+            - self.cylinder(radius=r_rim * 0.80, height=w * 0.90, segments=36, center=True)
+        )
+        hub = self.cylinder(radius=r_hub, height=w * 0.86, segments=28, center=True)
+        rim_parts: list[Solid] = [rim_barrel, hub]
+        n_sp = max(3, min(int(spokes), 10))
+        spoke_len = r_rim * 0.92
+        spoke_w = max(1.3, r_rim * 0.19)
+        spoke_h = w * 0.68
+        for i in range(n_sp):
+            ang = i * (360.0 / n_sp)
+            sp = self.box(spoke_len, spoke_w, spoke_h, center=True).translate(spoke_len / 2.0, 0, 0).rotate(0, 0, ang)
+            rim_parts.append(sp)
+        alloy_rim = self.union(*rim_parts).rotate(90, 0, 0).translate(x, y, z)
+
+        self.part(tire, material="rubber", name=f"tire_{len(self._labeled_parts) + 1}")
+        self.part(alloy_rim, material="alloy", name=f"rim_{len(self._labeled_parts) + 1}")
+        return tire + alloy_rim
 
     # --- Functional Transforms & Booleans ---
 
@@ -722,6 +804,7 @@ class CADBuildArtifact:
     title: str
     stl_bytes: bytes | None
     obj_bytes: bytes | None
+    glb_bytes: bytes | None
     dxf_bytes: bytes
     blueprint_svg: str
     stats: dict[str, Any]
@@ -778,17 +861,21 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
     solid: Solid | None = cad._result
     if solid is None and isinstance(env.get("result"), Solid):
         solid = env["result"]
-    if solid is None and cad._parts:
+    if solid is not None and cad._parts:
+        # Ensure parts registered via cad.part() / cad.add_wheel() are never dropped from STL!
+        solid = cad.union(solid, *cad._parts)
+    elif solid is None and cad._parts:
         solid = cad.union(*cad._parts)
 
     if solid is None and not cad._entities_2d:
         raise CADExecutionError(
-            "CAD script did not produce a 3D solid or 2D drawing. Call `cad.set_result(solid)` or assign `result = solid`."
+            "CAD script did not produce a 3D solid or 2D drawing. Call `cad.set_result(solid)` or `cad.part(solid)`."
         )
 
     mesh: trimesh.Trimesh | None = None
     stl_bytes: bytes | None = None
     obj_bytes: bytes | None = None
+    glb_bytes: bytes | None = None
     stats: dict[str, Any] = {
         "has_3d": False,
         "has_2d": len(cad._entities_2d) > 0,
@@ -800,6 +887,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         "vertices": 0,
         "volume_cm3": 0.0,
         "watertight": False,
+        "material_parts": 0,
     }
 
     if solid is not None:
@@ -808,11 +896,58 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         bmin = mesh.bounds[0]
         cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
         cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
-        mesh.apply_translation([-cx, -cy, -float(bmin[2])])
+        shift = np.array([-cx, -cy, -float(bmin[2])], dtype=np.float64)
+        mesh.apply_translation(shift)
 
         stl_bytes = bytes(mesh.export(file_type="stl"))
         obj_raw = mesh.export(file_type="obj")
         obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+
+        # Build multi-material PBR GLB scene (group parts by semantic material)
+        scene = trimesh.Scene()
+        labeled_to_export = list(cad._labeled_parts)
+        # If the user also passed an unlabeled cad.set_result(body), include it as 'paint'!
+        if cad._result is not None and not any(s is cad._result for _, _, s in labeled_to_export):
+            labeled_to_export.insert(0, ("body_main", "paint", cad._result))
+
+        if labeled_to_export:
+            by_mat: dict[str, list[Solid]] = {}
+            for _, mat_key, p_solid in labeled_to_export:
+                by_mat.setdefault(mat_key, []).append(p_solid)
+            for mat_key, solids_list in by_mat.items():
+                try:
+                    grouped_solid = cad.union(*solids_list) if len(solids_list) > 1 else solids_list[0]
+                    pm = grouped_solid.to_trimesh()
+                    pm.apply_translation(shift)
+                    m_spec = CAD_MATERIALS.get(mat_key, CAD_MATERIALS["paint"])
+                    pbr = PBRMaterial(
+                        name=mat_key,
+                        baseColorFactor=m_spec["rgba"],
+                        metallicFactor=float(m_spec["metallic"]),
+                        roughnessFactor=float(m_spec["roughness"]),
+                        emissiveFactor=m_spec.get("emissive"),
+                    )
+                    pm.visual = trimesh.visual.TextureVisuals(material=pbr)
+                    scene.add_geometry(pm, node_name=mat_key, geom_name=mat_key)
+                except Exception:
+                    continue
+        if len(scene.geometry) == 0:
+            pm = mesh.copy()
+            m_spec = CAD_MATERIALS["paint"]
+            pm.visual = trimesh.visual.TextureVisuals(
+                material=PBRMaterial(
+                    name="paint",
+                    baseColorFactor=m_spec["rgba"],
+                    metallicFactor=float(m_spec["metallic"]),
+                    roughnessFactor=float(m_spec["roughness"]),
+                )
+            )
+            scene.add_geometry(pm, node_name="paint", geom_name="paint")
+
+        try:
+            glb_bytes = bytes(scene.export(file_type="glb"))
+        except Exception:
+            glb_bytes = None
 
         size = mesh.bounds[1] - mesh.bounds[0]
         stats.update(
@@ -825,6 +960,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
                 "vertices": int(len(mesh.vertices)),
                 "volume_cm3": round(abs(float(mesh.volume)) / 1000.0, 2),
                 "watertight": bool(mesh.is_watertight),
+                "material_parts": len(scene.geometry),
             }
         )
 
@@ -833,6 +969,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         title=cad._title,
         stl_bytes=stl_bytes,
         obj_bytes=obj_bytes,
+        glb_bytes=glb_bytes,
         dxf_bytes=dxf_bytes,
         blueprint_svg=blueprint_svg,
         stats=stats,

@@ -21,57 +21,74 @@ CAD_TEMPLATES: dict[str, dict[str, str]] = {
     "toy_car": {
         "title": "Parametric Toy Car (120mm)",
         "prompt": "Design a sleek 120mm 3D-printable toy car with sculpted cabin, 4 wheels with hub rims, wheel arches, and headlights.",
-        "code": """# Parametric Toy Car — All dimensions in millimeters (mm)
-cad.set_title("Parametric Toy Car (120mm)")
+        "code": """# Parametric Sports Car (140mm) — Multi-Material PBR + Watertight 3D Print STL
+cad.set_title("Parametric Toy Car (140mm)")
 
-length = 120.0
-width = 56.0
-body_h = 22.0
-wheel_r = 14.0
-wheel_w = 10.0
-axle_r = 3.5
+wheel_r = 13.5
+wheel_w = 9.5
+track = 58.0
+wb = 84.0
 
-# Sculpted side profile extruded across car width
-profile = [
-    (-60, 10), (60, 10), (58, 24), (36, 30),
-    (18, 46), (-22, 46), (-42, 30), (-58, 27),
-]
-body = cad.extrude_polygon(profile, width - 10, center=True).rotate(90, 0, 0)
+# Smooth lofted aerodynamic sports car body (X = length, Y = width, Z = height)
+body = cad.loft_profile([
+    (-70, 52, 9, 24, 0.90),
+    (-56, 62, 8, 28, 0.88),
+    (-32, 64, 8, 39, 0.68),
+    (-6,  64, 8, 41, 0.66),
+    (16,  62, 8, 36, 0.72),
+    (36,  62, 8, 24, 0.86),
+    (56,  58, 8, 20, 0.88),
+    (70,  46, 9, 15, 0.92),
+], ring_points=32)
 
-# Wheel arch cutouts
-arch = cad.cylinder(radius=wheel_r + 3.0, height=width + 6.0, center=True).rotate(90, 0, 0)
-body = body - arch.translate(34, 0, 14) - arch.translate(-34, 0, 14)
+# Cut clean wheel arches
+arch = cad.cylinder(radius=wheel_r + 2.6, height=track + 20.0, center=True).rotate(90, 0, 0)
+body = body - arch.translate(wb / 2.0, 0, wheel_r) - arch.translate(-wb / 2.0, 0, wheel_r)
 
-# Windshield & side window recesses
-windshield = cad.box(16, width - 18, 12, center=True).rotate(0, 38, 0).translate(23, 0, 36)
-body = body - windshield
+# Lower floor pan & axles linking wheels to body (100% single watertight solid!)
+floor_pan = cad.beveled_box(112, 46, 6, bevel=1.5).translate(0, 0, 10.5)
+axle = cad.cylinder(radius=3.5, height=track + 2.0, center=True).rotate(90, 0, 0)
+chassis = floor_pan + axle.translate(wb / 2.0, 0, wheel_r) + axle.translate(-wb / 2.0, 0, wheel_r)
 
-# Rear spoiler
-spoiler_wing = cad.rounded_box(12, width - 12, 4, r=1.5).translate(-54, 0, 34)
-strut = cad.box(5, 4, 10).translate(-54, 0, 29)
-body = body + spoiler_wing + strut.translate(0, -16, 0) + strut.translate(0, 16, 0)
+# Tinted cabin windshield & side glass greenhouse inlay
+glass = cad.loft_profile([
+    (-34, 52, 26, 38.5, 0.70),
+    (-6,  54, 27, 40.5, 0.68),
+    (18,  52, 25, 35.5, 0.74),
+    (28,  48, 22, 27.5, 0.80),
+], ring_points=24)
 
-# Front headlights
-lamp = cad.cylinder(radius=4.5, height=4.0, center=True).rotate(0, 90, 0)
-body = body + lamp.translate(59, -15, 20) + lamp.translate(59, 15, 20)
+# Carbon-fiber rear spoiler with dual vertical struts anchored into deck
+wing = cad.beveled_box(11, 56, 3.2, bevel=0.8).rotate(0, -8, 0).translate(-64, 0, 32.5)
+strut = cad.box(6, 3.5, 11).translate(-62, 0, 26.5)
+spoiler = wing + strut.translate(0, -17, 0) + strut.translate(0, 17, 0)
 
-# Axles & 4 wheels with recessed rims
-axle = cad.cylinder(radius=axle_r, height=width + 4.0, center=True).rotate(90, 0, 0)
-wheel_tire = cad.cylinder(radius=wheel_r, height=wheel_w, center=True).rotate(90, 0, 0)
-wheel_rim = cad.cylinder(radius=wheel_r * 0.55, height=wheel_w + 1.5, center=True).rotate(90, 0, 0)
-wheel_hub = cad.cylinder(radius=wheel_r * 0.25, height=wheel_w + 2.0, center=True).rotate(90, 0, 0)
-wheel = (wheel_tire - wheel_rim) + wheel_hub
+# Front grille & rear diffuser
+grille = cad.beveled_box(4, 30, 6.5, bevel=1.0).translate(69.2, 0, 11.5)
+diffuser = cad.beveled_box(6, 40, 5.5, bevel=1.0).translate(-68.5, 0, 10.5)
 
-wheels = cad.union(
-    axle.translate(34, 0, 14),
-    axle.translate(-34, 0, 14),
-    wheel.translate(34, width / 2.0, 14),
-    wheel.translate(34, -width / 2.0, 14),
-    wheel.translate(-34, width / 2.0, 14),
-    wheel.translate(-34, -width / 2.0, 14),
-)
+# Side mirrors attached by stalks into cabin sides
+m_stalk = cad.box(4, 7, 2.5)
+m_cap = cad.beveled_box(6, 5.5, 4, bevel=1.0)
+mirror_l = m_stalk.translate(18, 30, 28) + m_cap.translate(17, 33.5, 29)
+mirror_r = m_stalk.translate(18, -30, 28) + m_cap.translate(17, -33.5, 29)
 
-cad.set_result(body + wheels)
+# Glowing LED headlights & taillights
+hl = cad.beveled_box(4.5, 10, 4.2, bevel=1.0).translate(68.2, 0, 16.5)
+tl = cad.beveled_box(4.0, 14, 3.6, bevel=0.9).translate(-69.0, 0, 21.0)
+
+# Register semantic PBR parts (exports both multi-color GLB and unified watertight STL!)
+cad.part(body + mirror_l + mirror_r, material="paint", name="car_body")
+cad.part(chassis + spoiler + grille + diffuser, material="carbon", name="trim_chassis")
+cad.part(glass, material="glass", name="greenhouse")
+cad.part(hl.translate(0, 17, 0) + hl.translate(0, -17, 0), material="headlight", name="headlights")
+cad.part(tl.translate(0, 16, 0) + tl.translate(0, -16, 0), material="taillight", name="taillights")
+
+# 4 detailed multi-material wheels (dark rubber tires + brushed alloy 5-spoke rims)
+cad.add_wheel(wb / 2.0, track / 2.0, wheel_r, outer_r=wheel_r, width=wheel_w, spokes=5)
+cad.add_wheel(wb / 2.0, -track / 2.0, wheel_r, outer_r=wheel_r, width=wheel_w, spokes=5)
+cad.add_wheel(-wb / 2.0, track / 2.0, wheel_r, outer_r=wheel_r, width=wheel_w, spokes=5)
+cad.add_wheel(-wb / 2.0, -track / 2.0, wheel_r, outer_r=wheel_r, width=wheel_w, spokes=5)
 """,
     },
     "l_bracket": {
@@ -161,7 +178,11 @@ Available API:
   - `cad.loft_profile(stations, ring_points=28)` — BEST for smooth curved vehicle bodies, hoods, cabins, fenders, and housings!
     Each station is `(x, width, z_bot, z_top, top_width_ratio)` sorted along X.
     Example sports car body: 7+ stations along X from `-70` (rear) to `+70` (front nose), smoothly varying width, `z_bot` (ground clearance ~7-9mm), `z_top` (hood ~22mm, cabin roof ~41mm, rear deck ~27mm), and `top_width_ratio` (`0.88` at fenders, `0.68` at cabin).
-  - `cad.wheel(outer_r=14.0, width=10.0, spokes=5)` — Detailed 3D wheel with beveled tire, recessed rim, multi-spoke alloy star & hub, ALREADY oriented along Y (rolling along X)! Place at `(±wheelbase/2, ±track/2, outer_r)` so the tire bottom touches `z = 0`.
+  - `cad.add_wheel(x, y, z, outer_r=13.5, width=9.5, spokes=5)` — BEST way to add wheels! Automatically registers BOTH a matte dark `rubber` beveled tire AND metallic `alloy` multi-spoke rim at `(x, y, z)`, oriented along Y (rolling along X) so `z = outer_r` touches `z = 0`.
+  - `cad.part(solid, material="paint", name="body")` — ALWAYS register major components with semantic PBR materials so Penelope renders a realistic multi-material showroom 3D GLB preview AND merges everything automatically into 1 watertight `.stl`!
+    Supported materials: `"paint"`, `"rubber"`, `"alloy"`, `"chrome"`, `"glass"`, `"carbon"`, `"headlight"`, `"taillight"`.
+    If you use `cad.part(...)` and `cad.add_wheel(...)`, you do NOT even need to call `cad.set_result(...)` (all parts auto-union into the final watertight STL!).
+  - `cad.wheel(outer_r=14.0, width=10.0, spokes=5)` — Single-solid wheel helper if you need to union manually.
   - `cad.beveled_box(w, d, h, bevel=2.0, center=True)` — Smoothly chamfered box (w along X, d along Y, h along Z).
   - `cad.box(w, d, h, center=True)`
   - `cad.rounded_box(w, d, h, r=3.0, center=True)`
@@ -185,11 +206,14 @@ Available API:
 - Finalize: ALWAYS end with `cad.set_result(final_solid)` for 3D models.
 
 CRITICAL ENGINEERING RULES:
-1. Honor the user's exact requested dimensions (e.g., if they ask for 140mm length, make total X span ~140mm, width ~64mm, height ~42mm for a sports car!).
-2. EVERY SINGLE PART MUST BE PHYSICALLY CONNECTED into ONE single watertight solid (`1` connected component, zero floating parts!).
-   - For cars: connect all 4 wheels via solid Y-axis axles (`cad.cylinder(r=3.5, height=track).rotate(90,0,0)`) AND connect axles into the chassis floor; attach side mirrors with stalks overlapping into the cabin doors; attach the rear spoiler with 2 vertical struts overlapping into the rear deck; overlap headlights, taillights, and grille into the front/rear body!
-3. Keep the center chassis underbody raised off the floor (`z_bot >= 7mm`) while the 4 wheel centers sit at `z = wheel_r` so ONLY the 4 tires touch the ground (`z = 0`).
-4. Cut clean wheel arches (`wheel_r + 2.5mm` cylinders rotated 90° around X) out of the lower body BEFORE unioning the axles and wheels!
+1. Honor the user's exact requested dimensions (e.g. for a 140mm sports car: X span `-70..+70` = 140mm, Y width `~62..66mm`, Z height `~40..44mm`, wheel_r `~13.5mm`, track `~58mm`, wheelbase `~84mm`).
+2. EVERY SINGLE PART MUST BE PHYSICALLY CONNECTED into ONE single watertight solid (`1` connected component, ZERO floating parts!):
+   - For wheels/axles: ONE axle per front/rear (`cad.cylinder(radius=3.5, height=track + 2, center=True).rotate(90, 0, 0).translate(±wb/2, 0, wheel_r)`), centered at `y = 0` with length `track + 2` (NEVER `2 * track`!), PLUS a solid floor pan (`cad.beveled_box(wb + 24, track - 12, 6, bevel=1.5).translate(0, 0, 10)`) connecting front/rear axles into the lower body!
+   - Wheel arch cuts MUST be rotated 90° around X (`cad.cylinder(radius=wheel_r + 2.5, height=track + 20, center=True).rotate(90, 0, 0).translate(±wb/2, 0, wheel_r)`), NEVER vertical Z cylinders!
+   - Side mirrors MUST be symmetric at `y = ±(body_w/2)` with stalks penetrating 4mm into the cabin walls.
+   - Rear spoiler wing MUST be centered at `y = 0` at the rear (`x ≈ -62`) and anchored to the rear deck with 2 vertical struts at `y = ±16`.
+3. ALWAYS use `cad.part(solid, material=...)` for semantic coloring (at least 5 materials on a car: `"paint"` for body/mirrors, `"carbon"` for chassis/spoiler/grille/diffuser, `"glass"` for cabin greenhouse, `"headlight"` for front lights, `"taillight"` for rear lights) + `cad.add_wheel(...)` for the 4 rubber+alloy wheels!
+4. Keep the center chassis underbody raised off the floor (`z_bot >= 8mm`) while the 4 wheel centers sit at `z = wheel_r` so ONLY the 4 tires touch `z = 0`.
 5. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
 """
 
@@ -271,6 +295,7 @@ class CADStudioEngine:
         mapping = {
             "stl": ("model.stl", "model/stl", ".stl"),
             "obj": ("model.obj", "text/plain", ".obj"),
+            "glb": ("model.glb", "model/gltf-binary", ".glb"),
             "dxf": ("drawing.dxf", "application/dxf", ".dxf"),
             "svg": ("blueprint.svg", "image/svg+xml", ".svg"),
             "py": ("script.py", "text/x-python", ".py"),
@@ -318,6 +343,10 @@ class CADStudioEngine:
             (pdir / "model.obj").write_bytes(artifact.obj_bytes)
         elif (pdir / "model.obj").exists():
             (pdir / "model.obj").unlink()
+        if artifact.glb_bytes:
+            (pdir / "model.glb").write_bytes(artifact.glb_bytes)
+        elif (pdir / "model.glb").exists():
+            (pdir / "model.glb").unlink()
 
         meta = {
             "id": pid,
@@ -331,6 +360,7 @@ class CADStudioEngine:
                 fmt
                 for fmt, exists in [
                     ("stl", artifact.stl_bytes is not None),
+                    ("glb", artifact.glb_bytes is not None),
                     ("obj", artifact.obj_bytes is not None),
                     ("dxf", True),
                     ("svg", True),

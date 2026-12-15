@@ -1,56 +1,85 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
-import { Box, Eye, Grid, RotateCcw, RefreshCw } from 'lucide-react'
+import { Box, Eye, Grid, RefreshCw, RotateCcw } from 'lucide-react'
 
 interface CadViewport3DProps {
   stlUrl: string | null
+  glbUrl?: string | null
   reloadKey: string | number
 }
 
-export function CadViewport3D({ stlUrl, reloadKey }: CadViewport3DProps) {
+const PAINT_SWATCHES: Array<{ id: string; label: string; hex: string }> = [
+  { id: 'crimson', label: 'Crimson', hex: '#dc2626' },
+  { id: 'cobalt', label: 'Cobalt', hex: '#2563eb' },
+  { id: 'emerald', label: 'Emerald', hex: '#10b981' },
+  { id: 'sunset', label: 'Sunset', hex: '#f97316' },
+  { id: 'pearl', label: 'Pearl', hex: '#e2e8f0' },
+  { id: 'gunmetal', label: 'Gunmetal', hex: '#475569' },
+]
+
+export function CadViewport3D({ stlUrl, glbUrl, reloadKey }: CadViewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [wireframe, setWireframe] = useState(false)
-  const [shading, setShading] = useState<'metal' | 'clay' | 'xray'>('metal')
+  const [shading, setShading] = useState<'showroom' | 'clay' | 'xray'>('showroom')
+  const [paintHex, setPaintHex] = useState<string>('#dc2626')
   const [autoRotate, setAutoRotate] = useState(true)
   const [loading, setLoading] = useState(false)
   const [loadErr, setLoadErr] = useState<string | null>(null)
 
-  const meshRef = useRef<THREE.Mesh | null>(null)
+  const rootGroupRef = useRef<THREE.Group | null>(null)
   const controlsRef = useRef<OrbitControls | null>(null)
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null)
-  const defaultCamPosRef = useRef<THREE.Vector3>(new THREE.Vector3(120, 95, 130))
-  const defaultTargetRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 20, 0))
+  const modelMetricsRef = useRef<{ dist: number; centerY: number }>({ dist: 220, centerY: 20 })
 
-  // Update material properties live without reloading STL
+  const applyShadingToGroup = (
+    group: THREE.Group,
+    mode: 'showroom' | 'clay' | 'xray',
+    wire: boolean,
+    carPaintHex: string,
+  ) => {
+    group.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return
+      const tag = String(obj.userData.cadMaterial || obj.name || 'paint').toLowerCase()
+      const orig = obj.userData.origPbr as THREE.MeshPhysicalMaterial | undefined
+
+      if (mode === 'clay') {
+        obj.material = new THREE.MeshStandardMaterial({
+          color: '#cbd5e1',
+          metalness: 0.06,
+          roughness: 0.78,
+          wireframe: wire,
+        })
+      } else if (mode === 'xray') {
+        obj.material = new THREE.MeshPhysicalMaterial({
+          color: '#22d3ee',
+          metalness: 0.2,
+          roughness: 0.2,
+          transparent: true,
+          opacity: 0.42,
+          wireframe: wire,
+        })
+      } else if (orig) {
+        const mat = orig.clone()
+        mat.wireframe = wire
+        if (tag === 'paint' || tag.startsWith('paint_')) {
+          mat.color.set(carPaintHex)
+          mat.clearcoat = 1.0
+          mat.clearcoatRoughness = 0.07
+        }
+        obj.material = mat
+      }
+    })
+  }
+
   useEffect(() => {
-    const mesh = meshRef.current
-    if (!mesh) return
-    const mat = mesh.material as THREE.MeshStandardMaterial
-    if (!mat) return
-    mat.wireframe = wireframe
-    if (shading === 'metal') {
-      mat.color.set('#38bdf8')
-      mat.metalness = 0.42
-      mat.roughness = 0.32
-      mat.transparent = false
-      mat.opacity = 1.0
-    } else if (shading === 'clay') {
-      mat.color.set('#cbd5e1')
-      mat.metalness = 0.05
-      mat.roughness = 0.78
-      mat.transparent = false
-      mat.opacity = 1.0
-    } else {
-      mat.color.set('#22d3ee')
-      mat.metalness = 0.2
-      mat.roughness = 0.2
-      mat.transparent = true
-      mat.opacity = 0.45
+    if (rootGroupRef.current) {
+      applyShadingToGroup(rootGroupRef.current, shading, wireframe, paintHex)
     }
-    mat.needsUpdate = true
-  }, [wireframe, shading])
+  }, [wireframe, shading, paintHex])
 
   useEffect(() => {
     if (controlsRef.current) {
@@ -60,7 +89,7 @@ export function CadViewport3D({ stlUrl, reloadKey }: CadViewport3DProps) {
 
   useEffect(() => {
     const el = containerRef.current
-    if (!el || !stlUrl) return
+    if (!el || (!stlUrl && !glbUrl)) return
 
     let disposed = false
     setLoading(true)
@@ -70,90 +99,184 @@ export function CadViewport3D({ stlUrl, reloadKey }: CadViewport3DProps) {
     const height = el.clientHeight || 440
 
     const scene = new THREE.Scene()
-    scene.background = new THREE.Color('#080d18')
+    scene.background = new THREE.Color('#070b14')
+    scene.fog = new THREE.Fog('#070b14', 420, 1400)
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 4000)
-    camera.position.set(140, 100, 140)
+    const camera = new THREE.PerspectiveCamera(38, width / height, 0.5, 4000)
+    camera.position.set(160, 100, 160)
     cameraRef.current = camera
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false })
     renderer.setSize(width, height)
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.15
     el.innerHTML = ''
     el.appendChild(renderer.domElement)
+
+    // Studio procedural showroom reflections via PMREMGenerator + RoomEnvironment
+    const pmrem = new THREE.PMREMGenerator(renderer)
+    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+    scene.environment = envTex
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
     controls.dampingFactor = 0.08
     controls.autoRotate = autoRotate
-    controls.autoRotateSpeed = 1.4
+    controls.autoRotateSpeed = 1.2
+    controls.maxPolarAngle = Math.PI * 0.495
     controlsRef.current = controls
 
-    // Studio CAD 3-point lighting
-    const hemi = new THREE.HemisphereLight('#e0f2fe', '#0f172a', 1.1)
+    // 3-point automotive showroom lighting + soft key shadow
+    const hemi = new THREE.HemisphereLight('#e0f2fe', '#0f172a', 0.85)
     scene.add(hemi)
-    const dir1 = new THREE.DirectionalLight('#ffffff', 1.35)
-    dir1.position.set(160, 220, 180)
-    scene.add(dir1)
-    const dir2 = new THREE.DirectionalLight('#60a5fa', 0.65)
-    dir2.position.set(-140, 90, -120)
-    scene.add(dir2)
 
-    // Millimeter build plate grid & axis helper
-    const grid = new THREE.GridHelper(260, 26, '#38bdf8', '#1e293b')
+    const keyLight = new THREE.DirectionalLight('#ffffff', 2.0)
+    keyLight.position.set(150, 240, 160)
+    keyLight.castShadow = true
+    keyLight.shadow.mapSize.set(1024, 1024)
+    keyLight.shadow.camera.near = 20
+    keyLight.shadow.camera.far = 700
+    const sBound = 160
+    keyLight.shadow.camera.left = -sBound
+    keyLight.shadow.camera.right = sBound
+    keyLight.shadow.camera.top = sBound
+    keyLight.shadow.camera.bottom = -sBound
+    keyLight.shadow.bias = -0.0005
+    scene.add(keyLight)
+
+    const rimLight = new THREE.DirectionalLight('#38bdf8', 0.95)
+    rimLight.position.set(-160, 110, -140)
+    scene.add(rimLight)
+
+    // Shadow-catching showroom floor + subtle millimeter CAD grid
+    const floorGeo = new THREE.CircleGeometry(360, 64)
+    floorGeo.rotateX(-Math.PI / 2)
+    const floorMat = new THREE.MeshStandardMaterial({
+      color: '#0b1222',
+      metalness: 0.25,
+      roughness: 0.65,
+    })
+    const floor = new THREE.Mesh(floorGeo, floorMat)
+    floor.position.y = -0.15
+    floor.receiveShadow = true
+    scene.add(floor)
+
+    const grid = new THREE.GridHelper(260, 26, '#38bdf8', '#17233a')
+    grid.position.y = -0.05
     scene.add(grid)
-    const axes = new THREE.AxesHelper(45)
-    scene.add(axes)
 
-    const loader = new STLLoader()
-    loader.load(
-      `${stlUrl}?t=${reloadKey}`,
-      (geometry) => {
-        if (disposed) return
-        // Penelope CAD uses Z-up; Three.js uses Y-up -> rotate -90 deg around X
-        geometry.rotateX(-Math.PI / 2)
-        geometry.computeVertexNormals()
-        geometry.computeBoundingBox()
+    const finalizeAndFrame = (group: THREE.Group) => {
+      if (disposed) return
+      // Penelope CAD uses Z-up; Three.js uses Y-up -> rotate -90 deg around X
+      group.rotation.x = -Math.PI / 2
+      group.updateMatrixWorld(true)
 
-        const bb = geometry.boundingBox!
-        const center = new THREE.Vector3()
-        const size = new THREE.Vector3()
-        bb.getCenter(center)
-        bb.getSize(size)
-        geometry.translate(-center.x, -bb.min.y, -center.z)
+      const box = new THREE.Box3().setFromObject(group)
+      const center = new THREE.Vector3()
+      const size = new THREE.Vector3()
+      box.getCenter(center)
+      box.getSize(size)
+      group.position.set(-center.x, -box.min.y, -center.z)
+      group.updateMatrixWorld(true)
 
-        const mat = new THREE.MeshStandardMaterial({
-          color: shading === 'clay' ? '#cbd5e1' : shading === 'xray' ? '#22d3ee' : '#38bdf8',
-          metalness: shading === 'metal' ? 0.42 : 0.1,
-          roughness: shading === 'clay' ? 0.78 : 0.32,
-          wireframe,
-          transparent: shading === 'xray',
-          opacity: shading === 'xray' ? 0.45 : 1.0,
-        })
+      scene.add(group)
+      rootGroupRef.current = group
+      applyShadingToGroup(group, shading, wireframe, paintHex)
 
-        const mesh = new THREE.Mesh(geometry, mat)
-        scene.add(mesh)
-        meshRef.current = mesh
+      const maxDim = Math.max(size.x, size.y, size.z, 30)
+      const dist = maxDim * 1.75
+      const centerY = size.y * 0.42
+      modelMetricsRef.current = { dist, centerY }
 
-        // Auto-frame camera nicely around bounding sphere
-        const maxDim = Math.max(size.x, size.y, size.z, 25)
-        const dist = maxDim * 1.95
-        const target = new THREE.Vector3(0, size.y * 0.45, 0)
-        const pos = new THREE.Vector3(dist * 0.85, dist * 0.65, dist * 0.9)
-        camera.position.copy(pos)
-        controls.target.copy(target)
-        controls.update()
-        defaultCamPosRef.current.copy(pos)
-        defaultTargetRef.current.copy(target)
+      camera.position.set(dist * 0.85, dist * 0.48, dist * 0.88)
+      controls.target.set(0, centerY, 0)
+      controls.update()
+      setLoading(false)
+    }
+
+    const loadStlFallback = () => {
+      if (!stlUrl) {
+        setLoadErr('No 3D model URL provided.')
         setLoading(false)
-      },
-      undefined,
-      () => {
-        if (disposed) return
-        setLoadErr('Could not load 3D STL geometry.')
-        setLoading(false)
-      },
-    )
+        return
+      }
+      const stlLoader = new STLLoader()
+      stlLoader.load(
+        `${stlUrl}?t=${reloadKey}`,
+        (geometry) => {
+          if (disposed) return
+          geometry.computeVertexNormals()
+          const pbr = new THREE.MeshPhysicalMaterial({
+            color: paintHex,
+            metalness: 0.52,
+            roughness: 0.24,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.08,
+          })
+          const mesh = new THREE.Mesh(geometry, pbr)
+          mesh.castShadow = true
+          mesh.receiveShadow = true
+          mesh.userData.cadMaterial = 'paint'
+          mesh.userData.origPbr = pbr
+          const grp = new THREE.Group()
+          grp.add(mesh)
+          finalizeAndFrame(grp)
+        },
+        undefined,
+        () => {
+          if (!disposed) {
+            setLoadErr('Could not load 3D CAD geometry.')
+            setLoading(false)
+          }
+        },
+      )
+    }
+
+    if (glbUrl) {
+      const gltfLoader = new GLTFLoader()
+      gltfLoader.load(
+        `${glbUrl}?t=${reloadKey}`,
+        (gltf) => {
+          if (disposed) return
+          const grp = new THREE.Group()
+          gltf.scene.traverse((obj) => {
+            if (!(obj instanceof THREE.Mesh)) return
+            const srcMat = obj.material as THREE.MeshStandardMaterial
+            const matName = String(srcMat?.name || obj.name || 'paint').toLowerCase()
+            const isPaint = matName === 'paint' || matName.startsWith('paint_')
+            const isGlass = matName === 'glass'
+            const isLight = matName === 'headlight' || matName === 'taillight'
+
+            const pbr = new THREE.MeshPhysicalMaterial({
+              color: srcMat?.color ? srcMat.color.clone() : new THREE.Color(paintHex),
+              metalness: srcMat?.metalness ?? (isPaint ? 0.55 : 0.3),
+              roughness: srcMat?.roughness ?? (isPaint ? 0.22 : 0.45),
+              clearcoat: isPaint || isGlass ? 1.0 : 0.0,
+              clearcoatRoughness: isGlass ? 0.04 : 0.08,
+              emissive: srcMat?.emissive ? srcMat.emissive.clone() : new THREE.Color(0x000000),
+              emissiveIntensity: isLight ? 1.6 : 0.0,
+            })
+            obj.geometry.computeVertexNormals()
+            obj.material = pbr
+            obj.castShadow = true
+            obj.receiveShadow = true
+            obj.userData.cadMaterial = matName
+            obj.userData.origPbr = pbr
+          })
+          grp.add(gltf.scene)
+          finalizeAndFrame(grp)
+        },
+        undefined,
+        () => {
+          if (!disposed) loadStlFallback()
+        },
+      )
+    } else {
+      loadStlFallback()
+    }
 
     let rafId = 0
     const animate = () => {
@@ -179,24 +302,36 @@ export function CadViewport3D({ stlUrl, reloadKey }: CadViewport3DProps) {
       window.cancelAnimationFrame(rafId)
       window.removeEventListener('resize', onResize)
       controls.dispose()
+      envTex.dispose()
+      pmrem.dispose()
       renderer.dispose()
-      meshRef.current = null
+      rootGroupRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stlUrl, reloadKey])
+  }, [stlUrl, glbUrl, reloadKey])
 
-  const resetCamera = () => {
+  const setCameraPreset = (preset: 'hero' | 'side' | 'front' | 'top') => {
     if (!cameraRef.current || !controlsRef.current) return
-    cameraRef.current.position.copy(defaultCamPosRef.current)
-    controlsRef.current.target.copy(defaultTargetRef.current)
+    const { dist, centerY } = modelMetricsRef.current
+    setAutoRotate(false)
+    if (preset === 'hero') {
+      cameraRef.current.position.set(dist * 0.85, dist * 0.48, dist * 0.88)
+    } else if (preset === 'side') {
+      cameraRef.current.position.set(0, centerY + dist * 0.14, dist * 1.15)
+    } else if (preset === 'front') {
+      cameraRef.current.position.set(dist * 1.15, centerY + dist * 0.16, 0)
+    } else {
+      cameraRef.current.position.set(0, dist * 1.35, 0.01)
+    }
+    controlsRef.current.target.set(0, centerY, 0)
     controlsRef.current.update()
   }
 
   return (
-    <div className="relative flex h-[430px] w-full flex-col overflow-hidden rounded-xl border border-white/10 bg-[#080d18]">
-      {/* Viewport Controls Overlay */}
+    <div className="relative flex h-[440px] w-full flex-col overflow-hidden rounded-xl border border-white/10 bg-[#070b14]">
+      {/* Top-Left Shading & Mesh Controls */}
       <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1.5 rounded-lg border border-white/10 bg-[#0d1324]/90 p-1 text-[10.5px] backdrop-blur">
-        {(['metal', 'clay', 'xray'] as const).map((m) => (
+        {(['showroom', 'clay', 'xray'] as const).map((m) => (
           <button
             key={m}
             onClick={() => setShading(m)}
@@ -226,24 +361,66 @@ export function CadViewport3D({ stlUrl, reloadKey }: CadViewport3DProps) {
           <RefreshCw className="h-3 w-3" />
           Spin
         </button>
+      </div>
+
+      {/* Top-Right Camera Angle Presets */}
+      <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-lg border border-white/10 bg-[#0d1324]/90 p-1 text-[10px] backdrop-blur">
+        {(
+          [
+            { id: 'hero', label: '3/4 Hero' },
+            { id: 'side', label: 'Side' },
+            { id: 'front', label: 'Front' },
+            { id: 'top', label: 'Top' },
+          ] as const
+        ).map((cam) => (
+          <button
+            key={cam.id}
+            onClick={() => setCameraPreset(cam.id)}
+            className="rounded px-2 py-0.5 font-medium text-slate-300 transition hover:bg-white/12 hover:text-white"
+          >
+            {cam.label}
+          </button>
+        ))}
         <button
-          onClick={resetCamera}
-          title="Reset camera angle"
-          className="flex items-center gap-1 rounded-md px-2 py-0.5 text-slate-300 hover:bg-white/10"
+          onClick={() => {
+            setCameraPreset('hero')
+            setAutoRotate(true)
+          }}
+          title="Reset camera & spin"
+          className="rounded p-1 text-slate-300 hover:bg-white/12 hover:text-white"
         >
           <RotateCcw className="h-3 w-3" />
-          Reset
         </button>
       </div>
+
+      {/* Bottom-Left Paint Color Swatches */}
+      {shading === 'showroom' && (
+        <div className="absolute bottom-2.5 left-3 z-10 flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0d1324]/85 px-2 py-1 backdrop-blur">
+          <span className="text-[10px] font-semibold text-slate-400">Paint:</span>
+          {PAINT_SWATCHES.map((sw) => (
+            <button
+              key={sw.id}
+              title={sw.label}
+              onClick={() => setPaintHex(sw.hex)}
+              className={`h-4 w-4 rounded-full border transition ${
+                paintHex === sw.hex
+                  ? 'scale-110 border-white ring-2 ring-sky-400/70'
+                  : 'border-white/30 hover:scale-105'
+              }`}
+              style={{ backgroundColor: sw.hex }}
+            />
+          ))}
+        </div>
+      )}
 
       <div className="absolute bottom-2.5 right-3 z-10 rounded-md bg-[#0d1324]/80 px-2 py-0.5 font-mono text-[10px] text-slate-400">
         Drag to orbit · Right-drag to pan · Scroll to zoom
       </div>
 
       {loading && (
-        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#080d18]/70 text-xs text-sky-300">
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#070b14]/70 text-xs text-sky-300">
           <Box className="mr-2 h-4 w-4 animate-spin" />
-          Rendering 3D CAD geometry...
+          Rendering PBR 3D showroom preview...
         </div>
       )}
 
