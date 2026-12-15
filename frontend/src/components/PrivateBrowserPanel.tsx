@@ -19,6 +19,7 @@ import {
   Lock,
   MessageSquarePlus,
   Moon,
+  PictureInPicture2,
   Play,
   Plus,
   Puzzle,
@@ -35,9 +36,11 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import type { BrowserInspector, BrowserVideoPlayer, VPNStatus } from '../types'
+import type { FloatingPipPayload } from './FloatingVideoPip'
 
 interface PrivateBrowserPanelProps {
   onAskPenelopeAboutPage: (prompt: string) => void
+  onPopOutPip?: (payload: FloatingPipPayload) => void
 }
 
 interface BrowserAddons {
@@ -230,7 +233,10 @@ const SPEED_DIAL_GROUPS: Array<{
   },
 ]
 
-export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPanelProps) {
+export function PrivateBrowserPanel({
+  onAskPenelopeAboutPage,
+  onPopOutPip,
+}: PrivateBrowserPanelProps) {
   const [tabs, setTabs] = useState<BrowserTab[]>(() => [createBlankTab()])
   const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0].id)
 
@@ -390,6 +396,44 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
       ytVideoRef.current.playbackRate = ytSpeed
     }
   }, [ytSpeed, activeTab.videoPlayer?.video_id])
+
+  const handlePopOutYouTubePip = useCallback(() => {
+    const vp = activeTab.videoPlayer
+    if (!vp || !onPopOutPip) return
+    const currentTime = ytVideoRef.current?.currentTime || 0
+    try {
+      ytVideoRef.current?.pause()
+      if (document.pictureInPictureElement === ytVideoRef.current) {
+        document.exitPictureInPicture().catch(() => {})
+      }
+    } catch {
+      // ignore
+    }
+    onPopOutPip({
+      id: `yt-${vp.video_id}-${Date.now()}`,
+      title: vp.title,
+      channel: vp.channel,
+      url: vp.url,
+      hlsUrl: vp.hls_url,
+      streamUrl: vp.stream_url,
+      embedUrl: vp.embed_url,
+      thumbnail: vp.thumbnail,
+      isLive: false,
+      startTime: currentTime,
+      originTab: 'browser',
+    })
+  }, [activeTab.videoPlayer, onPopOutPip])
+
+  // Intercept browser's built-in <video> PiP button so it hands off to Penelope's persistent draggable dock!
+  useEffect(() => {
+    const el = ytVideoRef.current
+    if (!el || !onPopOutPip || !activeTab.videoPlayer) return
+    const onNativePip = () => {
+      handlePopOutYouTubePip()
+    }
+    el.addEventListener('enterpictureinpicture', onNativePip)
+    return () => el.removeEventListener('enterpictureinpicture', onNativePip)
+  }, [activeTab.videoPlayer?.video_id, ytMode, handlePopOutYouTubePip, onPopOutPip])
 
   // Load Up Next related HD videos asynchronously via same-origin API (never blocks playback!)
   useEffect(() => {
@@ -1555,6 +1599,17 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
                             </button>
                           ))}
                         </div>
+                      )}
+
+                      {onPopOutPip && (
+                        <button
+                          onClick={handlePopOutYouTubePip}
+                          title="Float video in draggable lower-right Picture-in-Picture (keeps playing across all tabs)"
+                          className="flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/18 px-2.5 py-1 font-semibold text-indigo-200 transition hover:bg-indigo-500/30"
+                        >
+                          <PictureInPicture2 className="h-3.5 w-3.5" />
+                          <span>PiP</span>
+                        </button>
                       )}
 
                       <button

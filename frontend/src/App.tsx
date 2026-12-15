@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, streamChat } from './api'
 import { ChatView, type StreamingDraft } from './components/ChatView'
+import { FloatingVideoPip, type FloatingPipPayload } from './components/FloatingVideoPip'
 import { HomeDashboard } from './components/HomeDashboard'
 import { KnowledgePanel } from './components/KnowledgePanel'
 import { MemoryPanel } from './components/MemoryPanel'
@@ -57,6 +58,7 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
   const [googleNotice, setGoogleNotice] = useState<string | null>(null)
   const [videoInitialCategory, setVideoInitialCategory] = useState<VideoBrowseCategory | null>(null)
+  const [floatingPip, setFloatingPip] = useState<FloatingPipPayload | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
 
@@ -392,6 +394,7 @@ export default function App() {
           )}
           {activeTab === 'browser' && (
             <PrivateBrowserPanel
+              onPopOutPip={(payload) => setFloatingPip(payload)}
               onAskPenelopeAboutPage={async (prompt) => {
                 const conv = await api.createConversation('Web Page Discussion')
                 setConversations((prev) => [conv, ...prev])
@@ -412,6 +415,7 @@ export default function App() {
             <VideoBrowserPanel
               initialCategory={videoInitialCategory}
               onClearInitialCategory={() => setVideoInitialCategory(null)}
+              onPopOutPip={(payload) => setFloatingPip(payload)}
               onAskPenelopeAboutVideo={async (prompt) => {
                 const conv = await api.createConversation('Video Discussion')
                 setConversations((prev) => [conv, ...prev])
@@ -440,6 +444,13 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Persistent Draggable Lower-Right Picture-in-Picture Dock (survives all tab switches!) */}
+      <FloatingVideoPip
+        item={floatingPip}
+        onClose={() => setFloatingPip(null)}
+        onReturnToTab={(tab) => navigateToTab(tab)}
+      />
     </div>
   )
 }

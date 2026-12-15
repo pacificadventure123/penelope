@@ -19,6 +19,7 @@ import {
   MessageSquarePlus,
   Minimize2,
   Newspaper,
+  PictureInPicture2,
   Play,
   Plus,
   Radio,
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import type { LiveNetworkEntry, VideoItem, VideoPlaylist } from '../types'
+import type { FloatingPipPayload } from './FloatingVideoPip'
 
 export type VideoBrowseCategory = 'movies' | 'tv' | 'news' | 'live'
 
@@ -40,6 +42,7 @@ interface VideoBrowserPanelProps {
   initialCategory?: VideoBrowseCategory | null
   onClearInitialCategory?: () => void
   onAskPenelopeAboutVideo: (prompt: string) => void
+  onPopOutPip?: (payload: FloatingPipPayload) => void
 }
 
 type VideoView = 'search' | 'movies' | 'tv' | 'news' | 'live' | 'bookmarks' | 'playlists' | 'history'
@@ -94,6 +97,7 @@ export function VideoBrowserPanel({
   initialCategory,
   onClearInitialCategory,
   onAskPenelopeAboutVideo,
+  onPopOutPip,
 }: VideoBrowserPanelProps) {
   const [view, setView] = useState<VideoView>('search')
   const [subfilter, setSubfilter] = useState<string>('all')
@@ -214,6 +218,54 @@ export function VideoBrowserPanel({
       videoEl.play().catch(() => {})
     }
   }, [playerMode, activeVideo?.hls_url, activeVideo?.video_uid, activeVideo?.url, activeVideo?.source, activeVideo?.embed_url])
+  const handlePopOutVideoPip = () => {
+    if (!activeVideo || !onPopOutPip) return
+    const currentTime = hlsVideoRef.current?.currentTime || 0
+    try {
+      hlsVideoRef.current?.pause()
+      if (document.pictureInPictureElement === hlsVideoRef.current) {
+        document.exitPictureInPicture().catch(() => {})
+      }
+    } catch {
+      // ignore
+    }
+    const isHlsBroadcast = playerMode === 'hls' && Boolean(activeVideo.hls_url)
+    const isYt =
+      activeVideo.source === 'youtube' ||
+      activeVideo.url.includes('youtube.com') ||
+      activeVideo.url.includes('youtu.be')
+    onPopOutPip({
+      id: `vb-${activeVideo.video_uid}-${Date.now()}`,
+      title: activeVideo.title,
+      channel: activeVideo.channel,
+      url: activeVideo.url,
+      hlsUrl: isHlsBroadcast
+        ? `/api/videos/hls-proxy?url=${encodeURIComponent(activeVideo.hls_url!)}`
+        : isYt
+          ? `/api/videos/yt-hls?url=${encodeURIComponent(activeVideo.url)}`
+          : undefined,
+      streamUrl: `/api/videos/stream?url=${encodeURIComponent(activeVideo.url)}`,
+      embedUrl: activeVideo.embed_url,
+      thumbnail: activeVideo.thumbnail,
+      isLive: isHlsBroadcast || activeVideo.duration === 'LIVE',
+      startTime: currentTime,
+      originTab: 'videos',
+    })
+    // Clear inline player so audio doesn't play twice when docked in Floating PiP
+    setActiveVideo(null)
+  }
+
+  // Intercept browser's built-in <video> PiP icon so it transfers into Penelope's persistent Floating PiP!
+  useEffect(() => {
+    const el = hlsVideoRef.current
+    if (!el || !activeVideo || !onPopOutPip) return
+    const onNativePip = () => {
+      handlePopOutVideoPip()
+    }
+    el.addEventListener('enterpictureinpicture', onNativePip)
+    return () => el.removeEventListener('enterpictureinpicture', onNativePip)
+  }, [activeVideo?.video_uid, playerMode, onPopOutPip])
+
   const [theater, setTheater] = useState(false)
   const [videoNavStack, setVideoNavStack] = useState<
     Array<{ view: VideoView; query: string; video: VideoItem | null }>
@@ -852,13 +904,7 @@ export function VideoBrowserPanel({
                     ) : playerMode === 'direct' ? (
                       <>
                         <video
-                          ref={
-                            activeVideo.source === 'youtube' ||
-                            activeVideo.url.includes('youtube.com') ||
-                            activeVideo.url.includes('youtu.be')
-                              ? hlsVideoRef
-                              : undefined
-                          }
+                          ref={hlsVideoRef}
                           key={`direct-${activeVideo.video_uid}`}
                           src={
                             activeVideo.source === 'youtube' ||
@@ -936,6 +982,16 @@ export function VideoBrowserPanel({
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
+                        {onPopOutPip && (
+                          <button
+                            onClick={handlePopOutVideoPip}
+                            title="Float video in draggable lower-right Picture-in-Picture (keeps playing when switching to Browser/Chat/Home)"
+                            className="flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/18 px-2.5 py-1 text-[10.5px] font-semibold text-indigo-200 transition hover:bg-indigo-500/30"
+                          >
+                            <PictureInPicture2 className="h-3.5 w-3.5" />
+                            <span>PiP</span>
+                          </button>
+                        )}
                         <div className="flex items-center rounded-lg border border-white/10 bg-[#151929] p-0.5 text-[10.5px]">
                           <button
                             onClick={() => {
