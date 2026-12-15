@@ -424,6 +424,130 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         ],
         "badge_color": "#38bdf8",
     },
+    # --- Cycle 4 Expansion: +8 Verified 24/7 Movie Channels ---
+    {
+        "id": "charge_movies",
+        "name": "Charge! Action Movies",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://fast-channels.sinclairstoryline.com/CHARGE/index.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "artflix_classics",
+        "name": "ARTFLIX Movie Classics",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://amogonetworx-artflix-1-nl.samsung.wurl.tv/playlist.m3u8"],
+        "badge_color": "#eab308",
+    },
+    {
+        "id": "outersphere_scifi",
+        "name": "OuterSphere Sci-Fi",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://d3o593mz1glx8d.cloudfront.net/OuterSphere_US.m3u8"],
+        "badge_color": "#8b5cf6",
+    },
+    {
+        "id": "mytime_movies",
+        "name": "MyTime Movie Network",
+        "category": "Movies 24/7",
+        "hls_urls": [
+            "https://appletree-mytimeuk-rakuten.amagi.tv/playlist.m3u8",
+            "https://appletree-mytimeau-samsung.amagi.tv/playlist.m3u8",
+        ],
+        "badge_color": "#ec4899",
+    },
+    {
+        "id": "pluto_thrillers",
+        "name": "Pluto TV Thrillers",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://jmp2.uk/plu-5b4e69e08291147bd04a9fd7.m3u8"],
+        "badge_color": "#f43f5e",
+    },
+    {
+        "id": "pluto_terror",
+        "name": "Pluto TV Terror (Horror)",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://jmp2.uk/plu-5c6dc88fcd232425a6e0f06e.m3u8"],
+        "badge_color": "#dc2626",
+    },
+    {
+        "id": "pluto_westerns",
+        "name": "Pluto TV Westerns",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://jmp2.uk/plu-5b4e94282d4ec87bdcbb87cd.m3u8"],
+        "badge_color": "#d97706",
+    },
+    {
+        "id": "pluto_spotlight",
+        "name": "Pluto TV Spotlight Movies",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://jmp2.uk/plu-5ba3fb9c4b078e0f37ad34e8.m3u8"],
+        "badge_color": "#60a5fa",
+    },
+    # --- Cycle 4 Expansion: +8 Major Sports / News / Docs / Drama Networks ---
+    {
+        "id": "espn_ocho",
+        "name": "ESPN8: The Ocho",
+        "category": "Sports",
+        "hls_urls": ["https://d3b6q2ou5kp8ke.cloudfront.net/ESPNTheOcho.m3u8"],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "mlb_channel",
+        "name": "MLB Channel",
+        "category": "Sports",
+        "hls_urls": ["https://jmp2.uk/plu-5e66968a70f34c0007d050be.m3u8"],
+        "badge_color": "#2563eb",
+    },
+    {
+        "id": "redbull_tv",
+        "name": "Red Bull TV",
+        "category": "Sports",
+        "hls_urls": [
+            "https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8",
+            "https://3ea22335.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/UmFrdXRlblRWLWdiX1JlZEJ1bGxUVl9ITFM/playlist.m3u8",
+        ],
+        "badge_color": "#e11d48",
+    },
+    {
+        "id": "cheddar_news",
+        "name": "Cheddar News",
+        "category": "Finance",
+        "hls_urls": ["https://hls.livecdn.io/cheddar.com/cheddar/playlist.m3u8"],
+        "badge_color": "#fbbf24",
+    },
+    {
+        "id": "curiosity_now",
+        "name": "Curiosity NOW",
+        "category": "Documentaries",
+        "hls_urls": [
+            "https://eafbca58.wurl.com/master/319dc4325e352117ff2ba16d22f2fb8968990c39/U2VsZWN0VFZfQ3VyaW9zaXR5Tk9XVVNfSExT/playlist.m3u8"
+        ],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "history_hit",
+        "name": "History Hit",
+        "category": "Documentaries",
+        "hls_urls": ["https://lds-timeline-rakuten.amagi.tv/playlist.m3u8"],
+        "badge_color": "#fb923c",
+    },
+    {
+        "id": "pbs_nature",
+        "name": "PBS Nature",
+        "category": "Documentaries",
+        "hls_urls": ["https://d3mr43kyql7wgk.cloudfront.net/PBS_Nature.m3u8"],
+        "badge_color": "#22c55e",
+    },
+    {
+        "id": "bbc_drama_us",
+        "name": "BBC Drama US",
+        "category": "Entertainment",
+        "hls_urls": [
+            "https://linear-938.frequency.stream/mt/vizio/938/hls/master/playlist.m3u8"
+        ],
+        "badge_color": "#a855f7",
+    },
 ]
 
 _CACHE_TTL_SECONDS = 900  # 15 minutes before automatic re-check on list

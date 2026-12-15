@@ -16,5 +16,15 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    chunkSizeWarningLimit: 650,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          hls: ['hls.js'],
+          markdown: ['react-markdown', 'remark-gfm'],
+          react: ['react', 'react-dom', 'lucide-react'],
+        },
+      },
+    },
   },
 })

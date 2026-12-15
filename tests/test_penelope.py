@@ -321,3 +321,12 @@ def test_release_date_sorting_and_live_meta_parser() -> None:
     assert is_live is True
     assert vid == "BbQ48z3rkxw"
     assert title == "ABC News Live"
+
+    from backend.videos.live_networks import classify_stream_source
+
+    t_off, _ = classify_stream_source({"source": "hls", "hls_url": "https://amc-rushbyamc-1-us.vizio.wurl.tv/playlist.m3u8"})
+    assert t_off == "official"
+    t_rel, _ = classify_stream_source({"source": "hls", "hls_url": "https://jmp2.uk/plu-5cb0cae7a461406ffe3f5213.m3u8"})
+    assert t_rel == "relay"
+    t_q, _ = classify_stream_source({"source": "hls", "hls_url": "https://unknown-random-host.example/live.m3u8"})
+    assert t_q == "questionable"
