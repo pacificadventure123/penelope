@@ -42,11 +42,20 @@ SITE_MATRIX: list[dict[str, Any]] = [
     {"category": "Science", "name": "NASA News Feed", "target": "https://www.nasa.gov/news-release/feed/", "min_chars": 300},
     # 9. Books & Literature
     {"category": "Books & Culture", "name": "Project Gutenberg", "target": "https://www.gutenberg.org/", "min_chars": 300},
-    # 10. Finance & Markets
-    {"category": "Finance", "name": "Yahoo Finance Feed", "target": "https://finance.yahoo.com/news/rssindex", "min_chars": 300},
+    # 10. Finance & Markets (fast Tor-friendly feeds)
+    {"category": "Finance", "name": "MarketWatch Top Stories", "target": "https://feeds.content.dowjones.io/public/rss/mw_topstories", "min_chars": 300},
+    {"category": "Finance", "name": "SEC Press Releases", "target": "https://www.sec.gov/news/pressreleases.rss", "min_chars": 300},
     # 11. Open Source & Linux
     {"category": "Open Source", "name": "LWN.net Linux", "target": "https://lwn.net/", "min_chars": 400},
     {"category": "Open Source", "name": "Arch Linux News", "target": "https://archlinux.org/", "min_chars": 300},
+    # 12. Education & Research
+    {"category": "Education", "name": "arXiv AI Research", "target": "https://arxiv.org/list/cs.AI/recent", "min_chars": 500},
+    {"category": "Education", "name": "MIT OpenCourseWare", "target": "https://ocw.mit.edu/", "min_chars": 500},
+    # 13. Sports
+    {"category": "Sports", "name": "BBC Sport Feed", "target": "https://feeds.bbci.co.uk/sport/rss.xml", "min_chars": 400},
+    # 14. History & Arts
+    {"category": "History & Arts", "name": "Smithsonian Magazine", "target": "https://www.smithsonianmag.com/rss/latest_articles/", "min_chars": 400},
+    {"category": "History & Arts", "name": "Library of Congress", "target": "https://www.loc.gov/", "min_chars": 400},
 ]
 
 

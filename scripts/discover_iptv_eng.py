@@ -120,18 +120,35 @@ async def main() -> None:
     print(f"Catalog total fresh: movies={len(movies)}, networks={len(networks)}")
 
     if mode == "british":
+        # Merge both the English catalog (matching UK keywords) and the dedicated UK country playlist
+        uk_r = httpx.get(
+            "https://iptv-org.github.io/iptv/countries/uk.m3u",
+            timeout=25.0,
+            follow_redirects=True,
+        )
+        uk_country_items = parse_m3u(uk_r.text) if uk_r.status_code == 200 else []
         uk_keys = (
             "bbc", "british", "britbox", "itv", "uk ", " gb", "(uk)", "united kingdom",
             "doctor who", "sherlock", "midsomer", "mr bean", "mr. bean", "top gear",
             "great!", "channel 4", "channel 5", "sky ", "sitcoms gb", "comedy gb",
             "drama gb", "downton", "monty python", "fawlty", "benny hill", "gordon ramsay",
-            "kitchen nightmares", "agatha", "poirot", "marple", "call the midwife",
-            "death in paradise", "father brown", "doc martin", "peep show", "taskmaster",
+            "kitchen nightmares", "hell's kitchen", "agatha", "poirot", "marple",
+            "call the midwife", "death in paradise", "father brown", "doc martin",
+            "peep show", "taskmaster", "london", "talktv", "gb news", "scotland",
+            "crime", "mystery", "antiques roadshow", "silent witness", "luther",
+            "classic comedy", "uktv", "channel 4", "more4", "e4 ", "film4", "dave ",
         )
-        uk_cands = [it for it in all_items if _fresh(it) and any(k in it["name"].lower() for k in uk_keys)]
-        v_uk = await verify_streams(uk_cands[offset:], limit=100)
+        seen_u: set[str] = set()
+        uk_cands: list[dict] = []
+        for it in uk_country_items + [
+            x for x in all_items if any(k in x["name"].lower() or k in x["url"].lower() for k in uk_keys)
+        ]:
+            if _fresh(it) and it["url"] not in seen_u:
+                seen_u.add(it["url"])
+                uk_cands.append(it)
+        v_uk = await verify_streams(uk_cands[offset:], limit=120)
         print(f"\n=== VERIFIED LIVE BRITISH TV CHANNELS ({len(v_uk)} of {len(uk_cands)}) ===")
-        for x in v_uk[:40]:
+        for x in v_uk[:45]:
             print(f"  [UK | {x['group'][:16]:16s}] {x['name']:36s} | {x['url']}")
         return
 

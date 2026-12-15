@@ -26,6 +26,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Star,
   Trash2,
   Tv,
   X,
@@ -110,11 +111,32 @@ export function VideoBrowserPanel({
   const [networks, setNetworks] = useState<LiveNetworkEntry[]>([])
   const [networkCategoryFilter, setNetworkCategoryFilter] = useState<string>('All')
   const [hdOnlyFilter, setHdOnlyFilter] = useState<boolean>(false)
+  const [pinnedOnlyFilter, setPinnedOnlyFilter] = useState<boolean>(false)
+  const [pinnedNetworkIds, setPinnedNetworkIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('penelope_pinned_channels')
+      return raw ? (JSON.parse(raw) as string[]) : []
+    } catch {
+      return []
+    }
+  })
   const [networkSearch, setNetworkSearch] = useState<string>('')
   const [checkingNetworks, setCheckingNetworks] = useState(false)
   const [resolvingNetId, setResolvingNetId] = useState<string | null>(null)
   const [networkNotice, setNetworkNotice] = useState<string | null>(null)
   const hlsVideoRef = useRef<HTMLVideoElement | null>(null)
+
+  const togglePinNetwork = (id: string) => {
+    setPinnedNetworkIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      try {
+        localStorage.setItem('penelope_pinned_channels', JSON.stringify(next))
+      } catch {
+        // ignore storage quota errors
+      }
+      return next
+    })
+  }
 
   const networkCategories = useMemo(() => {
     const cats = Array.from(new Set(networks.map((n) => n.category))).sort()
@@ -123,7 +145,9 @@ export function VideoBrowserPanel({
 
   const filteredNetworks = useMemo(() => {
     const q = networkSearch.trim().toLowerCase()
-    return networks.filter((n) => {
+    const pinnedSet = new Set(pinnedNetworkIds)
+    const list = networks.filter((n) => {
+      if (pinnedOnlyFilter && !pinnedSet.has(n.id)) return false
       if (hdOnlyFilter && !n.is_hd) return false
       if (networkCategoryFilter !== 'All' && n.category !== networkCategoryFilter) return false
       if (!q) return true
@@ -134,7 +158,9 @@ export function VideoBrowserPanel({
         (n.video?.title || '').toLowerCase().includes(q)
       )
     })
-  }, [networks, networkCategoryFilter, hdOnlyFilter, networkSearch])
+    if (pinnedSet.size === 0) return list
+    return [...list].sort((a, b) => Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id)))
+  }, [networks, networkCategoryFilter, hdOnlyFilter, pinnedOnlyFilter, pinnedNetworkIds, networkSearch])
 
   const [bookmarks, setBookmarks] = useState<VideoItem[]>([])
   const [history, setHistory] = useState<VideoItem[]>([])
@@ -1100,6 +1126,19 @@ export function VideoBrowserPanel({
               {networks.length > 0 && (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {pinnedNetworkIds.length > 0 && (
+                      <button
+                        onClick={() => setPinnedOnlyFilter((v) => !v)}
+                        className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold transition ${
+                          pinnedOnlyFilter
+                            ? 'bg-amber-400 text-slate-950 ring-1 ring-amber-200'
+                            : 'border border-amber-400/35 bg-amber-500/12 text-amber-200 hover:bg-amber-500/22'
+                        }`}
+                      >
+                        <Star className="h-3 w-3 fill-current" />
+                        Pinned ({pinnedNetworkIds.length})
+                      </button>
+                    )}
                     <button
                       onClick={() => setHdOnlyFilter((v) => !v)}
                       className={`rounded-full px-2.5 py-0.5 font-semibold transition ${
@@ -1154,13 +1193,21 @@ export function VideoBrowserPanel({
                     const isCheckingThis = resolvingNetId === net.id
                     const isQuestionable = net.source_tier === 'questionable'
                     const isRelay = net.source_tier === 'relay'
+                    const isPinned = pinnedNetworkIds.includes(net.id)
                     return (
-                      <button
+                      <div
                         key={net.id}
-                        disabled={isCheckingThis}
                         title={net.source_note || undefined}
-                        onClick={() => handlePlayNetwork(net)}
-                        className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition ${
+                        onClick={() => !isCheckingThis && handlePlayNetwork(net)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if ((e.key === 'Enter' || e.key === ' ') && !isCheckingThis) {
+                            e.preventDefault()
+                            handlePlayNetwork(net)
+                          }
+                        }}
+                        className={`group flex cursor-pointer flex-col justify-between rounded-xl border p-3 text-left transition ${
                           isQuestionable
                             ? 'border-amber-400/50 bg-amber-500/8 hover:border-amber-300/70'
                             : isRelay
@@ -1171,24 +1218,41 @@ export function VideoBrowserPanel({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                          <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-slate-100">
                             <span
                               className="h-2.5 w-2.5 shrink-0 rounded-full"
                               style={{ backgroundColor: net.badge_color }}
                             />
                             <span className="truncate">{net.name}</span>
                           </span>
-                          <span
-                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              isCheckingThis
-                                ? 'bg-indigo-500/20 text-indigo-200'
-                                : isLive
-                                  ? 'bg-emerald-500/15 text-emerald-300'
-                                  : 'bg-slate-700/60 text-slate-400'
-                            }`}
-                          >
-                            {isCheckingThis ? 'Verifying...' : isLive ? '● LIVE' : 'Offline'}
-                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              title={isPinned ? 'Unpin channel' : 'Pin channel to top'}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                togglePinNetwork(net.id)
+                              }}
+                              className={`rounded p-0.5 transition ${
+                                isPinned
+                                  ? 'text-amber-300 hover:text-amber-200'
+                                  : 'text-slate-600 opacity-0 hover:text-amber-300 group-hover:opacity-100'
+                              }`}
+                            >
+                              <Star className={`h-3 w-3 ${isPinned ? 'fill-current' : ''}`} />
+                            </button>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                isCheckingThis
+                                  ? 'bg-indigo-500/20 text-indigo-200'
+                                  : isLive
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-slate-700/60 text-slate-400'
+                              }`}
+                            >
+                              {isCheckingThis ? 'Verifying...' : isLive ? '● LIVE' : 'Offline'}
+                            </span>
+                          </div>
                         </div>
                         <div className="mt-1.5 flex items-center justify-between gap-1.5 text-[10.5px] text-slate-400">
                           <span className="truncate">
@@ -1213,7 +1277,7 @@ export function VideoBrowserPanel({
                             )}
                           </div>
                         </div>
-                      </button>
+                      </div>
                     )
                   })}
                 </div>

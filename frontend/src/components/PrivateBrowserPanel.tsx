@@ -62,21 +62,28 @@ function createBlankTab(): BrowserTab {
 }
 
 const QUICK_SITES = [
-  { label: 'YouTube (Ad-Free)', target: 'https://www.youtube.com/' },
-  { label: 'Wikipedia', target: 'https://en.wikipedia.org/wiki/Artificial_intelligence' },
-  { label: 'BBC News', target: 'https://www.bbc.com/news' },
-  { label: 'NPR News', target: 'https://feeds.npr.org/1001/rss.xml' },
-  { label: 'Al Jazeera', target: 'https://www.aljazeera.com/xml/rss/all.xml' },
-  { label: 'Hacker News', target: 'https://news.ycombinator.com/' },
-  { label: 'GitHub', target: 'https://github.com/fastapi/fastapi' },
-  { label: 'Lobste.rs', target: 'https://lobste.rs/' },
-  { label: 'Slashdot', target: 'https://slashdot.org/' },
-  { label: 'NASA Space', target: 'https://www.nasa.gov/news-release/feed/' },
-  { label: 'Yahoo Finance', target: 'https://finance.yahoo.com/news/rssindex' },
-  { label: 'Project Gutenberg', target: 'https://www.gutenberg.org/' },
-  { label: 'LWN Linux', target: 'https://lwn.net/' },
-  { label: 'National Weather', target: 'https://www.weather.gov/' },
-  { label: 'Check My Exit IP', target: 'https://ipwho.is/' },
+  { label: 'YouTube (Ad-Free)', cat: 'Video', target: 'https://www.youtube.com/' },
+  { label: 'Wikipedia', cat: 'Reference', target: 'https://en.wikipedia.org/wiki/Artificial_intelligence' },
+  { label: 'Python Docs', cat: 'Reference', target: 'https://docs.python.org/3/' },
+  { label: 'BBC News', cat: 'News', target: 'https://www.bbc.com/news' },
+  { label: 'NPR News', cat: 'News', target: 'https://feeds.npr.org/1001/rss.xml' },
+  { label: 'Al Jazeera', cat: 'News', target: 'https://www.aljazeera.com/xml/rss/all.xml' },
+  { label: 'Hacker News', cat: 'Tech', target: 'https://news.ycombinator.com/' },
+  { label: 'GitHub', cat: 'Tech', target: 'https://github.com/fastapi/fastapi' },
+  { label: 'Lobste.rs', cat: 'Community', target: 'https://lobste.rs/' },
+  { label: 'Slashdot', cat: 'Community', target: 'https://slashdot.org/' },
+  { label: 'MarketWatch', cat: 'Finance', target: 'https://feeds.content.dowjones.io/public/rss/mw_topstories' },
+  { label: 'SEC Filings', cat: 'Finance', target: 'https://www.sec.gov/news/pressreleases.rss' },
+  { label: 'arXiv AI', cat: 'Education', target: 'https://arxiv.org/list/cs.AI/recent' },
+  { label: 'MIT OCW', cat: 'Education', target: 'https://ocw.mit.edu/' },
+  { label: 'BBC Sport', cat: 'Sports', target: 'https://feeds.bbci.co.uk/sport/rss.xml' },
+  { label: 'Smithsonian', cat: 'History', target: 'https://www.smithsonianmag.com/rss/latest_articles/' },
+  { label: 'Library of Congress', cat: 'History', target: 'https://www.loc.gov/' },
+  { label: 'NASA Space', cat: 'Science', target: 'https://www.nasa.gov/news-release/feed/' },
+  { label: 'Project Gutenberg', cat: 'Books', target: 'https://www.gutenberg.org/' },
+  { label: 'LWN Linux', cat: 'Open Source', target: 'https://lwn.net/' },
+  { label: 'National Weather', cat: 'Weather', target: 'https://www.weather.gov/' },
+  { label: 'Check Exit IP', cat: 'Privacy', target: 'https://ipwho.is/' },
 ]
 
 export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPanelProps) {
@@ -821,14 +828,17 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
                 Node, SOCKS5/HTTP VPN proxy, or Tor—with optional Kill-Switch protection.
               </p>
 
-              <div className="mt-6 flex flex-wrap justify-center gap-2">
+              <div className="mt-6 flex max-w-3xl flex-wrap justify-center gap-2">
                 {QUICK_SITES.map((s) => (
                   <button
                     key={s.label}
                     onClick={() => navigateTab(activeTab.id, s.target)}
-                    className="rounded-full border border-white/10 bg-[#141826] px-3.5 py-1.5 text-xs text-slate-300 transition hover:border-indigo-400/40 hover:bg-indigo-500/15 hover:text-indigo-200"
+                    className="flex items-center gap-1.5 rounded-full border border-white/10 bg-[#141826] px-3 py-1.5 text-xs text-slate-200 transition hover:border-indigo-400/40 hover:bg-indigo-500/15 hover:text-indigo-200"
                   >
-                    {s.label}
+                    <span className="rounded bg-white/8 px-1.5 py-0.5 text-[9.5px] font-medium text-indigo-300/90">
+                      {s.cat}
+                    </span>
+                    <span>{s.label}</span>
                   </button>
                 ))}
               </div>

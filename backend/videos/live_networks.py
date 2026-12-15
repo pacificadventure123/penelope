@@ -999,6 +999,218 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         ],
         "badge_color": "#d97706",
     },
+    # --- Cycle 7 Expansion: +6 Verified 1080p HD Channels ---
+    {
+        "id": "fubo_sports_hd",
+        "name": "Fubo Sports Network",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://dnf08l6u6uxnz.cloudfront.net/master.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "fuel_tv_hd",
+        "name": "FUEL TV Action Sports",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://amg01074-fueltv-fueltvemeaen-rakuten-b6j62.amagi.tv/hls/amagi_hls_data_rakutenAA-fueltvemeaen/CDN/master.m3u8"
+        ],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "fox_soul_hd",
+        "name": "Fox Soul",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://foxsoul-vizio.amagi.tv/playlist.m3u8"],
+        "badge_color": "#a855f7",
+    },
+    {
+        "id": "game_show_central_hd",
+        "name": "Game Show Central",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://d56be438.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/Vml6aW9fR2FtZVNob3dDZW50cmFsX0hMUw/playlist.m3u8"
+        ],
+        "badge_color": "#eab308",
+    },
+    {
+        "id": "fox_sports_news_hd",
+        "name": "Fox Sports News",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://skynewsau-live-premium.akamaized.net/hls/live/2105307/foxsportsnews/live_1080p.m3u8"
+        ],
+        "badge_color": "#3b82f6",
+    },
+    {
+        "id": "gusto_tv_hd",
+        "name": "Gusto TV",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://e75fc053c0d2406fb74cdd71d77e1a7f.mediatailor.us-east-1.amazonaws.com/v1/master/f4e8c53a8367a5b58e20ce054ea3ce25a3e904d3/RakutenTV-eu_GustoTV/playlist.m3u8"
+        ],
+        "badge_color": "#10b981",
+    },
+    # --- Cycle 7 Expansion: +6 Verified 24/7 Movie Channels ---
+    {
+        "id": "wu_tang_collection",
+        "name": "Wu Tang Collection",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": [
+            "https://dbrb49pjoymg4.cloudfront.net/10001/99991745/hls/master.m3u8?ads.xumo_channelId=99991745"
+        ],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "watch_it_scream",
+        "name": "Watch it Scream!",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://stream-us-east-1.getpublica.com/playlist.m3u8?network_id=2246"],
+        "badge_color": "#dc2626",
+    },
+    {
+        "id": "whiplash_cinema",
+        "name": "Whiplash Cinema",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://cdn.whiplash.cc/whiplash-cinema/index.m3u8"],
+        "badge_color": "#6366f1",
+    },
+    {
+        "id": "tvs_classic_movies",
+        "name": "TVS Classic Movies",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://rpn.bozztv.com/gusa/gusa-tvsclassicmovies/index.m3u8"],
+        "badge_color": "#fbbf24",
+    },
+    {
+        "id": "tvs_drive_in_movie",
+        "name": "TVS Drive-In Movie",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://rpn.bozztv.com/gusa/gusa-tvsdriveinmovie/index.m3u8"],
+        "badge_color": "#f43f5e",
+    },
+    {
+        "id": "viafree_movies",
+        "name": "Viafree Movies",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-62f64ec9eb1045000728cad6.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    # --- Cycle 7 Expansion: +6 Verified British TV Comedy & Drama Channels ---
+    {
+        "id": "graham_norton_uk",
+        "name": "The Graham Norton Show",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://amg00654-itv-amg00654c35-rakuten-gb-7598.playouts.now.amagi.tv/playlist.m3u8"
+        ],
+        "badge_color": "#ec4899",
+    },
+    {
+        "id": "antiques_roadshow_uk",
+        "name": "Antiques Roadshow UK",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://bbc-antiquesroadshowuk-1-us.roku.wurl.tv/playlist.m3u8"],
+        "badge_color": "#a78bfa",
+    },
+    {
+        "id": "homes_under_hammer_uk",
+        "name": "Homes Under the Hammer",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://all3media-homes-under-the-hammer-1-au.samsung.wurl.tv/playlist.m3u8"],
+        "badge_color": "#34d399",
+    },
+    {
+        "id": "hells_kitchen_itv_uk",
+        "name": "Hell's Kitchen (ITV UK)",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://amg00654-itv-amg00654c1-samsung-au-1072.playouts.now.amagi.tv/itv-hellskitchen-samsung/playlist.m3u8"
+        ],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "true_crime_uk",
+        "name": "True Crime UK",
+        "category": "British TV",
+        "quality": "720p",
+        "hls_urls": [
+            "https://b6cca454.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/U2Ftc3VuZy1nYl9UcnVlQ3JpbWVVS2Zyb21DQlNSZWFsaXR5X0hMUw/playlist.m3u8"
+        ],
+        "badge_color": "#f43f5e",
+    },
+    {
+        "id": "so_real_uk",
+        "name": "So... Real UK",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://all3media-soreal-1-gb.samsung.wurl.tv/playlist.m3u8"],
+        "badge_color": "#2dd4bf",
+    },
+    # --- Cycle 7 Expansion: +6 Major English Satellite / Sports / Sci-Fi Networks ---
+    {
+        "id": "bein_sports_xtra",
+        "name": "beIN SPORTS XTRA",
+        "category": "Sports",
+        "quality": "1080p",
+        "hls_urls": ["https://bein-xtra-bein.amagi.tv/playlist.m3u8"],
+        "badge_color": "#8b5cf6",
+    },
+    {
+        "id": "bellator_mma",
+        "name": "Bellator MMA",
+        "category": "Sports",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5ebc8688f3697d00072f7cf8.m3u8"],
+        "badge_color": "#e11d48",
+    },
+    {
+        "id": "twilight_zone_live",
+        "name": "The Twilight Zone",
+        "category": "Entertainment",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-6512d6c92ce8e40008bd5c81.m3u8"],
+        "badge_color": "#64748b",
+    },
+    {
+        "id": "star_trek_tng",
+        "name": "Star Trek: The Next Gen",
+        "category": "Entertainment",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-695c32e61ca20bb8ca802eb9.m3u8"],
+        "badge_color": "#0ea5e9",
+    },
+    {
+        "id": "star_trek_ds9",
+        "name": "Star Trek: Deep Space 9",
+        "category": "Entertainment",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-65c69bbfd77d450008c7ffee.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "star_trek_voyager",
+        "name": "Star Trek: Voyager",
+        "category": "Entertainment",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-634dacf51d90320007fcd5fa.m3u8"],
+        "badge_color": "#818cf8",
+    },
 ]
 
 _CACHE_TTL_SECONDS = 900  # 15 minutes before automatic re-check on list
