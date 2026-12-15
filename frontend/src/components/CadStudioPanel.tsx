@@ -409,6 +409,11 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                   {viewMode === '3d' && activeProject.stats.has_3d ? (
                     <CadViewport3D
                       stlUrl={`/api/cad/projects/${encodeURIComponent(activeProject.id)}/export/stl`}
+                      glbUrl={
+                        activeProject.exports.includes('glb')
+                          ? `/api/cad/projects/${encodeURIComponent(activeProject.id)}/export/glb`
+                          : null
+                      }
                       reloadKey={reloadNonce}
                     />
                   ) : viewMode === 'blueprint' ? (

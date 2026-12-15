@@ -10,6 +10,26 @@ import ezdxf
 import manifold3d as mf
 import numpy as np
 import trimesh
+from trimesh.visual.material import PBRMaterial
+
+
+CAD_MATERIALS: dict[str, dict[str, Any]] = {
+    "paint": {"rgba": [195, 22, 26, 255], "metallic": 0.52, "roughness": 0.22},
+    "paint_red": {"rgba": [195, 22, 26, 255], "metallic": 0.52, "roughness": 0.22},
+    "paint_blue": {"rgba": [24, 78, 216, 255], "metallic": 0.56, "roughness": 0.22},
+    "paint_emerald": {"rgba": [10, 150, 102, 255], "metallic": 0.50, "roughness": 0.24},
+    "paint_silver": {"rgba": [190, 200, 212, 255], "metallic": 0.80, "roughness": 0.18},
+    "paint_orange": {"rgba": [234, 88, 12, 255], "metallic": 0.48, "roughness": 0.24},
+    "paint_black": {"rgba": [10, 11, 14, 255], "metallic": 0.42, "roughness": 0.22},
+    # True linear-calibrated dark values so glTF PBR renders jet-black rubber & satin carbon (not washed gray)
+    "rubber": {"rgba": [8, 9, 12, 255], "metallic": 0.02, "roughness": 0.90},
+    "alloy": {"rgba": [224, 232, 242, 255], "metallic": 0.92, "roughness": 0.18},
+    "chrome": {"rgba": [242, 247, 255, 255], "metallic": 0.98, "roughness": 0.08},
+    "glass": {"rgba": [6, 11, 22, 255], "metallic": 0.20, "roughness": 0.06},
+    "carbon": {"rgba": [14, 16, 22, 255], "metallic": 0.30, "roughness": 0.46},
+    "headlight": {"rgba": [248, 252, 255, 255], "metallic": 0.10, "roughness": 0.10, "emissive": [0.90, 0.95, 1.0]},
+    "taillight": {"rgba": [245, 32, 32, 255], "metallic": 0.15, "roughness": 0.14, "emissive": [0.98, 0.10, 0.10]},
+}
 
 
 class CADSecurityError(RuntimeError):
@@ -93,6 +113,8 @@ class PenelopeCAD:
     def __init__(self) -> None:
         self._result: Solid | None = None
         self._parts: list[Solid] = []
+        self._labeled_parts: list[tuple[str, str, Solid]] = []  # (name, material, solid)
+        self._wheel_clearances: list[Solid] = []
         self._entities_2d: list[dict[str, Any]] = []
         self._title: str = "Penelope CAD Model"
 
@@ -105,9 +127,28 @@ class PenelopeCAD:
         self._result = solid
         return solid
 
-    def add(self, solid: Solid) -> Solid:
-        if isinstance(solid, Solid):
-            self._parts.append(solid)
+    def add(self, solid: Solid, material: str = "paint", name: str = "") -> Solid:
+        return self.part(solid, material=material, name=name)
+
+    def part(self, solid: Solid, material: str = "paint", name: str = "") -> Solid:
+        """
+        Registers a semantic colored/PBR solid part (e.g., material='paint'|'rubber'|'alloy'|'glass'|'headlight'|'taillight'|'carbon'|'chrome').
+        All registered parts automatically combine into BOTH the single watertight STL and the multi-material PBR GLB preview!
+        Calling with an existing `name` replaces that part cleanly.
+        """
+        if not isinstance(solid, Solid):
+            raise CADExecutionError("cad.part() expects a Solid object.")
+        mat_key = str(material or "paint").strip().lower()
+        if mat_key not in CAD_MATERIALS:
+            mat_key = "paint"
+        part_name = str(name or f"{mat_key}_{len(self._labeled_parts) + 1}")
+        for idx, (existing_name, _, _) in enumerate(self._labeled_parts):
+            if name and existing_name == part_name:
+                self._labeled_parts[idx] = (part_name, mat_key, solid)
+                self._parts = [s for _, _, s in self._labeled_parts]
+                return solid
+        self._labeled_parts.append((part_name, mat_key, solid))
+        self._parts.append(solid)
         return solid
 
     # --- 3D Primitives ---
@@ -251,6 +292,344 @@ class PenelopeCAD:
         if bore_r and bore_r > 0:
             body = body - self.cylinder(radius=float(bore_r), height=float(thickness) + 4.0, center=True)
         return body
+
+    def loft_profile(
+        self,
+        stations: list[tuple[float, ...]] | list[list[float]],
+        *,
+        ring_points: int = 36,
+        subdivisions: int = 3,
+    ) -> Solid:
+        """
+        Builds a smooth, watertight 3D lofted solid along the X axis using Catmull-Rom
+        cubic spline interpolation across cross-section stations.
+        Each station is `(x, width, z_bot, z_top)` or `(x, width, z_bot, z_top, top_width_ratio)`.
+        `top_width_ratio` (default 0.86) controls upper tumblehome/taper for curved automotive roofs,
+        fenders, hulls, or ergonomic housings.
+        """
+        if not stations or len(stations) < 2:
+            raise CADExecutionError("loft_profile requires at least 2 stations.")
+
+        parsed: list[tuple[float, float, float, float, float]] = []
+        for st in stations:
+            if len(st) < 4:
+                raise CADExecutionError("Each loft_profile station needs (x, width, z_bot, z_top[, top_ratio]).")
+            x = float(st[0])
+            w = max(1.0, float(st[1]))
+            zb = float(st[2])
+            zt = max(zb + 0.8, float(st[3]))
+            tr = float(st[4]) if len(st) >= 5 else 0.86
+            tr = max(0.25, min(1.0, tr))
+            parsed.append((x, w, zb, zt, tr))
+
+        parsed.sort(key=lambda item: item[0])
+        # Ensure strictly increasing X spacing
+        base_stations: list[tuple[float, float, float, float, float]] = []
+        for st in parsed:
+            if base_stations and abs(st[0] - base_stations[-1][0]) < 1e-3:
+                continue
+            base_stations.append(st)
+        if len(base_stations) < 2:
+            raise CADExecutionError("loft_profile needs stations with distinct X coordinates.")
+
+        # Catmull-Rom cubic spline subdivision along X for silky-smooth aerodynamic curvature
+        sub = max(1, min(int(subdivisions), 6))
+        if sub > 1 and len(base_stations) >= 3:
+            def _cr(p0: float, p1: float, p2: float, p3: float, t: float) -> float:
+                t2 = t * t
+                t3 = t2 * t
+                return 0.5 * (
+                    (2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+                )
+
+            clean_stations: list[tuple[float, float, float, float, float]] = []
+            m = len(base_stations)
+            for i in range(m - 1):
+                s0 = base_stations[max(0, i - 1)]
+                s1 = base_stations[i]
+                s2 = base_stations[i + 1]
+                s3 = base_stations[min(m - 1, i + 2)]
+                steps = sub if i < m - 2 else sub + 1
+                for j in range(steps):
+                    t = j / float(sub)
+                    if i == m - 2 and j == sub:
+                        t = 1.0
+                    ix = s1[0] + (s2[0] - s1[0]) * t
+                    iw = max(1.0, _cr(s0[1], s1[1], s2[1], s3[1], t))
+                    izb = _cr(s0[2], s1[2], s2[2], s3[2], t)
+                    izt = max(izb + 0.8, _cr(s0[3], s1[3], s2[3], s3[3], t))
+                    itr = max(0.25, min(1.0, _cr(s0[4], s1[4], s2[4], s3[4], t)))
+                    clean_stations.append((ix, iw, izb, izt, itr))
+        else:
+            clean_stations = base_stations
+
+        k = max(16, int(ring_points))
+        # Rounded superellipse cross-section parameterized counter-clockwise from +Y toward +Z
+        verts: list[tuple[float, float, float]] = []
+        for x, w, zb, zt, tr in clean_stations:
+            hw = w / 2.0
+            zh = (zt - zb) / 2.0
+            zmid = (zt + zb) / 2.0
+            for j in range(k):
+                ang = 2.0 * math.pi * (j / k)
+                ca = math.cos(ang)
+                sa = math.sin(ang)
+                # Superellipse exponent 0.65 gives smooth rounded automotive shoulders instead of harsh boxes
+                sy = math.copysign(abs(ca) ** 0.68, ca)
+                sz = math.copysign(abs(sa) ** 0.68, sa)
+                # Apply upper tumblehome taper smoothly on the upper half (sz > 0)
+                taper = 1.0 - (1.0 - tr) * max(0.0, sz)
+                vy = sy * hw * taper
+                vz = zmid + sz * zh
+                verts.append((x, vy, vz))
+
+        n_st = len(clean_stations)
+        faces: list[tuple[int, int, int]] = []
+        for i in range(n_st - 1):
+            r0 = i * k
+            r1 = (i + 1) * k
+            for j in range(k):
+                jn = (j + 1) % k
+                v00 = r0 + j
+                v01 = r0 + jn
+                v10 = r1 + j
+                v11 = r1 + jn
+                faces.append((v00, v01, v11))
+                faces.append((v00, v11, v10))
+
+        # Back cap (-X facing)
+        x0, _, zb0, zt0, _ = clean_stations[0]
+        c_back = len(verts)
+        verts.append((x0, 0.0, (zb0 + zt0) / 2.0))
+        for j in range(k):
+            jn = (j + 1) % k
+            faces.append((c_back, jn, j))
+
+        # Front cap (+X facing)
+        xm, _, zbm, ztm, _ = clean_stations[-1]
+        c_front = len(verts)
+        verts.append((xm, 0.0, (zbm + ztm) / 2.0))
+        base_last = (n_st - 1) * k
+        for j in range(k):
+            jn = (j + 1) % k
+            faces.append((c_front, base_last + j, base_last + jn))
+
+        mesh_obj = mf.Mesh(
+            vert_properties=np.asarray(verts, dtype=np.float32),
+            tri_verts=np.asarray(faces, dtype=np.uint32),
+        )
+        return Solid(mf.Manifold(mesh_obj))
+
+    def beveled_box(self, w: float, d: float, h: float, bevel: float = 2.0, center: bool = True) -> Solid:
+        w, d, h = float(w), float(d), float(h)
+        b = max(0.2, min(float(bevel), min(w, d, h) * 0.25))
+        sol = self.loft_profile(
+            [
+                (-w / 2.0, d - 2 * b, -h / 2.0 + b, h / 2.0 - b, 0.96),
+                (-w / 2.0 + b, d, -h / 2.0, h / 2.0, 0.98),
+                (w / 2.0 - b, d, -h / 2.0, h / 2.0, 0.98),
+                (w / 2.0, d - 2 * b, -h / 2.0 + b, h / 2.0 - b, 0.96),
+            ],
+            ring_points=20,
+        )
+        if not center:
+            sol = sol.translate(w / 2.0, d / 2.0, h / 2.0)
+        return sol
+
+    def wheel(
+        self,
+        outer_r: float = 14.0,
+        width: float = 10.0,
+        *,
+        rim_r: float | None = None,
+        spokes: int = 5,
+        hub_r: float | None = None,
+    ) -> Solid:
+        """
+        Detailed 3D mechanical wheel oriented along the Y axis (ready to roll along X).
+        Includes beveled tire shoulders, recessed alloy rim barrel, multi-spoke star pattern, and center hub.
+        """
+        r_out = max(4.0, float(outer_r))
+        w = max(3.0, float(width))
+        r_rim = float(rim_r) if rim_r is not None else r_out * 0.64
+        r_hub = float(hub_r) if hub_r is not None else r_rim * 0.34
+        bev = min(w * 0.18, r_out * 0.14)
+        mid_w = max(1.0, w - 2.0 * bev)
+
+        # Beveled tire outer profile (along Z before rotating to Y)
+        tire_mid = self.cylinder(radius=r_out, height=mid_w, segments=48, center=True)
+        sh_top = self.cone(r_out, r_out - bev * 0.7, bev, segments=48, center=True).translate(0, 0, (mid_w + bev) / 2.0)
+        sh_bot = self.cone(r_out - bev * 0.7, r_out, bev, segments=48, center=True).translate(0, 0, -(mid_w + bev) / 2.0)
+        tire = tire_mid + sh_top + sh_bot
+
+        # Recessed rim dish on both faces
+        dish_depth = w * 0.28
+        dish = self.cylinder(radius=r_rim, height=dish_depth + 1.0, segments=40, center=True)
+        wheel_solid = tire - dish.translate(0, 0, (w - dish_depth) / 2.0 + 0.4) - dish.translate(0, 0, -(w - dish_depth) / 2.0 - 0.4)
+
+        # Multi-spoke alloy star & center hub
+        hub = self.cylinder(radius=r_hub, height=w * 0.88, segments=28, center=True)
+        n_sp = max(3, min(int(spokes), 10))
+        spoke_len = r_rim * 0.96
+        spoke_w = max(1.3, r_rim * 0.19)
+        spoke_h = w * 0.72
+        spoke_parts: list[Solid] = [wheel_solid, hub]
+        for i in range(n_sp):
+            ang = i * (360.0 / n_sp)
+            sp = self.box(spoke_len, spoke_w, spoke_h, center=True).translate(spoke_len / 2.0, 0, 0).rotate(0, 0, ang)
+            spoke_parts.append(sp)
+
+        return self.union(*spoke_parts).rotate(90, 0, 0)
+
+    def add_wheel(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        outer_r: float = 13.5,
+        width: float = 9.5,
+        *,
+        rim_r: float | None = None,
+        spokes: int = 5,
+    ) -> Solid:
+        """
+        Adds a multi-material wheel at (x, y, z): matte dark 'rubber' tire + metallic 'alloy' multi-spoke rim & hub.
+        Registers both parts for PBR GLB preview and returns the combined watertight Solid.
+        """
+        r_out = max(4.0, float(outer_r))
+        w = max(3.0, float(width))
+        r_rim = float(rim_r) if rim_r is not None else r_out * 0.64
+        r_hub = r_rim * 0.34
+        bev = min(w * 0.18, r_out * 0.14)
+        mid_w = max(1.0, w - 2.0 * bev)
+
+        tire_mid = self.cylinder(radius=r_out, height=mid_w, segments=48, center=True)
+        sh_top = self.cone(r_out, r_out - bev * 0.7, bev, segments=48, center=True).translate(0, 0, (mid_w + bev) / 2.0)
+        sh_bot = self.cone(r_out - bev * 0.7, r_out, bev, segments=48, center=True).translate(0, 0, -(mid_w + bev) / 2.0)
+        tire_outer = tire_mid + sh_top + sh_bot
+        tire_inner_cut = self.cylinder(radius=r_rim * 0.96, height=w + 2.0, segments=40, center=True)
+        tire = (tire_outer - tire_inner_cut).rotate(90, 0, 0).translate(x, y, z)
+
+        rim_barrel = (
+            self.cylinder(radius=r_rim + 0.4, height=w * 0.76, segments=40, center=True)
+            - self.cylinder(radius=r_rim * 0.80, height=w * 0.90, segments=36, center=True)
+        )
+        hub = self.cylinder(radius=r_hub, height=w * 0.86, segments=28, center=True)
+        rim_parts: list[Solid] = [rim_barrel, hub]
+        n_sp = max(3, min(int(spokes), 10))
+        spoke_len = r_rim * 0.92
+        spoke_w = max(1.3, r_rim * 0.19)
+        spoke_h = w * 0.68
+        for i in range(n_sp):
+            ang = i * (360.0 / n_sp)
+            sp = self.box(spoke_len, spoke_w, spoke_h, center=True).translate(spoke_len / 2.0, 0, 0).rotate(0, 0, ang)
+            rim_parts.append(sp)
+        alloy_rim = self.union(*rim_parts).rotate(90, 0, 0).translate(x, y, z)
+
+        self.part(tire, material="rubber", name=f"tire_{len(self._labeled_parts) + 1}")
+        self.part(alloy_rim, material="alloy", name=f"rim_{len(self._labeled_parts) + 1}")
+        # Record a factory-precision wheel-arch clearance pocket so painted fenders NEVER poke through
+        # the hollow rim dish or wheel hubs, while leaving the center engine bay & floor pan intact!
+        pocket = (
+            self.cylinder(radius=r_out + 2.2, height=w + 4.5, segments=48, center=True)
+            .rotate(90, 0, 0)
+            .translate(x, y, z)
+        )
+        self._wheel_clearances.append(pocket)
+        return tire + alloy_rim
+
+    def add_axle_pair(
+        self,
+        x: float,
+        track: float = 58.0,
+        wheel_r: float = 13.5,
+        wheel_w: float = 9.5,
+        *,
+        axle_r: float = 3.6,
+        spokes: int = 5,
+    ) -> Solid:
+        """
+        Adds a complete mechanical axle + left & right multi-material spoked wheels at X=`x`,
+        strictly symmetric at `y = ±track/2` and grounded at `z = wheel_r` (tire bottom touches z=0).
+        """
+        half_t = float(track) / 2.0
+        axle = (
+            self.cylinder(radius=float(axle_r), height=float(track) + 2.0, segments=28, center=True)
+            .rotate(90, 0, 0)
+            .translate(float(x), 0.0, float(wheel_r))
+        )
+        # Vertical axle saddle struts rising slightly to merge cleanly into any chassis floor pan
+        saddle = self.box(float(axle_r) * 2.4, float(track) * 0.55, 6.0, center=True).translate(
+            float(x), 0.0, float(wheel_r) + 2.0
+        )
+        self.part(axle + saddle, material="carbon", name=f"axle_{len(self._labeled_parts) + 1}")
+        wl = self.add_wheel(float(x), half_t, float(wheel_r), outer_r=wheel_r, width=wheel_w, spokes=spokes)
+        wr = self.add_wheel(float(x), -half_t, float(wheel_r), outer_r=wheel_r, width=wheel_w, spokes=spokes)
+        return axle + saddle + wl + wr
+
+    def add_symmetric_pair(
+        self,
+        solid: Solid,
+        x: float,
+        y_offset: float,
+        z: float,
+        *,
+        material: str = "paint",
+        name: str = "",
+    ) -> Solid:
+        """
+        Places a strictly left/right symmetric pair at `(x, +y_offset, z)` and `(x, -y_offset, z)`
+        and registers both with the given PBR material. Prevents X/Y swaps and guarantees perfect symmetry.
+        """
+        yo = abs(float(y_offset))
+        left = solid.translate(float(x), yo, float(z))
+        right = solid.mirror(0.0, 1.0, 0.0).translate(float(x), -yo, float(z))
+        pair = left + right
+        return self.part(pair, material=material, name=name)
+
+    def add_spoiler(
+        self,
+        x: float = -62.0,
+        z_deck: float = 25.0,
+        width: float = 54.0,
+        height: float = 6.5,
+        *,
+        material: str = "carbon",
+    ) -> Solid:
+        """
+        Adds an aerodynamic rear wing + endplates + dual vertical struts anchored 3.5mm into the rear deck.
+        """
+        wing_z = float(z_deck) + float(height)
+        w = max(20.0, float(width))
+        wing = self.beveled_box(11.0, w, 2.8, bevel=0.7).rotate(0.0, -7.0, 0.0).translate(float(x), 0.0, wing_z)
+        endplate = self.beveled_box(13.0, 2.0, 6.0, bevel=0.4)
+        ep_l = endplate.translate(float(x), w / 2.0, wing_z)
+        ep_r = endplate.translate(float(x), -w / 2.0, wing_z)
+        strut_h = float(height) + 4.5
+        strut_z = float(z_deck) - 3.5 + strut_h / 2.0
+        strut = self.box(5.5, 3.2, strut_h, center=True)
+        st_l = strut.translate(float(x) + 1.0, w * 0.30, strut_z)
+        st_r = strut.translate(float(x) + 1.0, -w * 0.30, strut_z)
+        return self.part(wing + ep_l + ep_r + st_l + st_r, material=material, name="rear_spoiler")
+
+    def add_side_mirrors(
+        self,
+        x: float = 16.0,
+        half_body_w: float = 29.0,
+        z: float = 27.5,
+        *,
+        material: str = "paint",
+    ) -> Solid:
+        """
+        Adds symmetric left/right aerodynamic side mirrors anchored 5mm deep into the cabin doors.
+        """
+        stalk = self.box(3.5, 8.5, 2.4, center=True).translate(0.0, 1.0, 0.0)
+        cap = self.beveled_box(6.5, 5.5, 4.0, bevel=1.0).translate(-0.8, 4.2, 1.0)
+        mirror = stalk + cap
+        return self.add_symmetric_pair(mirror, x=float(x), y_offset=float(half_body_w), z=float(z), material=material, name="side_mirrors")
 
     # --- Functional Transforms & Booleans ---
 
@@ -406,11 +785,11 @@ def _build_orthographic_blueprint(
         w_mm, d_mm, h_mm = float(size[0]), float(size[1]), float(size[2])
         segs = _extract_feature_edges(mesh)
 
-        # Normalize orthographic view boxes: Top (XY), Front (XZ), Side (YZ)
+        # Normalize orthographic view boxes: Top (XY), Side Profile (XZ), Front Elevation (YZ)
         views = [
             ("TOP VIEW (X × Y)", 0, 1, False, (30, 56, 300, 390), w_mm, d_mm, 0.0, 0.0),
-            ("FRONT VIEW (X × Z)", 0, 2, True, (350, 56, 300, 390), w_mm, h_mm, w_mm + 30.0, 0.0),
-            ("SIDE VIEW (Y × Z)", 1, 2, True, (670, 56, 300, 390), d_mm, h_mm, (w_mm + 30.0) * 2.0, 0.0),
+            ("SIDE PROFILE (X × Z)", 0, 2, True, (350, 56, 300, 390), w_mm, h_mm, w_mm + 30.0, 0.0),
+            ("FRONT ELEVATION (Y × Z)", 1, 2, True, (670, 56, 300, 390), d_mm, h_mm, (w_mm + 30.0) * 2.0, 0.0),
         ]
 
         svg_parts.append(
@@ -567,6 +946,7 @@ class CADBuildArtifact:
     title: str
     stl_bytes: bytes | None
     obj_bytes: bytes | None
+    glb_bytes: bytes | None
     dxf_bytes: bytes
     blueprint_svg: str
     stats: dict[str, Any]
@@ -620,20 +1000,50 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
     except Exception as exc:
         raise CADExecutionError(f"{type(exc).__name__}: {exc}") from exc
 
+    # Automatically carve crisp factory-precision wheel-arch pockets out of painted body parts
+    # so fenders wrap cleanly around tires without ever protruding through rim dishes or spokes!
+    if cad._wheel_clearances and cad._labeled_parts:
+        wc_union = (
+            cad.union(*cad._wheel_clearances)
+            if len(cad._wheel_clearances) > 1
+            else cad._wheel_clearances[0]
+        )
+        cleaned_labeled: list[tuple[str, str, Solid]] = []
+        for pname, pmat, psol in cad._labeled_parts:
+            if pmat == "paint" or pmat.startswith("paint_"):
+                try:
+                    cut_sol = psol - wc_union
+                    if len(cut_sol._m.to_mesh().tri_verts) > 0:
+                        psol = cut_sol
+                except Exception:
+                    pass
+            cleaned_labeled.append((pname, pmat, psol))
+        cad._labeled_parts = cleaned_labeled
+        cad._parts = [s for _, _, s in cad._labeled_parts]
+        if cad._result is not None and not any(s is cad._result for _, _, s in cad._labeled_parts):
+            try:
+                cad._result = cad._result - wc_union
+            except Exception:
+                pass
+
     solid: Solid | None = cad._result
     if solid is None and isinstance(env.get("result"), Solid):
         solid = env["result"]
-    if solid is None and cad._parts:
+    if solid is not None and cad._parts:
+        # Ensure parts registered via cad.part() / cad.add_wheel() are never dropped from STL!
+        solid = cad.union(solid, *cad._parts)
+    elif solid is None and cad._parts:
         solid = cad.union(*cad._parts)
 
     if solid is None and not cad._entities_2d:
         raise CADExecutionError(
-            "CAD script did not produce a 3D solid or 2D drawing. Call `cad.set_result(solid)` or assign `result = solid`."
+            "CAD script did not produce a 3D solid or 2D drawing. Call `cad.set_result(solid)` or `cad.part(solid)`."
         )
 
     mesh: trimesh.Trimesh | None = None
     stl_bytes: bytes | None = None
     obj_bytes: bytes | None = None
+    glb_bytes: bytes | None = None
     stats: dict[str, Any] = {
         "has_3d": False,
         "has_2d": len(cad._entities_2d) > 0,
@@ -645,6 +1055,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         "vertices": 0,
         "volume_cm3": 0.0,
         "watertight": False,
+        "material_parts": 0,
     }
 
     if solid is not None:
@@ -653,11 +1064,84 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         bmin = mesh.bounds[0]
         cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
         cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
-        mesh.apply_translation([-cx, -cy, -float(bmin[2])])
+        shift = np.array([-cx, -cy, -float(bmin[2])], dtype=np.float64)
+        mesh.apply_translation(shift)
 
         stl_bytes = bytes(mesh.export(file_type="stl"))
         obj_raw = mesh.export(file_type="obj")
         obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+
+        # Build multi-material PBR GLB scene (group parts by semantic material)
+        scene = trimesh.Scene()
+        labeled_to_export = list(cad._labeled_parts)
+        # If the user also passed an unlabeled cad.set_result(body), include it as 'paint'!
+        if cad._result is not None and not any(s is cad._result for _, _, s in labeled_to_export):
+            labeled_to_export.insert(0, ("body_main", "paint", cad._result))
+
+        if labeled_to_export:
+            by_mat: dict[str, list[Solid]] = {}
+            for _, mat_key, p_solid in labeled_to_export:
+                by_mat.setdefault(mat_key, []).append(p_solid)
+
+            grouped_by_mat: dict[str, Solid] = {}
+            for mat_key, solids_list in by_mat.items():
+                try:
+                    grouped_by_mat[mat_key] = cad.union(*solids_list) if len(solids_list) > 1 else solids_list[0]
+                except Exception:
+                    continue
+
+            # Visual GLB priority subtraction: prevent body paint/carbon from Z-fighting or poking
+            # through cabin glass, LED lights, alloy rims, and rubber tires (STL stays untouched!).
+            high_prio = [
+                grouped_by_mat[k]
+                for k in ("glass", "headlight", "taillight", "alloy", "rubber", "chrome")
+                if k in grouped_by_mat
+            ]
+            if high_prio:
+                prio_union = cad.union(*high_prio) if len(high_prio) > 1 else high_prio[0]
+                for low_k in ("paint", "paint_red", "paint_blue", "paint_emerald", "paint_silver", "paint_orange", "paint_black", "carbon"):
+                    if low_k in grouped_by_mat:
+                        try:
+                            trimmed = grouped_by_mat[low_k] - prio_union
+                            # Ensure subtraction didn't empty the solid
+                            if len(trimmed._m.to_mesh().tri_verts) > 0:
+                                grouped_by_mat[low_k] = trimmed
+                        except Exception:
+                            pass
+
+            for mat_key, grouped_solid in grouped_by_mat.items():
+                try:
+                    pm = grouped_solid.to_trimesh()
+                    pm.apply_translation(shift)
+                    m_spec = CAD_MATERIALS.get(mat_key, CAD_MATERIALS["paint"])
+                    pbr = PBRMaterial(
+                        name=mat_key,
+                        baseColorFactor=m_spec["rgba"],
+                        metallicFactor=float(m_spec["metallic"]),
+                        roughnessFactor=float(m_spec["roughness"]),
+                        emissiveFactor=m_spec.get("emissive"),
+                    )
+                    pm.visual = trimesh.visual.TextureVisuals(material=pbr)
+                    scene.add_geometry(pm, node_name=mat_key, geom_name=mat_key)
+                except Exception:
+                    continue
+        if len(scene.geometry) == 0:
+            pm = mesh.copy()
+            m_spec = CAD_MATERIALS["paint"]
+            pm.visual = trimesh.visual.TextureVisuals(
+                material=PBRMaterial(
+                    name="paint",
+                    baseColorFactor=m_spec["rgba"],
+                    metallicFactor=float(m_spec["metallic"]),
+                    roughnessFactor=float(m_spec["roughness"]),
+                )
+            )
+            scene.add_geometry(pm, node_name="paint", geom_name="paint")
+
+        try:
+            glb_bytes = bytes(scene.export(file_type="glb"))
+        except Exception:
+            glb_bytes = None
 
         size = mesh.bounds[1] - mesh.bounds[0]
         stats.update(
@@ -670,6 +1154,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
                 "vertices": int(len(mesh.vertices)),
                 "volume_cm3": round(abs(float(mesh.volume)) / 1000.0, 2),
                 "watertight": bool(mesh.is_watertight),
+                "material_parts": len(scene.geometry),
             }
         )
 
@@ -678,6 +1163,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         title=cad._title,
         stl_bytes=stl_bytes,
         obj_bytes=obj_bytes,
+        glb_bytes=glb_bytes,
         dxf_bytes=dxf_bytes,
         blueprint_svg=blueprint_svg,
         stats=stats,
