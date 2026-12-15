@@ -668,3 +668,39 @@ async def resolve_direct_stream(video_url: str, *, force_refresh: bool = False) 
     result = await asyncio.to_thread(_extract)
     _STREAM_CACHE[key] = (now + 900.0, result)
     return result
+
+
+_HLS_CACHE: dict[str, tuple[float, str]] = {}
+
+
+async def resolve_youtube_hls(video_url: str, *, force_refresh: bool = False) -> str:
+    """
+    Extracts YouTube's native adaptive HLS master manifest (.m3u8, up to 1080p HD + synced audio)
+    so hls.js can play full-length YouTube videos ad-free with smooth seeking and zero HTTP 403s.
+    """
+    key = hashlib.sha256(video_url.strip().encode("utf-8")).hexdigest()
+    now = time.time()
+    if not force_refresh and key in _HLS_CACHE:
+        exp, cached_url = _HLS_CACHE[key]
+        if exp > now:
+            return cached_url
+
+    def _extract_hls() -> str:
+        opts: dict[str, Any] = {
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(video_url, download=False)
+        for fmt in info.get("formats") or []:
+            if "m3u8" in (fmt.get("protocol") or "") and fmt.get("manifest_url"):
+                return str(fmt["manifest_url"])
+        # Fallback if manifest_url is directly on info
+        if info.get("manifest_url"):
+            return str(info["manifest_url"])
+        raise RuntimeError("No HLS manifest available for this video.")
+
+    manifest_url = await asyncio.to_thread(_extract_hls)
+    _HLS_CACHE[key] = (now + 900.0, manifest_url)
+    return manifest_url

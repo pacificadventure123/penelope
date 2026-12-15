@@ -92,7 +92,11 @@ def run_browser_matrix() -> dict[str, Any]:
                 else:
                     d = r.json()
                     text_len = len((d.get("reader_text") or "").strip())
-                    has_video = "<video" in (d.get("html") or "") or "<iframe" in (d.get("html") or "")
+                    has_video = (
+                        bool(d.get("video_player"))
+                        or "<video" in (d.get("html") or "")
+                        or "<iframe" in (d.get("html") or "")
+                    )
                     ok = (d.get("status_code") == 200) and (text_len >= site["min_chars"] or has_video)
                     detail = (
                         f"HTTP {d.get('status_code')} | title='{(d.get('title') or '')[:36]}' | "

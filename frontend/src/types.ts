@@ -254,6 +254,29 @@ export interface VPNStatus {
   error: string | null
 }
 
+export interface BrowserVideoPlayer {
+  video_id: string
+  title: string
+  channel: string
+  url: string
+  hls_url?: string
+  stream_url: string
+  embed_url: string
+  thumbnail: string
+}
+
+export interface BrowserInspector {
+  response_ms: number
+  cleaned_params: number
+  annoyances_removed: number
+  stylesheets_count: number
+  images_count: number
+  links_count: number
+  headings: string[]
+  meta_tags: Record<string, string>
+  active_addons?: Record<string, boolean>
+}
+
 export interface BrowserPageResponse {
   url: string
   final_url: string
@@ -263,6 +286,8 @@ export interface BrowserPageResponse {
   blocked_trackers: number
   status_code: number
   vpn: VPNStatus
+  video_player?: BrowserVideoPlayer | null
+  inspector?: BrowserInspector | null
 }
 
 export type SidebarTab = 'home' | 'chat' | 'browser' | 'videos' | 'knowledge' | 'memory' | 'settings'

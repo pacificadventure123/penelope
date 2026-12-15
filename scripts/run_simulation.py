@@ -141,17 +141,22 @@ def run_simulation() -> dict[str, Any]:
         else:
             record("live_networks_health_audit", False, ms_ln, det_ln)
 
-        # 7. Direct MP4 Video Stream Range check
+        # 7. Direct MP4 Video Stream Range check (simulating real browser open-ended Range: bytes=0-)
         def _chk_stream():
-            r = client.get(
+            with client.stream(
+                "GET",
                 f"{BASE_URL}/api/videos/stream",
                 params={"url": "https://www.youtube.com/watch?v=iWS9ogMPOI0"},
-                headers={"Range": "bytes=0-32767"},
+                headers={"Range": "bytes=0-"},
                 timeout=25.0,
-            )
-            assert r.status_code in (200, 206), f"HTTP {r.status_code}"
-            assert len(r.content) > 1024
-            return f"HTTP {r.status_code}, {len(r.content)} bytes ({r.headers.get('content-type')})"
+            ) as r:
+                assert r.status_code in (200, 206), f"HTTP {r.status_code}"
+                first_chunk = next(r.iter_bytes(chunk_size=32768), b"")
+                assert len(first_chunk) > 1024
+                return (
+                    f"HTTP {r.status_code}, chunk={len(first_chunk)}B, "
+                    f"range={r.headers.get('content-range')} ({r.headers.get('content-type')})"
+                )
 
         record("direct_video_stream_sim", *_timed(_chk_stream))
 

@@ -10,7 +10,7 @@ from urllib.parse import quote
 import httpx
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -191,6 +191,7 @@ class BrowserNavigateRequest(BaseModel):
     target: str
     block_images: bool = False
     reader_mode: bool = False
+    addons: dict[str, bool] | None = None
 
 
 class BrowserEphemeralRequest(BaseModel):
@@ -1042,19 +1043,36 @@ async def api_hls_proxy(url: str) -> StreamingResponse:
         raise HTTPException(status_code=502, detail=f"HLS upstream HTTP {code}")
 
     final_url = str(resp.url)
-    ctype = (resp.headers.get("content-type") or "").lower()
-    is_m3u8 = ".m3u8" in final_url.lower() or "mpegurl" in ctype or resp.text.lstrip().startswith("#EXTM3U")
+    raw_bytes = resp.content
+    # Check actual manifest header bytes — NEVER substring-match `.m3u8` in URL because
+    # YouTube segment URLs embed `/playlist/index.m3u8/.../file/seg.ts` in the path!
+    is_m3u8 = raw_bytes.lstrip()[:7] == b"#EXTM3U"
 
     if is_m3u8:
+        import re as _re
+
+        text = raw_bytes.decode("utf-8", errors="replace")
+        is_yt_master = "manifest.googlevideo.com" in final_url and "#EXT-X-STREAM-INF" in text
+        src_lines = text.splitlines()
         rewritten: list[str] = []
-        for line in resp.text.splitlines():
+        i = 0
+        while i < len(src_lines):
+            line = src_lines[i]
             stripped = line.strip()
+            # In YouTube master manifests, prefer universal H.264 (avc1) tracks over vp09-in-TS
+            # so hls.js starts smoothly at 720p/1080p with zero codec stalls.
+            if (
+                is_yt_master
+                and stripped.startswith("#EXT-X-STREAM-INF:")
+                and 'CODECS="vp' in stripped
+            ):
+                i += 2  # skip the vp09 variant header + its URL line
+                continue
+
             if not stripped:
                 rewritten.append(line)
             elif stripped.startswith("#"):
                 # Rewrite URI="..." attributes inside tags like EXT-X-MAP or EXT-X-MEDIA
-                import re as _re
-
                 def _rep_uri(m: _re.Match[str]) -> str:
                     abs_u = urljoin(final_url, m.group(1))
                     return f'URI="/api/videos/hls-proxy?url={quote(abs_u, safe="")}"'
@@ -1063,6 +1081,7 @@ async def api_hls_proxy(url: str) -> StreamingResponse:
             else:
                 abs_u = urljoin(final_url, stripped)
                 rewritten.append(f"/api/videos/hls-proxy?url={quote(abs_u, safe='')}")
+            i += 1
         body = ("\n".join(rewritten) + "\n").encode("utf-8")
         await client.aclose()
         return StreamingResponse(
@@ -1071,7 +1090,6 @@ async def api_hls_proxy(url: str) -> StreamingResponse:
             headers={"Cache-Control": "no-store"},
         )
 
-    raw_bytes = resp.content
     media_type = resp.headers.get("content-type") or "video/mp2t"
     await client.aclose()
     return StreamingResponse(
@@ -1079,6 +1097,18 @@ async def api_hls_proxy(url: str) -> StreamingResponse:
         media_type=media_type,
         headers={"Cache-Control": "no-store"},
     )
+
+
+@app.get("/api/videos/yt-hls")
+async def api_youtube_hls(url: str) -> StreamingResponse:
+    """Resolves a YouTube video's native adaptive 1080p HLS manifest and proxies it for hls.js."""
+    if not url.strip().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Invalid YouTube URL")
+    try:
+        manifest_url = await video_service.resolve_youtube_hls(url)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not resolve YouTube HLS manifest: {exc}") from exc
+    return await api_hls_proxy(manifest_url)
 
 
 @app.post("/api/videos/resolve-url")
@@ -1104,9 +1134,26 @@ async def api_stream_video(url: str, request: Request) -> StreamingResponse:
         raise HTTPException(status_code=502, detail=f"Could not extract video stream: {exc}") from exc
 
     upstream_headers = dict(stream_info["headers"])
-    range_hdr = request.headers.get("range")
-    if range_hdr:
-        upstream_headers["Range"] = range_hdr
+    range_hdr = (request.headers.get("range") or "").strip()
+    # YouTube/googlevideo strictly enforces <= 1 MiB (1,048,576 bytes) per Range request
+    # on android_vr progressive MP4 streams (returning HTTP 403 for >1 MiB or open-ended
+    # `Range: bytes=START-`). Clamp every request to <= 1 MiB so Chrome/Edge <video> gets
+    # instant HTTP 206 Partial Content with full Content-Range and smooth seeking.
+    _MAX_CHUNK_BYTES = 1024 * 1024  # 1 MiB exact YouTube CDN limit
+    effective_range = f"bytes=0-{_MAX_CHUNK_BYTES - 1}"
+    if range_hdr.lower().startswith("bytes="):
+        spec = range_hdr[6:].split(",")[0].strip()
+        if "-" in spec:
+            start_s, end_s = spec.split("-", 1)
+            start_s, end_s = start_s.strip(), end_s.strip()
+            if start_s.isdigit():
+                start_pos = int(start_s)
+                if end_s.isdigit():
+                    end_pos = min(int(end_s), start_pos + _MAX_CHUNK_BYTES - 1)
+                else:
+                    end_pos = start_pos + _MAX_CHUNK_BYTES - 1
+                effective_range = f"bytes={start_pos}-{end_pos}"
+    upstream_headers["Range"] = effective_range
 
     client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True)
     req_obj = client.build_request("GET", stream_info["stream_url"], headers=upstream_headers)
@@ -1118,8 +1165,7 @@ async def api_stream_video(url: str, request: Request) -> StreamingResponse:
         try:
             stream_info = await video_service.resolve_direct_stream(url, force_refresh=True)
             upstream_headers = dict(stream_info["headers"])
-            if range_hdr:
-                upstream_headers["Range"] = range_hdr
+            upstream_headers["Range"] = effective_range
             req_obj = client.build_request("GET", stream_info["stream_url"], headers=upstream_headers)
             upstream = await client.send(req_obj, stream=True)
         except Exception as exc:
@@ -1135,6 +1181,8 @@ async def api_stream_video(url: str, request: Request) -> StreamingResponse:
     resp_headers: dict[str, str] = {
         "Accept-Ranges": "bytes",
         "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "cross-origin",
     }
     for h in ("content-length", "content-range"):
         if h in upstream.headers:
@@ -1312,6 +1360,31 @@ async def api_tor_new_ip() -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/browser/asset")
+async def api_browser_asset(url: str) -> Response:
+    """Privacy-preserving asset proxy (CSS, images, fonts) routed over active Tor/VPN."""
+    settings = db.get_settings()
+    try:
+        data, media_type, status = await private_browser.fetch_asset(url, settings)
+        if status == 204:
+            return Response(status_code=204)
+        if status != 200:
+            return Response(status_code=status)
+        return Response(
+            content=data,
+            status_code=200,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, max-age=300",
+                "Access-Control-Allow-Origin": "*",
+                "Cross-Origin-Resource-Policy": "cross-origin",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    except Exception:
+        return Response(status_code=502)
+
+
 @app.post("/api/browser/navigate")
 async def api_browser_navigate(req: BrowserNavigateRequest) -> dict[str, Any]:
     settings = db.get_settings()
@@ -1321,6 +1394,7 @@ async def api_browser_navigate(req: BrowserNavigateRequest) -> dict[str, Any]:
             settings=settings,
             block_images=req.block_images,
             reader_mode=req.reader_mode,
+            addons=req.addons,
         )
     except VPNKillSwitchBlockedError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc

@@ -354,6 +354,7 @@ export const api = {
     target: string
     block_images: boolean
     reader_mode: boolean
+    addons?: Record<string, boolean>
   }) =>
     jsonFetch<BrowserPageResponse>('/api/browser/navigate', {
       method: 'POST',

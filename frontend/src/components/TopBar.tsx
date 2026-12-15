@@ -96,7 +96,7 @@ export function TopBar({
         <select
           value={routeMode}
           onChange={(e) => onRouteModeChange(e.target.value)}
-          className="rounded-lg border border-white/10 bg-[#151929] px-2.5 py-1.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-400/50"
+          className="max-w-[205px] shrink-0 truncate rounded-lg border border-white/10 bg-[#151929] px-2.5 py-1.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-400/50"
         >
           <option value="auto">Auto (Smart Local Switch)</option>
           <option value="fast">Fast · Qwen 3.5 9B</option>
@@ -111,7 +111,7 @@ export function TopBar({
         </select>
 
         {loadedLLMs.length > 0 && (
-          <span className="hidden items-center gap-1.5 rounded-full bg-indigo-500/12 px-2.5 py-1 text-[11px] text-indigo-300 ring-1 ring-indigo-400/20 md:inline-flex">
+          <span className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-indigo-500/12 px-2.5 py-1 text-[11px] text-indigo-300 ring-1 ring-indigo-400/20 2xl:inline-flex">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             Loaded: {loadedLLMs[0].model_key}
           </span>
@@ -119,7 +119,7 @@ export function TopBar({
       </div>
 
       {/* Right: VRAM Meter, Free VRAM, & Offline/Web Toggle */}
-      <div className="flex items-center gap-2.5">
+      <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
         {/* VRAM Gauge */}
         <div
           title={
@@ -127,11 +127,11 @@ export function TopBar({
               ? `LM Studio server online on port ${status.lmstudio.server.port}`
               : 'LM Studio server idle (starts automatically on first message)'
           }
-          className="hidden items-center gap-2 rounded-lg border border-white/8 bg-[#141826] px-2.5 py-1.5 sm:flex"
+          className="hidden shrink-0 items-center gap-2 rounded-lg border border-white/8 bg-[#141826] px-2.5 py-1.5 sm:flex"
         >
-          <Cpu className="h-3.5 w-3.5 text-slate-400" />
+          <Cpu className="h-3.5 w-3.5 shrink-0 text-slate-400" />
           <div className="flex flex-col gap-0.5">
-            <div className="flex items-center justify-between gap-2 text-[10px] leading-none text-slate-300">
+            <div className="flex items-center justify-between gap-2 whitespace-nowrap text-[10px] leading-none text-slate-300">
               <span>VRAM</span>
               <span>
                 {vramUsed.toFixed(1)} / {vramBudget.toFixed(0)} GB
@@ -160,10 +160,10 @@ export function TopBar({
           onClick={onFreeVram}
           disabled={busyVram}
           title="Unload all local models from RX 7800 XT VRAM"
-          className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#151929] px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-200 disabled:opacity-50"
+          className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-white/10 bg-[#151929] px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-200 disabled:opacity-50"
         >
-          <Trash className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">{busyVram ? 'Freeing...' : 'Free VRAM'}</span>
+          <Trash className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden lg:inline">{busyVram ? 'Freeing...' : 'Free VRAM'}</span>
         </button>
 
         {/* Google Account Pill */}
@@ -174,14 +174,14 @@ export function TopBar({
               ? `Connected to Google (${status.google.email}) — Gmail, Drive & Calendar ready`
               : 'Connect your Gmail / Google Drive / Calendar account locally'
           }
-          className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+          className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
             status?.google?.signed_in
               ? 'bg-sky-500/15 text-sky-200 ring-1 ring-sky-400/30 hover:bg-sky-500/22'
               : 'border border-white/10 bg-[#151929] text-slate-300 hover:border-sky-400/40 hover:text-sky-200'
           }`}
         >
-          <Mail className="h-3.5 w-3.5" />
-          <span className="hidden max-w-36 truncate lg:inline">
+          <Mail className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden max-w-28 truncate 2xl:inline">
             {status?.google?.signed_in
               ? status.google.email || 'Google Connected'
               : 'Connect Google'}
@@ -196,7 +196,7 @@ export function TopBar({
               ? 'Web search/fetch tools are ENABLED (LLM inference remains 100% local)'
               : 'Strictly offline — zero external requests. Click to allow local web search/fetch.'
           }
-          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+          className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
             webOn
               ? 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/40 hover:bg-amber-500/25'
               : 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/20'

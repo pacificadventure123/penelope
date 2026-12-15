@@ -174,11 +174,22 @@ export function VideoBrowserPanel({
   const [playerError, setPlayerError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (playerMode !== 'hls' || !activeVideo?.hls_url || !hlsVideoRef.current) return
+    if (!activeVideo || !hlsVideoRef.current) return
+    const isHlsBroadcast = playerMode === 'hls' && Boolean(activeVideo.hls_url)
+    const isYtDirect =
+      playerMode === 'direct' &&
+      (activeVideo.source === 'youtube' ||
+        activeVideo.url.includes('youtube.com') ||
+        activeVideo.url.includes('youtu.be'))
+    if (!isHlsBroadcast && !isYtDirect) return
+
     const videoEl = hlsVideoRef.current
-    const proxiedSrc = `/api/videos/hls-proxy?url=${encodeURIComponent(activeVideo.hls_url)}`
+    const proxiedSrc = isHlsBroadcast
+      ? `/api/videos/hls-proxy?url=${encodeURIComponent(activeVideo.hls_url!)}`
+      : `/api/videos/yt-hls?url=${encodeURIComponent(activeVideo.url)}`
+
     if (Hls.isSupported()) {
-      const hls = new Hls({ enableWorker: true, lowLatencyMode: true })
+      const hls = new Hls({ enableWorker: true, lowLatencyMode: isHlsBroadcast })
       hls.loadSource(proxiedSrc)
       hls.attachMedia(videoEl)
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -186,7 +197,13 @@ export function VideoBrowserPanel({
       })
       hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (data.fatal) {
-          setPlayerError('HLS broadcast stream interrupted. Click Check & Auto-Heal to refresh.')
+          hls.destroy()
+          if (isHlsBroadcast) {
+            setPlayerError('HLS broadcast stream interrupted. Click Check & Auto-Heal to refresh.')
+          } else if (activeVideo.embed_url) {
+            setPlayerError('Direct stream unavailable for this video. Switched to Embed player.')
+            setPlayerMode('embed')
+          }
         }
       })
       return () => {
@@ -196,7 +213,7 @@ export function VideoBrowserPanel({
       videoEl.src = proxiedSrc
       videoEl.play().catch(() => {})
     }
-  }, [playerMode, activeVideo?.hls_url, activeVideo?.video_uid])
+  }, [playerMode, activeVideo?.hls_url, activeVideo?.video_uid, activeVideo?.url, activeVideo?.source, activeVideo?.embed_url])
   const [theater, setTheater] = useState(false)
   const [videoNavStack, setVideoNavStack] = useState<
     Array<{ view: VideoView; query: string; video: VideoItem | null }>
@@ -835,13 +852,33 @@ export function VideoBrowserPanel({
                     ) : playerMode === 'direct' ? (
                       <>
                         <video
+                          ref={
+                            activeVideo.source === 'youtube' ||
+                            activeVideo.url.includes('youtube.com') ||
+                            activeVideo.url.includes('youtu.be')
+                              ? hlsVideoRef
+                              : undefined
+                          }
                           key={`direct-${activeVideo.video_uid}`}
-                          src={`/api/videos/stream?url=${encodeURIComponent(activeVideo.url)}`}
+                          src={
+                            activeVideo.source === 'youtube' ||
+                            activeVideo.url.includes('youtube.com') ||
+                            activeVideo.url.includes('youtu.be')
+                              ? undefined
+                              : `/api/videos/stream?url=${encodeURIComponent(activeVideo.url)}`
+                          }
                           poster={activeVideo.thumbnail || undefined}
                           controls
                           autoPlay
                           playsInline
                           onError={() => {
+                            if (
+                              activeVideo.source === 'youtube' ||
+                              activeVideo.url.includes('youtube.com') ||
+                              activeVideo.url.includes('youtu.be')
+                            ) {
+                              return
+                            }
                             setPlayerError(
                               'Direct stream unavailable for this video (e.g., live stream or DRM). Switched to Embed player.',
                             )
