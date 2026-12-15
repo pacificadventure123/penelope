@@ -5,6 +5,7 @@ from collections import OrderedDict
 import hashlib
 import json
 import math
+import queue
 import re
 import threading
 import time
@@ -42,6 +43,41 @@ CAD_PROJECTS_DIR = DATA_DIR / "cad_projects"
 _ARTIFACT_CACHE: OrderedDict[str, CADBuildArtifact] = OrderedDict()
 _ARTIFACT_CACHE_LOCK = threading.Lock()
 _ARTIFACT_CACHE_MAX = 128
+
+# Write-behind hot project mirror for sub-millisecond read-after-write consistency + non-blocking NTFS flush
+_MEM_PROJECTS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_DELETED_PIDS: set[str] = set()
+_MEM_LOCK = threading.Lock()
+_MEM_MAX = 64
+_DISK_FLUSH_Q: queue.Queue[tuple[str, Path, dict[str, bytes], set[str]]] = queue.Queue()
+_DISK_WRITER_STARTED = False
+
+
+def _disk_flush_worker() -> None:
+    while True:
+        pid, pdir, files_map, unlink_names = _DISK_FLUSH_Q.get()
+        try:
+            with _MEM_LOCK:
+                if pid in _DELETED_PIDS:
+                    continue
+            pdir.mkdir(parents=True, exist_ok=True)
+            for fname, data in files_map.items():
+                (pdir / fname).write_bytes(data)
+            for uname in unlink_names:
+                uf = pdir / uname
+                if uf.exists():
+                    uf.unlink()
+        except Exception:
+            pass
+        finally:
+            _DISK_FLUSH_Q.task_done()
+
+
+def _ensure_disk_writer() -> None:
+    global _DISK_WRITER_STARTED
+    if not _DISK_WRITER_STARTED:
+        _DISK_WRITER_STARTED = True
+        threading.Thread(target=_disk_flush_worker, name="cad-disk-flush", daemon=True).start()
 
 CAD_TEMPLATES: dict[str, dict[str, str]] = {
     "cyber_hypercar": {
@@ -882,20 +918,32 @@ class CADStudioEngine:
         ]
 
     def list_projects(self) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        if not CAD_PROJECTS_DIR.exists():
-            return out
-        for d in CAD_PROJECTS_DIR.iterdir():
-            meta_f = d / "meta.json"
-            if d.is_dir() and meta_f.exists():
-                try:
-                    out.append(json.loads(meta_f.read_text(encoding="utf-8")))
-                except Exception:
-                    continue
+        by_id: dict[str, dict[str, Any]] = {}
+        if CAD_PROJECTS_DIR.exists():
+            for d in CAD_PROJECTS_DIR.iterdir():
+                meta_f = d / "meta.json"
+                if d.is_dir() and meta_f.exists():
+                    try:
+                        m = json.loads(meta_f.read_text(encoding="utf-8"))
+                        by_id[str(m.get("id") or d.name)] = m
+                    except Exception:
+                        continue
+        with _MEM_LOCK:
+            for pid, entry in _MEM_PROJECTS.items():
+                by_id[pid] = entry["meta"]
+            for dpid in _DELETED_PIDS:
+                by_id.pop(dpid, None)
+        out = list(by_id.values())
         out.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
         return out
 
     def get_project(self, project_id: str) -> dict[str, Any]:
+        with _MEM_LOCK:
+            if project_id in _DELETED_PIDS:
+                raise FileNotFoundError(f"CAD project '{project_id}' not found.")
+            mem = _MEM_PROJECTS.get(project_id)
+            if mem is not None:
+                return dict(mem["payload"])
         pdir = self._project_dir(project_id)
         meta_f = pdir / "meta.json"
         if not meta_f.exists():
@@ -928,6 +976,9 @@ class CADStudioEngine:
 
     def delete_project(self, project_id: str) -> dict[str, Any]:
         import shutil
+        with _MEM_LOCK:
+            _MEM_PROJECTS.pop(project_id, None)
+            _DELETED_PIDS.add(project_id)
         pdir = self._project_dir(project_id)
         if pdir.exists():
             shutil.rmtree(pdir, ignore_errors=True)
@@ -948,6 +999,33 @@ class CADStudioEngine:
         if fmt_l not in mapping:
             raise ValueError(f"Unsupported CAD export format '{fmt}'.")
         fname, mime, ext = mapping[fmt_l]
+        with _MEM_LOCK:
+            mem = _MEM_PROJECTS.get(project_id)
+        if mem is not None:
+            meta = mem["meta"]
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(meta.get("title") or project_id)).strip("_")[:48] or project_id
+            mfiles: dict[str, bytes] = mem["files"]
+            if fname in mfiles:
+                return mfiles[fname], mime, f"{slug}{ext}"
+            if fmt_l in {"step", "obj"} and "model.stl" in mfiles:
+                mesh = _trimesh.load(_io.BytesIO(mfiles["model.stl"]), file_type="stl")
+                if isinstance(mesh, _trimesh.Scene):
+                    mesh = mesh.dump(concatenate=True)
+                if fmt_l == "step" and _brep.OPENCASCADE_AVAILABLE:
+                    sb = _brep.export_step_bytes(brep_shape=None, fallback_mesh=mesh)
+                    if sb:
+                        mfiles[fname] = sb
+                        if pdir.exists():
+                            (pdir / fname).write_bytes(sb)
+                        return sb, mime, f"{slug}{ext}"
+                elif fmt_l == "obj":
+                    obj_raw = mesh.export(file_type="obj")
+                    obj_b = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+                    mfiles[fname] = obj_b
+                    if pdir.exists():
+                        (pdir / fname).write_bytes(obj_b)
+                    return obj_b, mime, f"{slug}{ext}"
+
         fpath = pdir / fname
         if not fpath.exists():
             # Lazy on-demand generation & caching for deferred heavy exports (.step / .obj)
@@ -998,67 +1076,28 @@ class CADStudioEngine:
 
         pid = project_id or f"cad_{uuid.uuid4().hex[:10]}"
         pdir = self._project_dir(pid)
-        pdir.mkdir(parents=True, exist_ok=True)
-
         now = _utc_iso()
+
         existing_meta: dict[str, Any] = {}
-        if (pdir / "meta.json").exists():
-            try:
-                existing_meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
-            except Exception:
-                pass
-
-        (pdir / "script.py").write_text(code, encoding="utf-8")
-        (pdir / "blueprint.svg").write_text(artifact.blueprint_svg, encoding="utf-8")
-        (pdir / "drawing.dxf").write_bytes(artifact.dxf_bytes)
-        if artifact.stl_bytes:
-            (pdir / "model.stl").write_bytes(artifact.stl_bytes)
-        elif (pdir / "model.stl").exists():
-            (pdir / "model.stl").unlink()
-        if artifact.obj_bytes:
-            (pdir / "model.obj").write_bytes(artifact.obj_bytes)
-        elif (pdir / "model.obj").exists():
-            (pdir / "model.obj").unlink()
-        if artifact.glb_bytes:
-            (pdir / "model.glb").write_bytes(artifact.glb_bytes)
-        elif (pdir / "model.glb").exists():
-            (pdir / "model.glb").unlink()
-        if artifact.step_bytes:
-            (pdir / "model.step").write_bytes(artifact.step_bytes)
-        elif (pdir / "model.step").exists():
-            (pdir / "model.step").unlink()
-
-        # Render 4-view PBR contact sheet asynchronously so interactive build latency stays sub-50ms
-        if artifact.stl_bytes or artifact.glb_bytes:
-            def _bg_render_4view(
-                target_dir: Path,
-                glb_b: bytes | None,
-                stl_b: bytes | None,
-                t_str: str,
-                d_str: str,
-            ) -> None:
-                try:
-                    png4 = render_4view_contact_sheet(glb_b, stl_b, title=t_str, dims_str=d_str)
-                    if png4 and target_dir.exists():
-                        (target_dir / "render_4view.png").write_bytes(png4)
-                except Exception:
-                    pass
-
-            dims_s = f"{artifact.stats.get('width_mm', 0)} x {artifact.stats.get('depth_mm', 0)} x {artifact.stats.get('height_mm', 0)} mm"
-            threading.Thread(
-                target=_bg_render_4view,
-                args=(pdir, artifact.glb_bytes, artifact.stl_bytes, artifact.title, dims_s),
-                daemon=True,
-            ).start()
-
-        # Append version snapshot to project history.json (up to 15 versions for instant undo)
-        hist_f = pdir / "history.json"
         history: list[dict[str, Any]] = []
-        if hist_f.exists():
-            try:
-                history = json.loads(hist_f.read_text(encoding="utf-8"))
-            except Exception:
-                history = []
+        if project_id:
+            with _MEM_LOCK:
+                mem_prev = _MEM_PROJECTS.get(pid)
+            if mem_prev is not None:
+                existing_meta = mem_prev["meta"]
+                history = list(mem_prev.get("history_full") or [])
+            else:
+                if (pdir / "meta.json").exists():
+                    try:
+                        existing_meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
+                if (pdir / "history.json").exists():
+                    try:
+                        history = json.loads((pdir / "history.json").read_text(encoding="utf-8"))
+                    except Exception:
+                        history = []
+
         if not history or history[-1].get("code") != code:
             history.append(
                 {
@@ -1070,7 +1109,6 @@ class CADStudioEngine:
                 }
             )
             history = history[-15:]
-            hist_f.write_text(json.dumps(history, indent=1), encoding="utf-8")
 
         meta = {
             "id": pid,
@@ -1094,8 +1132,7 @@ class CADStudioEngine:
                 if exists
             ],
         }
-        (pdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        return {
+        payload = {
             **meta,
             "code": code,
             "parameters": extract_script_parameters(code),
@@ -1111,6 +1148,41 @@ class CADStudioEngine:
             ],
         }
 
+        files_map: dict[str, bytes] = {
+            "script.py": code.encode("utf-8"),
+            "blueprint.svg": artifact.blueprint_svg.encode("utf-8"),
+            "drawing.dxf": artifact.dxf_bytes,
+            "history.json": json.dumps(history, indent=1).encode("utf-8"),
+            "meta.json": json.dumps(meta, indent=2).encode("utf-8"),
+        }
+        unlink_names: set[str] = set()
+        for fname, data_b in (
+            ("model.stl", artifact.stl_bytes),
+            ("model.obj", artifact.obj_bytes),
+            ("model.glb", artifact.glb_bytes),
+            ("model.step", artifact.step_bytes),
+        ):
+            if data_b is not None:
+                files_map[fname] = data_b
+            else:
+                unlink_names.add(fname)
+
+        with _MEM_LOCK:
+            _DELETED_PIDS.discard(pid)
+            _MEM_PROJECTS[pid] = {
+                "meta": meta,
+                "payload": payload,
+                "files": files_map,
+                "history_full": history,
+            }
+            _MEM_PROJECTS.move_to_end(pid)
+            while len(_MEM_PROJECTS) > _MEM_MAX:
+                _MEM_PROJECTS.popitem(last=False)
+
+        _ensure_disk_writer()
+        _DISK_FLUSH_Q.put((pid, pdir, dict(files_map), unlink_names))
+        return payload
+
     async def update_parameters(self, project_id: str, params: dict[str, float | int]) -> dict[str, Any]:
         proj = self.get_project(project_id)
         updated_code = apply_script_parameters(str(proj.get("code") or ""), params)
@@ -1124,11 +1196,17 @@ class CADStudioEngine:
         )
 
     async def restore_version(self, project_id: str, version: int) -> dict[str, Any]:
-        pdir = self._project_dir(project_id)
-        hist_f = pdir / "history.json"
-        if not hist_f.exists():
-            raise FileNotFoundError("No version history found for this project.")
-        history = json.loads(hist_f.read_text(encoding="utf-8"))
+        history: list[dict[str, Any]] = []
+        with _MEM_LOCK:
+            mem = _MEM_PROJECTS.get(project_id)
+            if mem is not None:
+                history = list(mem.get("history_full") or [])
+        if not history:
+            pdir = self._project_dir(project_id)
+            hist_f = pdir / "history.json"
+            if not hist_f.exists():
+                raise FileNotFoundError("No version history found for this project.")
+            history = json.loads(hist_f.read_text(encoding="utf-8"))
         target = next((h for h in history if int(h.get("version", -1)) == int(version)), None)
         if not target:
             raise FileNotFoundError(f"Version v{version} not found.")
@@ -1142,6 +1220,25 @@ class CADStudioEngine:
         )
 
     def get_render_4view_bytes(self, project_id: str) -> bytes:
+        with _MEM_LOCK:
+            mem = _MEM_PROJECTS.get(project_id)
+        if mem is not None:
+            mfiles: dict[str, bytes] = mem["files"]
+            if "render_4view.png" in mfiles:
+                return mfiles["render_4view.png"]
+            glb_b = mfiles.get("model.glb")
+            stl_b = mfiles.get("model.stl")
+            st = mem["meta"].get("stats") or {}
+            dims_s = f"{st.get('width_mm', 0)} x {st.get('depth_mm', 0)} x {st.get('height_mm', 0)} mm"
+            png = render_4view_contact_sheet(
+                glb_b, stl_b, title=str(mem["meta"].get("title") or project_id), dims_str=dims_s
+            )
+            if png:
+                mfiles["render_4view.png"] = png
+                pdir = self._project_dir(project_id)
+                if pdir.exists():
+                    (pdir / "render_4view.png").write_bytes(png)
+                return png
         pdir = self._project_dir(project_id)
         f = pdir / "render_4view.png"
         if f.exists():
