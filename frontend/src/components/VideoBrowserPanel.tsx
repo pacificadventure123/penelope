@@ -1,0 +1,1278 @@
+import { useEffect, useMemo, useState } from 'react'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bookmark,
+  BookmarkCheck,
+  Clapperboard,
+  Clock,
+  ExternalLink,
+  FileText,
+  Film,
+  History,
+  Home,
+  ListVideo,
+  Maximize2,
+  MessageSquarePlus,
+  Minimize2,
+  Newspaper,
+  Play,
+  Plus,
+  Radio,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Tv,
+  X,
+} from 'lucide-react'
+import { api } from '../api'
+import type { LiveNetworkEntry, VideoItem, VideoPlaylist } from '../types'
+
+export type VideoBrowseCategory = 'movies' | 'tv' | 'news' | 'live'
+
+interface VideoBrowserPanelProps {
+  initialCategory?: VideoBrowseCategory | null
+  onClearInitialCategory?: () => void
+  onAskPenelopeAboutVideo: (prompt: string) => void
+}
+
+type VideoView = 'search' | 'movies' | 'tv' | 'news' | 'live' | 'bookmarks' | 'playlists' | 'history'
+
+const CATEGORY_SUBFILTERS: Record<VideoBrowseCategory, Array<{ id: string; label: string }>> = {
+  movies: [
+    { id: 'all', label: 'All Free Movies' },
+    { id: 'scifi', label: 'Sci-Fi' },
+    { id: 'action', label: 'Action' },
+    { id: 'thriller', label: 'Thriller & Mystery' },
+    { id: 'comedy', label: 'Comedy' },
+    { id: 'documentary', label: 'Documentaries' },
+    { id: 'classic', label: 'Classics & Noir' },
+  ],
+  tv: [
+    { id: 'all', label: 'All Full Episodes' },
+    { id: 'scifi', label: 'Sci-Fi & Tech' },
+    { id: 'science', label: 'Nature & Science' },
+    { id: 'crime', label: 'Crime & Mystery' },
+    { id: 'comedy', label: 'Comedy & Talk' },
+    { id: 'history', label: 'History' },
+  ],
+  news: [
+    { id: 'all', label: 'Top Headlines' },
+    { id: 'world', label: 'World News' },
+    { id: 'us', label: 'US News' },
+    { id: 'tech', label: 'Tech & AI' },
+    { id: 'finance', label: 'Finance & Markets' },
+    { id: 'science', label: 'Science & Space' },
+  ],
+  live: [
+    { id: 'all', label: '24/7 Live News' },
+    { id: 'news', label: 'Breaking World Live' },
+    { id: 'space', label: 'NASA & Earth Live' },
+    { id: 'music', label: 'Lo-Fi & Music Radio' },
+    { id: 'nature', label: 'Live Nature & City Cams' },
+    { id: 'markets', label: 'Live Markets' },
+    { id: 'gaming', label: 'Live Gaming' },
+  ],
+}
+
+const QUICK_TOPICS = [
+  'Local AI LLMs & LM Studio',
+  'AMD RX 7800 XT gaming benchmarks',
+  'Python FastAPI tutorial',
+  'Space & Astrophysics documentary',
+  'Lo-fi hip hop beats to work to',
+  'Steampunk sci-fi short film',
+]
+
+export function VideoBrowserPanel({
+  initialCategory,
+  onClearInitialCategory,
+  onAskPenelopeAboutVideo,
+}: VideoBrowserPanelProps) {
+  const [view, setView] = useState<VideoView>('search')
+  const [subfilter, setSubfilter] = useState<string>('all')
+  const [browseSort, setBrowseSort] = useState<string>('release_newest')
+  const [query, setQuery] = useState('')
+  const [source, setSource] = useState<'all' | 'youtube' | 'other'>('all')
+  const [duration, setDuration] = useState<'any' | 'short' | 'medium' | 'long'>('any')
+  const [sort, setSort] = useState<'relevance' | 'release_newest' | 'release_oldest' | 'views'>('relevance')
+
+  const [results, setResults] = useState<VideoItem[]>([])
+  const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState<string | null>(null)
+
+  // Live Networks with health check & auto-healing
+  const [networks, setNetworks] = useState<LiveNetworkEntry[]>([])
+  const [checkingNetworks, setCheckingNetworks] = useState(false)
+  const [resolvingNetId, setResolvingNetId] = useState<string | null>(null)
+  const [networkNotice, setNetworkNotice] = useState<string | null>(null)
+
+  const [bookmarks, setBookmarks] = useState<VideoItem[]>([])
+  const [history, setHistory] = useState<VideoItem[]>([])
+  const [playlists, setPlaylists] = useState<VideoPlaylist[]>([])
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>('pl_watch_later')
+  const [newPlaylistName, setNewPlaylistName] = useState('')
+
+  // Active built-in player state
+  const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null)
+  const [playerMode, setPlayerMode] = useState<'direct' | 'embed'>('direct')
+  const [playerError, setPlayerError] = useState<string | null>(null)
+  const [theater, setTheater] = useState(false)
+  const [videoNavStack, setVideoNavStack] = useState<
+    Array<{ view: VideoView; query: string; video: VideoItem | null }>
+  >([{ view: 'search', query: '', video: null }])
+  const [videoNavIdx, setVideoNavIdx] = useState(0)
+  const [summarizing, setSummarizing] = useState(false)
+  const [summaryData, setSummaryData] = useState<{
+    summary: string
+    has_transcript: boolean
+    model_used: string
+    transcript_excerpt: string
+  } | null>(null)
+  const [summaryError, setSummaryError] = useState<string | null>(null)
+  const [showTranscript, setShowTranscript] = useState(false)
+  const [fullTranscript, setFullTranscript] = useState<string | null>(null)
+  const [loadingTranscript, setLoadingTranscript] = useState(false)
+  const [playlistFeedback, setPlaylistFeedback] = useState<string | null>(null)
+
+  const bookmarkIds = useMemo(
+    () => new Set(bookmarks.map((b) => b.video_uid)),
+    [bookmarks],
+  )
+
+  const refreshLibrary = async () => {
+    try {
+      const [bms, hist, pls] = await Promise.all([
+        api.listVideoBookmarks(),
+        api.listVideoHistory(),
+        api.listVideoPlaylists(),
+      ])
+      setBookmarks(bms)
+      setHistory(hist)
+      setPlaylists(pls)
+    } catch {
+      // ignore initial load errors
+    }
+  }
+
+  useEffect(() => {
+    refreshLibrary()
+  }, [])
+
+  const refreshLiveNetworks = async (forceRecheck = false) => {
+    setCheckingNetworks(true)
+    setNetworkNotice(null)
+    try {
+      const list = await api.listLiveNetworks(forceRecheck)
+      setNetworks(list)
+      if (forceRecheck) {
+        const liveCount = list.filter((n) => n.status === 'live').length
+        const healedCount = list.filter((n) => n.healed).length
+        setNetworkNotice(
+          `Checked ${list.length} networks: ${liveCount} verified live` +
+            (healedCount > 0 ? ` (${healedCount} replaced with fresh active streams)` : '.'),
+        )
+      }
+    } catch (err) {
+      setNetworkNotice(err instanceof Error ? err.message : 'Network health check failed')
+    } finally {
+      setCheckingNetworks(false)
+    }
+  }
+
+  const handlePlayNetwork = async (net: LiveNetworkEntry) => {
+    setResolvingNetId(net.id)
+    setNetworkNotice(`Verifying ${net.name} stream is active before loading...`)
+    try {
+      const verified = await api.resolveLiveNetwork(net.id)
+      setNetworks((prev) => prev.map((n) => (n.id === net.id ? verified : n)))
+      if (verified.status === 'live' && verified.video) {
+        setNetworkNotice(
+          verified.healed
+            ? `${net.name} link had rotated — auto-healed with a fresh active livestream!`
+            : `${net.name} verified live! Loading player...`,
+        )
+        setTimeout(() => setNetworkNotice(null), 4000)
+        await openVideo(verified.video)
+      } else {
+        setNetworkNotice(`${net.name} has no active public livestream right now. Try another network or check again later.`)
+      }
+    } catch (err) {
+      setNetworkNotice(err instanceof Error ? err.message : `Could not verify ${net.name}`)
+    } finally {
+      setResolvingNetId(null)
+    }
+  }
+
+  const loadCategory = async (
+    cat: VideoBrowseCategory,
+    sub = 'all',
+    pushNav = true,
+    overrideSort?: string,
+  ) => {
+    const nextSort =
+      overrideSort !== undefined
+        ? overrideSort
+        : cat === 'news'
+          ? 'release_newest'
+          : cat === 'movies' || cat === 'tv'
+            ? browseSort
+            : 'relevance'
+    setView(cat)
+    setSubfilter(sub)
+    if (overrideSort !== undefined) setBrowseSort(overrideSort)
+    setSearching(true)
+    setSearchError(null)
+    if (pushNav) {
+      pushVideoNav({ view: cat, query: sub, video: activeVideo })
+    }
+    if (cat === 'live' && networks.length === 0) {
+      refreshLiveNetworks(false)
+    }
+    try {
+      const vids = await api.browseVideos(cat, sub, nextSort, 24)
+      setResults(vids)
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : `Failed to load ${cat}`)
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  useEffect(() => {
+    if (initialCategory) {
+      loadCategory(initialCategory, 'all', true)
+      onClearInitialCategory?.()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCategory])
+
+  const pushVideoNav = (next: { view: VideoView; query: string; video: VideoItem | null }) => {
+    setVideoNavStack((prev) => {
+      const sliced = prev.slice(0, videoNavIdx + 1)
+      return [...sliced, next]
+    })
+    setVideoNavIdx((i) => i + 1)
+  }
+
+  const goVideoNav = (delta: -1 | 1) => {
+    const nextIdx = videoNavIdx + delta
+    if (nextIdx < 0 || nextIdx >= videoNavStack.length) return
+    const entry = videoNavStack[nextIdx]
+    setVideoNavIdx(nextIdx)
+    setView(entry.view)
+    setQuery(entry.query)
+    setActiveVideo(entry.video)
+    setPlayerError(null)
+  }
+
+  const goVideoHome = () => {
+    setView('search')
+    setQuery('')
+    setResults([])
+    setActiveVideo(null)
+    setPlayerError(null)
+    pushVideoNav({ view: 'search', query: '', video: null })
+  }
+
+  const runSearch = async (overrideQuery?: string) => {
+    const q = (overrideQuery ?? query).trim()
+    if (!q) return
+    if (overrideQuery !== undefined) setQuery(overrideQuery)
+    setView('search')
+    setSearching(true)
+    setSearchError(null)
+    pushVideoNav({ view: 'search', query: q, video: activeVideo })
+    try {
+      const vids = await api.searchVideos({ q, source, duration, sort, limit: 24 })
+      setResults(vids)
+      // If the user pasted a direct video URL, open it in the player immediately
+      if (q.startsWith('http://') || q.startsWith('https://')) {
+        if (vids.length === 1) {
+          openVideo(vids[0])
+        }
+      }
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'Video search failed')
+    } finally {
+      setSearching(false)
+    }
+  }
+
+  const openVideo = async (video: VideoItem) => {
+    const isLiveStream = Boolean(video.is_live) || video.duration.toUpperCase() === 'LIVE'
+    setActiveVideo(video)
+    setPlayerMode(isLiveStream ? 'embed' : 'direct')
+    setPlayerError(null)
+    setSummaryData(null)
+    setSummaryError(null)
+    setShowTranscript(false)
+    setFullTranscript(null)
+    setPlaylistFeedback(null)
+    pushVideoNav({ view, query, video })
+    try {
+      await api.recordVideoWatch(video)
+      const hist = await api.listVideoHistory()
+      setHistory(hist)
+    } catch {
+      // ignore
+    }
+  }
+
+  const toggleBookmark = async (video: VideoItem) => {
+    if (bookmarkIds.has(video.video_uid)) {
+      await api.deleteVideoBookmark(video.video_uid)
+    } else {
+      await api.saveVideoBookmark(video)
+    }
+    const bms = await api.listVideoBookmarks()
+    setBookmarks(bms)
+  }
+
+  const handleAddToPlaylist = async (playlistId: string, video: VideoItem) => {
+    await api.addVideoToPlaylist(playlistId, video)
+    const pls = await api.listVideoPlaylists()
+    setPlaylists(pls)
+    const pl = pls.find((p) => p.id === playlistId)
+    setPlaylistFeedback(`Added to "${pl?.name || 'Playlist'}"`)
+    setTimeout(() => setPlaylistFeedback(null), 2000)
+  }
+
+  const handleRemoveFromPlaylist = async (playlistId: string, videoUid: string) => {
+    await api.removeVideoFromPlaylist(playlistId, videoUid)
+    setPlaylists(await api.listVideoPlaylists())
+  }
+
+  const handleCreatePlaylist = async () => {
+    if (!newPlaylistName.trim()) return
+    const created = await api.createVideoPlaylist(newPlaylistName.trim())
+    setNewPlaylistName('')
+    const pls = await api.listVideoPlaylists()
+    setPlaylists(pls)
+    setSelectedPlaylistId(created.id)
+  }
+
+  const handleDeletePlaylist = async (id: string) => {
+    await api.deleteVideoPlaylist(id)
+    const pls = await api.listVideoPlaylists()
+    setPlaylists(pls)
+    setSelectedPlaylistId('pl_watch_later')
+  }
+
+  const handleSummarize = async () => {
+    if (!activeVideo) return
+    setSummarizing(true)
+    setSummaryError(null)
+    try {
+      const res = await api.summarizeVideo(activeVideo)
+      setSummaryData(res)
+    } catch (err) {
+      setSummaryError(err instanceof Error ? err.message : 'Local AI summary failed')
+    } finally {
+      setSummarizing(false)
+    }
+  }
+
+  const handleLoadTranscript = async () => {
+    if (!activeVideo) return
+    if (showTranscript) {
+      setShowTranscript(false)
+      return
+    }
+    setShowTranscript(true)
+    if (fullTranscript !== null) return
+    setLoadingTranscript(true)
+    try {
+      const tr = await api.getVideoTranscript(activeVideo.video_id)
+      setFullTranscript(tr.timestamped_text || '(Transcript was empty)')
+    } catch (err) {
+      setFullTranscript(
+        err instanceof Error ? err.message : 'Captions are unavailable for this video.',
+      )
+    } finally {
+      setLoadingTranscript(false)
+    }
+  }
+
+  const handleAskInChat = async () => {
+    if (!activeVideo) return
+    let excerpt = summaryData?.transcript_excerpt || fullTranscript || ''
+    if (!excerpt && activeVideo.source === 'youtube' && activeVideo.video_id) {
+      try {
+        const tr = await api.getVideoTranscript(activeVideo.video_id)
+        excerpt = tr.timestamped_text.slice(0, 6000)
+      } catch {
+        // proceed with title + URL
+      }
+    }
+    const prompt = excerpt
+      ? `Let's discuss this video I'm watching:\nTitle: ${activeVideo.title}\nChannel: ${activeVideo.channel}\nURL: ${activeVideo.url}\n\nTranscript excerpt:\n${excerpt.slice(0, 6000)}\n\nGive me a quick overview and ask what I'd like to explore about it.`
+      : `Let's discuss this video:\nTitle: ${activeVideo.title}\nChannel: ${activeVideo.channel}\nURL: ${activeVideo.url}\n\nWhat can you tell me about this topic?`
+    onAskPenelopeAboutVideo(prompt)
+  }
+
+  const renderVideoCard = (
+    video: VideoItem,
+    extraAction?: { label: string; onClick: () => void },
+  ) => {
+    const saved = bookmarkIds.has(video.video_uid)
+    const isPlaying = activeVideo?.video_uid === video.video_uid
+    return (
+      <div
+        key={video.video_uid}
+        className={`group flex flex-col overflow-hidden rounded-xl border bg-[#121624] transition ${
+          isPlaying
+            ? 'border-indigo-400/60 ring-1 ring-indigo-400/30'
+            : 'border-white/8 hover:border-indigo-400/35 hover:bg-[#161b2c]'
+        }`}
+      >
+        <div
+          onClick={() => openVideo(video)}
+          className="relative aspect-video w-full cursor-pointer overflow-hidden bg-[#080a10]"
+        >
+          {video.thumbnail ? (
+            <img
+              src={video.thumbnail}
+              alt={video.title}
+              loading="lazy"
+              className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
+            />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-slate-600">
+              <Film className="h-10 w-10" />
+            </div>
+          )}
+          <div className="absolute inset-0 flex items-center justify-center bg-black/0 transition group-hover:bg-black/30">
+            <div className="flex h-10 w-10 scale-90 items-center justify-center rounded-full bg-indigo-500/90 text-white opacity-0 shadow-lg transition group-hover:scale-100 group-hover:opacity-100">
+              <Play className="ml-0.5 h-5 w-5 fill-current" />
+            </div>
+          </div>
+          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-200 backdrop-blur">
+            {video.release_year ? `${video.release_year}` : video.source}
+          </span>
+          {video.duration && (
+            <span
+              className={`absolute bottom-2 right-2 rounded px-1.5 py-0.5 font-mono text-[10.5px] font-semibold ${
+                video.is_live || video.duration.toUpperCase() === 'LIVE'
+                  ? 'flex items-center gap-1 bg-rose-600 text-white'
+                  : 'bg-black/80 text-white'
+              }`}
+            >
+              {(video.is_live || video.duration.toUpperCase() === 'LIVE') && (
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+              )}
+              {video.duration}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-1 flex-col justify-between p-3">
+          <div>
+            <button
+              onClick={() => openVideo(video)}
+              className="line-clamp-2 text-left text-xs font-semibold leading-snug text-slate-100 hover:text-indigo-300"
+            >
+              {video.title}
+            </button>
+            <div className="mt-1 truncate text-[11px] text-slate-400">{video.channel}</div>
+            {(video.views || video.published) && (
+              <div className="mt-0.5 truncate text-[10.5px] text-slate-500">
+                {[video.views, video.published].filter(Boolean).join(' · ')}
+              </div>
+            )}
+          </div>
+
+          <div className="mt-2.5 flex items-center justify-between gap-1.5 border-t border-white/6 pt-2">
+            <div className="flex items-center gap-1">
+              <button
+                onClick={() => toggleBookmark(video)}
+                title={saved ? 'Remove bookmark' : 'Save bookmark locally'}
+                className={`rounded-md p-1.5 transition ${
+                  saved
+                    ? 'bg-amber-500/15 text-amber-300'
+                    : 'text-slate-400 hover:bg-white/10 hover:text-slate-200'
+                }`}
+              >
+                {saved ? (
+                  <BookmarkCheck className="h-3.5 w-3.5" />
+                ) : (
+                  <Bookmark className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <button
+                onClick={() => handleAddToPlaylist('pl_watch_later', video)}
+                title="Add to Watch Later"
+                className="rounded-md p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-indigo-200"
+              >
+                <Clock className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {extraAction ? (
+              <button
+                onClick={extraAction.onClick}
+                className="rounded-md px-2 py-1 text-[10.5px] text-rose-300 hover:bg-rose-500/15"
+              >
+                {extraAction.label}
+              </button>
+            ) : (
+              <button
+                onClick={() => openVideo(video)}
+                className="rounded-md bg-indigo-500/15 px-2.5 py-1 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+              >
+                Watch
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const activePlaylist = playlists.find((p) => p.id === selectedPlaylistId) || playlists[0]
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-[#0b0d14]">
+      {/* Top Video Search & Filter Bar */}
+      <div className="shrink-0 border-b border-white/8 bg-[#0f121d] px-5 py-3.5">
+        <div className="mx-auto flex max-w-6xl flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Video Browser Back / Forward / Home */}
+            <div className="flex items-center gap-0.5 rounded-xl border border-white/10 bg-[#151929] p-0.5">
+              <button
+                disabled={videoNavIdx <= 0}
+                onClick={() => goVideoNav(-1)}
+                title="Back"
+                className="rounded-lg p-1.5 text-slate-200 hover:bg-white/10 disabled:opacity-30"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+              </button>
+              <button
+                disabled={videoNavIdx >= videoNavStack.length - 1}
+                onClick={() => goVideoNav(1)}
+                title="Forward"
+                className="rounded-lg p-1.5 text-slate-200 hover:bg-white/10 disabled:opacity-30"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={goVideoHome}
+                title="Videos Home"
+                className="rounded-lg p-1.5 text-slate-200 hover:bg-white/10"
+              >
+                <Home className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="relative min-w-[240px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && runSearch()}
+                placeholder="Search YouTube, Vimeo, Dailymotion — or paste any video URL..."
+                className="w-full rounded-xl border border-white/10 bg-[#151929] py-2 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-indigo-400/50"
+              />
+            </div>
+
+            <button
+              disabled={searching || !query.trim()}
+              onClick={() => runSearch()}
+              className="flex items-center gap-1.5 rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-400 disabled:opacity-45"
+            >
+              <Search className="h-3.5 w-3.5" />
+              {searching ? 'Searching...' : 'Search'}
+            </button>
+
+            {/* Sub-Navigation Pills (Movies / TV Shows / News / LIVE + Library) */}
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-white/8 bg-[#141826] p-1 text-xs">
+              {(
+                [
+                  { id: 'search', label: 'Explore', icon: Film },
+                  { id: 'movies', label: 'Movies', icon: Clapperboard },
+                  { id: 'tv', label: 'TV Shows', icon: Tv },
+                  { id: 'news', label: 'News', icon: Newspaper },
+                  { id: 'live', label: 'LIVE', icon: Radio },
+                  { id: 'bookmarks', label: `Saved (${bookmarks.length})`, icon: Bookmark },
+                  { id: 'playlists', label: 'Playlists', icon: ListVideo },
+                  { id: 'history', label: 'History', icon: History },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon
+                const isLiveTab = tab.id === 'live'
+                const isActive = view === tab.id
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => {
+                      if (
+                        tab.id === 'movies' ||
+                        tab.id === 'tv' ||
+                        tab.id === 'news' ||
+                        tab.id === 'live'
+                      ) {
+                        loadCategory(tab.id, 'all', true)
+                      } else {
+                        setView(tab.id)
+                        pushVideoNav({ view: tab.id, query, video: activeVideo })
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                      isActive
+                        ? isLiveTab
+                          ? 'bg-rose-500/25 text-rose-200 ring-1 ring-rose-400/40'
+                          : 'bg-indigo-500/25 text-indigo-200'
+                        : isLiveTab
+                          ? 'text-rose-300/90 hover:bg-rose-500/15 hover:text-rose-200'
+                          : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {isLiveTab ? (
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+                    ) : (
+                      <Icon className="h-3.5 w-3.5" />
+                    )}
+                    <span>{tab.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* Category Sub-Filters & Release Date Sort for Movies / TV Shows / News / LIVE */}
+          {(view === 'movies' || view === 'tv' || view === 'news' || view === 'live') && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CATEGORY_SUBFILTERS[view].map((sf) => (
+                  <button
+                    key={sf.id}
+                    disabled={searching}
+                    onClick={() => loadCategory(view, sf.id, true)}
+                    className={`rounded-full px-3 py-1 font-medium transition ${
+                      subfilter === sf.id
+                        ? view === 'live'
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-indigo-500 text-white'
+                        : 'border border-white/10 bg-[#141826] text-slate-300 hover:border-indigo-400/40 hover:text-white'
+                    }`}
+                  >
+                    {sf.label}
+                  </button>
+                ))}
+              </div>
+
+              {(view === 'movies' || view === 'tv' || view === 'news') && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Sort:</span>
+                  <select
+                    value={browseSort}
+                    disabled={searching}
+                    onChange={(e) => loadCategory(view, subfilter, false, e.target.value)}
+                    className="rounded-lg border border-white/10 bg-[#141826] px-2.5 py-1 text-[11px] font-medium text-slate-100 outline-none focus:border-indigo-400/50"
+                  >
+                    <option value="release_newest">Release Date (Newest First)</option>
+                    <option value="release_oldest">Release Date (Oldest / Classics)</option>
+                    <option value="views">Most Popular (Views)</option>
+                    <option value="relevance">Relevance</option>
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Filter Row */}
+          {view === 'search' && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <div className="flex items-center gap-1">
+                {(['all', 'youtube', 'other'] as const).map((src) => (
+                  <button
+                    key={src}
+                    onClick={() => setSource(src)}
+                    className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                      source === src
+                        ? 'bg-white/12 text-slate-100'
+                        : 'text-slate-400 hover:bg-white/6 hover:text-slate-200'
+                    }`}
+                  >
+                    {src === 'all' ? 'All Sources' : src === 'youtube' ? 'YouTube' : 'Vimeo / Other'}
+                  </button>
+                ))}
+              </div>
+
+              <span className="h-3.5 w-px bg-white/10" />
+
+              <select
+                value={duration}
+                onChange={(e) => setDuration(e.target.value as typeof duration)}
+                className="rounded-lg border border-white/8 bg-[#141826] px-2 py-1 text-[11px] text-slate-200 outline-none"
+              >
+                <option value="any">Any duration</option>
+                <option value="short">Short (&lt; 4 min)</option>
+                <option value="medium">Medium (4–20 min)</option>
+                <option value="long">Long (&gt; 20 min)</option>
+              </select>
+
+              <select
+                value={sort}
+                onChange={(e) => setSort(e.target.value as typeof sort)}
+                className="rounded-lg border border-white/8 bg-[#141826] px-2 py-1 text-[11px] text-slate-200 outline-none"
+              >
+                <option value="relevance">Sort: Relevance</option>
+                <option value="release_newest">Sort: Release Date (Newest)</option>
+                <option value="release_oldest">Sort: Release Date (Oldest)</option>
+                <option value="views">Sort: Most Viewed</option>
+              </select>
+
+              <span className="ml-auto hidden text-[10.5px] text-slate-500 md:inline">
+                Privacy-enhanced player · Local SQLite library · Local LM Studio summaries
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Main Scrollable Workspace */}
+      <div className="flex-1 overflow-y-auto px-5 py-5">
+        <div className="mx-auto max-w-6xl space-y-6">
+          {/* Built-in Distraction-Free Video Player */}
+          {activeVideo && (
+            <section className="overflow-hidden rounded-2xl border border-indigo-400/25 bg-[#101422] shadow-2xl shadow-black/40">
+              <div className={`grid gap-0 ${theater ? 'grid-cols-1' : 'lg:grid-cols-3'}`}>
+                {/* Built-in Player (Native Direct Stream or Embed) */}
+                <div className={theater ? 'w-full' : 'lg:col-span-2'}>
+                  <div className="relative aspect-video w-full bg-black">
+                    {playerMode === 'direct' ? (
+                      <>
+                        <video
+                          key={`direct-${activeVideo.video_uid}`}
+                          src={`/api/videos/stream?url=${encodeURIComponent(activeVideo.url)}`}
+                          poster={activeVideo.thumbnail || undefined}
+                          controls
+                          autoPlay
+                          playsInline
+                          onError={() => {
+                            setPlayerError(
+                              'Direct stream unavailable for this video (e.g., live stream or DRM). Switched to Embed player.',
+                            )
+                            if (activeVideo.embed_url) {
+                              setPlayerMode('embed')
+                            }
+                          }}
+                          className="h-full w-full bg-black"
+                        />
+                      </>
+                    ) : activeVideo.embed_url ? (
+                      <iframe
+                        key={`embed-${activeVideo.embed_url}`}
+                        src={activeVideo.embed_url.replace(
+                          'youtube-nocookie.com',
+                          'www.youtube.com',
+                        )}
+                        title={activeVideo.title}
+                        className="h-full w-full border-0"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                        allowFullScreen
+                        referrerPolicy="origin"
+                      />
+                    ) : (
+                      <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-slate-400">
+                        <Film className="h-8 w-8" />
+                        <a
+                          href={activeVideo.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-indigo-300 underline"
+                        >
+                          Open video directly in browser
+                        </a>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Player Metadata & Controls */}
+                  <div className="border-t border-white/8 p-4">
+                    {playerError && (
+                      <div className="mb-2.5 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-200">
+                        {playerError}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <h2 className="text-sm font-semibold text-slate-100">
+                          {activeVideo.title}
+                        </h2>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                          <span>{activeVideo.channel}</span>
+                          {activeVideo.duration && <span>· {activeVideo.duration}</span>}
+                          {activeVideo.views && <span>· {activeVideo.views}</span>}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <div className="flex items-center rounded-lg border border-white/10 bg-[#151929] p-0.5 text-[10.5px]">
+                          <button
+                            onClick={() => {
+                              setPlayerError(null)
+                              setPlayerMode('direct')
+                            }}
+                            className={`rounded-md px-2 py-1 font-medium transition ${
+                              playerMode === 'direct'
+                                ? 'bg-indigo-500 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Direct (Ad-Free)
+                          </button>
+                          <button
+                            onClick={() => {
+                              setPlayerError(null)
+                              setPlayerMode('embed')
+                            }}
+                            className={`rounded-md px-2 py-1 font-medium transition ${
+                              playerMode === 'embed'
+                                ? 'bg-indigo-500 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Embed (HD)
+                          </button>
+                        </div>
+                        <button
+                          onClick={() => setTheater((t) => !t)}
+                          title={theater ? 'Exit theater mode' : 'Theater mode'}
+                          className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:bg-white/10"
+                        >
+                          {theater ? (
+                            <Minimize2 className="h-3.5 w-3.5" />
+                          ) : (
+                            <Maximize2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          onClick={() => setActiveVideo(null)}
+                          title="Close player"
+                          className="rounded-lg border border-white/10 p-1.5 text-slate-300 hover:bg-rose-500/20 hover:text-rose-200"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Action Bar */}
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <button
+                        disabled={summarizing}
+                        onClick={handleSummarize}
+                        className="flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-400 disabled:opacity-50"
+                      >
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {summarizing ? 'Summarizing Locally...' : 'Summarize with Penelope'}
+                      </button>
+
+                      <button
+                        onClick={handleAskInChat}
+                        className="flex items-center gap-1.5 rounded-lg border border-indigo-400/30 bg-indigo-500/12 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/22"
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                        Ask in Chat
+                      </button>
+
+                      {activeVideo.source === 'youtube' && (
+                        <button
+                          onClick={handleLoadTranscript}
+                          className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+                        >
+                          <FileText className="h-3.5 w-3.5" />
+                          {showTranscript ? 'Hide Transcript' : 'Transcript'}
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => toggleBookmark(activeVideo)}
+                        className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
+                          bookmarkIds.has(activeVideo.video_uid)
+                            ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+                            : 'border-white/10 bg-white/5 text-slate-200 hover:bg-white/10'
+                        }`}
+                      >
+                        {bookmarkIds.has(activeVideo.video_uid) ? (
+                          <BookmarkCheck className="h-3.5 w-3.5" />
+                        ) : (
+                          <Bookmark className="h-3.5 w-3.5" />
+                        )}
+                        {bookmarkIds.has(activeVideo.video_uid) ? 'Saved' : 'Save'}
+                      </button>
+
+                      <select
+                        defaultValue=""
+                        onChange={(e) => {
+                          if (e.target.value) {
+                            handleAddToPlaylist(e.target.value, activeVideo)
+                            e.target.value = ''
+                          }
+                        }}
+                        className="rounded-lg border border-white/10 bg-[#151929] px-2.5 py-1.5 text-xs text-slate-200 outline-none"
+                      >
+                        <option value="">+ Add to Playlist...</option>
+                        {playlists.map((pl) => (
+                          <option key={pl.id} value={pl.id}>
+                            {pl.name} ({pl.items.length})
+                          </option>
+                        ))}
+                      </select>
+
+                      <a
+                        href={activeVideo.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="ml-auto flex items-center gap-1 rounded-lg border border-white/10 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-white/10"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        Original
+                      </a>
+                    </div>
+
+                    {playlistFeedback && (
+                      <div className="mt-2 text-xs text-emerald-300">{playlistFeedback}</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right Companion Panel: Local AI Summary & Transcript */}
+                <div className="flex max-h-[540px] flex-col border-t border-white/8 bg-[#0c101b] p-4 lg:border-l lg:border-t-0">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-indigo-300">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Penelope Local Video Companion
+                    </span>
+                    {summaryData?.model_used && (
+                      <span className="rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                        {summaryData.model_used}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto text-xs">
+                    {summaryError && (
+                      <div className="mb-2 rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-rose-200">
+                        {summaryError}
+                      </div>
+                    )}
+
+                    {summarizing && (
+                      <div className="flex items-center gap-2 py-8 text-indigo-300">
+                        <Sparkles className="h-4 w-4 animate-pulse" />
+                        <span>Reading transcript & summarizing on your local RX 7800 XT...</span>
+                      </div>
+                    )}
+
+                    {summaryData && (
+                      <div className="penelope-prose text-xs">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {summaryData.summary}
+                        </ReactMarkdown>
+                      </div>
+                    )}
+
+                    {!summarizing && !summaryData && !showTranscript && (
+                      <div className="py-8 text-center text-slate-500">
+                        Click <strong className="text-slate-300">Summarize with Penelope</strong> to
+                        extract timestamped key takeaways using your local LM Studio model, or open
+                        the transcript below.
+                      </div>
+                    )}
+
+                    {showTranscript && (
+                      <div className="mt-3 border-t border-white/8 pt-3">
+                        <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          Transcript
+                        </div>
+                        {loadingTranscript ? (
+                          <div className="text-slate-400">Fetching captions...</div>
+                        ) : (
+                          <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-slate-300">
+                            {fullTranscript}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* POPULAR LIVE NETWORKS WALL (Verified Active + Auto-Healing Before Load) */}
+          {view === 'live' && (
+            <section className="rounded-2xl border border-rose-500/20 bg-[#111523] p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                    <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
+                    Popular Live Networks (Auto-Verified Links)
+                  </h2>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Every network is verified live before loading. If a stream goes down or rotates,
+                    Penelope automatically finds a fresh active link.
+                  </p>
+                </div>
+                <button
+                  disabled={checkingNetworks}
+                  onClick={() => refreshLiveNetworks(true)}
+                  className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/12 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/22 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${checkingNetworks ? 'animate-spin' : ''}`} />
+                  {checkingNetworks ? 'Checking All Links...' : 'Check & Auto-Heal All'}
+                </button>
+              </div>
+
+              {networkNotice && (
+                <div className="mb-3 flex items-center gap-2 rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  <ShieldCheck className="h-4 w-4 shrink-0" />
+                  <span>{networkNotice}</span>
+                </div>
+              )}
+
+              {checkingNetworks && networks.length === 0 ? (
+                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="h-20 animate-pulse rounded-xl border border-white/8 bg-[#161b2c]"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                  {networks.map((net) => {
+                    const isLive = net.status === 'live' && Boolean(net.video)
+                    const isCheckingThis = resolvingNetId === net.id
+                    return (
+                      <button
+                        key={net.id}
+                        disabled={isCheckingThis}
+                        onClick={() => handlePlayNetwork(net)}
+                        className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition ${
+                          isLive
+                            ? 'border-white/10 bg-[#151a2b] hover:border-rose-400/45 hover:bg-[#1a2035]'
+                            : 'border-white/6 bg-[#101320] opacity-75 hover:opacity-100'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-2 text-xs font-semibold text-slate-100">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: net.badge_color }}
+                            />
+                            <span className="truncate">{net.name}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              isCheckingThis
+                                ? 'bg-indigo-500/20 text-indigo-200'
+                                : isLive
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'bg-slate-700/60 text-slate-400'
+                            }`}
+                          >
+                            {isCheckingThis ? 'Verifying...' : isLive ? '● LIVE' : 'Offline'}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                          <span className="truncate">
+                            {net.video?.title || `${net.category} · Click to find live stream`}
+                          </span>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* SEARCH & CATEGORY BROWSE VIEW (Explore / Movies / TV Shows / News / LIVE) */}
+          {(view === 'search' ||
+            view === 'movies' ||
+            view === 'tv' ||
+            view === 'news' ||
+            view === 'live') && (
+            <>
+              {searchError && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+                  {searchError}
+                </div>
+              )}
+
+              {searching ? (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="h-56 animate-pulse rounded-xl border border-white/8 bg-[#121624]"
+                    />
+                  ))}
+                </div>
+              ) : results.length === 0 ? (
+                <div className="flex flex-col items-center justify-center rounded-2xl border border-white/8 bg-[#111522] px-6 py-14 text-center">
+                  <Film className="mb-3 h-10 w-10 text-indigo-400" />
+                  <h2 className="text-base font-semibold text-slate-100">
+                    Penelope Video Browser
+                  </h2>
+                  <p className="mt-1 max-w-md text-xs text-slate-400">
+                    Browse free Movies, TV Shows, breaking News, and 24/7 LIVE streams—or search
+                    YouTube, Vimeo, and Dailymotion ad-free.
+                  </p>
+                  <div className="mt-5 flex max-w-xl flex-wrap justify-center gap-2">
+                    {QUICK_TOPICS.map((topic) => (
+                      <button
+                        key={topic}
+                        onClick={() => runSearch(topic)}
+                        className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-300 transition hover:border-indigo-400/40 hover:bg-indigo-500/15 hover:text-indigo-200"
+                      >
+                        {topic}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {results.map((v) => renderVideoCard(v))}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* BOOKMARKS VIEW */}
+          {view === 'bookmarks' && (
+            <div>
+              <h2 className="mb-3 text-sm font-semibold text-slate-200">
+                Saved Bookmarks ({bookmarks.length})
+              </h2>
+              {bookmarks.length === 0 ? (
+                <div className="rounded-xl border border-white/8 bg-[#121624] py-10 text-center text-xs text-slate-500">
+                  No bookmarked videos yet. Click the bookmark icon on any video to save it locally.
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {bookmarks.map((v) => renderVideoCard(v))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* PLAYLISTS VIEW */}
+          {view === 'playlists' && (
+            <div className="grid gap-5 lg:grid-cols-4">
+              <div className="space-y-3 rounded-xl border border-white/8 bg-[#121624] p-3.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  Local Playlists
+                </h3>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={newPlaylistName}
+                    onChange={(e) => setNewPlaylistName(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && handleCreatePlaylist()}
+                    placeholder="New playlist..."
+                    className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#0b0e18] px-2.5 py-1.5 text-xs text-slate-200 outline-none"
+                  />
+                  <button
+                    onClick={handleCreatePlaylist}
+                    className="rounded-lg bg-indigo-500 p-1.5 text-white hover:bg-indigo-400"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  {playlists.map((pl) => (
+                    <div
+                      key={pl.id}
+                      onClick={() => setSelectedPlaylistId(pl.id)}
+                      className={`flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-xs ${
+                        activePlaylist?.id === pl.id
+                          ? 'bg-indigo-500/20 text-indigo-200'
+                          : 'text-slate-300 hover:bg-white/6'
+                      }`}
+                    >
+                      <span className="truncate">
+                        {pl.name} ({pl.items.length})
+                      </span>
+                      {pl.id !== 'pl_watch_later' && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleDeletePlaylist(pl.id)
+                          }}
+                          className="rounded p-1 text-slate-500 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="lg:col-span-3">
+                <h2 className="mb-3 text-sm font-semibold text-slate-200">
+                  {activePlaylist?.name || 'Playlist'} ({activePlaylist?.items.length || 0})
+                </h2>
+                {!activePlaylist || activePlaylist.items.length === 0 ? (
+                  <div className="rounded-xl border border-white/8 bg-[#121624] py-10 text-center text-xs text-slate-500">
+                    This playlist is empty. Add videos from Search or the player bar.
+                  </div>
+                ) : (
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {activePlaylist.items.map((v) =>
+                      renderVideoCard(v, {
+                        label: 'Remove',
+                        onClick: () => handleRemoveFromPlaylist(activePlaylist.id, v.video_uid),
+                      }),
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* HISTORY VIEW */}
+          {view === 'history' && (
+            <div>
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-slate-200">
+                  Local Watch History ({history.length})
+                </h2>
+                {history.length > 0 && (
+                  <button
+                    onClick={async () => {
+                      await api.clearVideoHistory()
+                      setHistory([])
+                    }}
+                    className="flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-xs text-rose-200 hover:bg-rose-500/20"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Clear History
+                  </button>
+                )}
+              </div>
+              {history.length === 0 ? (
+                <div className="rounded-xl border border-white/8 bg-[#121624] py-10 text-center text-xs text-slate-500">
+                  No watch history yet. Everything you watch is stored strictly locally on your PC.
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {history.map((v) => renderVideoCard(v))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

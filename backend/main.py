@@ -1,0 +1,1318 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from urllib.parse import quote
+
+import httpx
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from backend.config import (
+    APP_NAME,
+    APP_VERSION,
+    FRONTEND_DIST_DIR,
+    UPLOADS_DIR,
+    ensure_data_dirs,
+)
+from backend.browser.engine import PrivateBrowserEngine
+from backend.browser.vpn import VPNKillSwitchBlockedError, VPNManager
+from backend.db import Database
+from backend.google_workspace import tools as gtools
+from backend.google_workspace.auth import GoogleAuthError, GoogleAuthManager
+from backend.llm.lmstudio import LMStudioClient, LMStudioError
+from backend.llm.router import ModelRouter
+from backend.memory.store import MemoryStore
+from backend.rag.ingest import KnowledgeIngestor
+from backend.rag.retriever import HybridRetriever
+from backend.tools.registry import ApprovalManager, ToolExecutor, get_tool_schemas
+from backend.tools.vision import capture_screen
+from backend.videos import service as video_service
+from backend.videos.live_networks import LiveNetworkManager
+
+ensure_data_dirs()
+
+db = Database()
+lmstudio = LMStudioClient()
+router = ModelRouter(lmstudio)
+ingestor = KnowledgeIngestor(db, lmstudio)
+retriever = HybridRetriever(db, lmstudio)
+memory_store = MemoryStore(db, lmstudio)
+approvals = ApprovalManager()
+google_auth = GoogleAuthManager()
+vpn_manager = VPNManager()
+private_browser = PrivateBrowserEngine(vpn_manager)
+live_networks = LiveNetworkManager()
+tool_executor = ToolExecutor(db, retriever, memory_store, approvals, google_auth=google_auth)
+
+# Always OFF on startup — user must explicitly flip the toggle in the UI
+app_state: dict[str, Any] = {
+    "web_access_enabled": False,
+}
+
+app = FastAPI(title=f"{APP_NAME} Local AI Assistant", version=APP_VERSION)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:8790",
+        "http://localhost:8790",
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------- Pydantic Request Models ----------
+
+
+class WebToggleRequest(BaseModel):
+    enabled: bool
+
+
+class ModelLoadRequest(BaseModel):
+    model_key: str
+    context_length: int | None = None
+
+
+class FreeVramRequest(BaseModel):
+    stop_server: bool = False
+
+
+class ConversationCreateRequest(BaseModel):
+    title: str = "New Chat"
+    model_override: str | None = None
+
+
+class ConversationRenameRequest(BaseModel):
+    title: str
+
+
+class AttachmentItem(BaseModel):
+    name: str
+    mime: str = "image/jpeg"
+    data_url: str
+
+
+class ChatStreamRequest(BaseModel):
+    conversation_id: str
+    message: str = ""
+    attachments: list[AttachmentItem] = Field(default_factory=list)
+    route_mode: str = "auto"  # auto | fast | smart | vision | <model_key>
+    deep_think: bool = False
+    use_rag: bool = True
+    use_tools: bool = True
+
+
+class ApprovalDecisionRequest(BaseModel):
+    approved: bool
+
+
+class IndexPathRequest(BaseModel):
+    path: str
+
+
+class KnowledgeSearchRequest(BaseModel):
+    query: str
+    top_k: int = 5
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str
+    category: str = "fact"
+    pinned: bool = False
+
+
+class MemoryUpdateRequest(BaseModel):
+    content: str | None = None
+    category: str | None = None
+    pinned: bool | None = None
+
+
+class ScreenCaptureRequest(BaseModel):
+    monitor_index: int = 1
+
+
+class GoogleManualCredentialsRequest(BaseModel):
+    client_id: str
+    client_secret: str
+
+
+class VideoItemRequest(BaseModel):
+    video_uid: str
+    source: str = "youtube"
+    video_id: str = ""
+    url: str
+    embed_url: str = ""
+    title: str
+    channel: str = ""
+    thumbnail: str = ""
+    duration: str = ""
+    views: str = ""
+    published: str = ""
+    description: str = ""
+
+
+class VideoUrlRequest(BaseModel):
+    url: str
+
+
+class VideoPlaylistCreateRequest(BaseModel):
+    name: str
+
+
+class VideoSummarizeRequest(BaseModel):
+    video_id: str = ""
+    title: str
+    channel: str = ""
+    url: str
+    description: str = ""
+
+
+class VPNConfigRequest(BaseModel):
+    vpn_mode: str = "system"
+    vpn_proxy_url: str = ""
+    vpn_kill_switch: bool = False
+
+
+class TailscaleExitNodeRequest(BaseModel):
+    exit_node: str = ""
+
+
+class BrowserNavigateRequest(BaseModel):
+    target: str
+    block_images: bool = False
+    reader_mode: bool = False
+
+
+class BrowserEphemeralRequest(BaseModel):
+    url: str
+
+
+class BrowserSummarizeRequest(BaseModel):
+    title: str
+    url: str
+    text: str
+
+
+# ---------- Helper Utilities ----------
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _build_system_prompt(
+    *,
+    base_prompt: str,
+    memories: list[dict[str, Any]],
+    rag_hits: list[dict[str, Any]],
+    settings: dict[str, Any],
+    web_enabled: bool,
+    google_status: dict[str, Any] | None = None,
+) -> str:
+    sections = [base_prompt.strip()]
+
+    allowed = settings.get("allowed_folders") or []
+    if settings.get("unrestricted_filesystem"):
+        sections.append("Filesystem access: Unrestricted (all mutating actions still require user approval).")
+    elif allowed:
+        sections.append(
+            "Approved local folders for file tools:\n" + "\n".join(f"- {f}" for f in allowed)
+        )
+    else:
+        sections.append(
+            "No local filesystem folders are approved yet. If the user asks you to read or edit "
+            "files on disk, let them know they can add a folder in Penelope's Settings."
+        )
+
+    sections.append(
+        "Web access status: "
+        + (
+            "ENABLED by user (you may use web_search and fetch_url if needed)."
+            if web_enabled
+            else "OFFLINE (do not attempt web browsing; answer using local models, files, and memory)."
+        )
+    )
+
+    if google_status and google_status.get("signed_in") and settings.get("google_tools_enabled", True):
+        who = google_status.get("email") or "connected account"
+        pfid = settings.get("penelope_drive_folder_id") or ""
+        restricted = bool(settings.get("restrict_drive_to_penelope_folder", True))
+        drive_scope_desc = (
+            f"Google Drive is sandboxed to your private 'Penelope' folder (ID: {pfid})"
+            if restricted and pfid
+            else f"Google Drive access is open (private 'Penelope' folder ID: {pfid})"
+        )
+        sections.append(
+            f"Google Account connected ({who}): You have direct local OAuth tools for "
+            "Gmail (gmail_search, gmail_read, gmail_create_draft, gmail_send_email), "
+            f"Google Drive (gdrive_search, gdrive_read, gdrive_save_to_penelope_folder, gdrive_audit_penelope_folder — {drive_scope_desc}), "
+            "and Google Calendar (gcalendar_list_events, gcalendar_create_event). "
+            "Sending emails, creating drafts, saving Drive files, and creating calendar events "
+            "automatically prompt the user for approval."
+        )
+    else:
+        sections.append(
+            "Google Account status: Not connected. If the user asks about Gmail, Google Drive, "
+            "or Calendar, let them know they can sign in under Settings → Google Account."
+        )
+
+    if memories:
+        mem_lines = [
+            f"- [{m['category']}{' / pinned' if m.get('pinned') else ''}] {m['content']}"
+            for m in memories
+        ]
+        sections.append("Saved personal memories about the user:\n" + "\n".join(mem_lines))
+
+    if rag_hits:
+        ctx_blocks = []
+        for idx, hit in enumerate(rag_hits, start=1):
+            ctx_blocks.append(
+                f"[Source {idx}] {hit['file_path']} (chunk {hit['chunk_index']}):\n{hit['content']}"
+            )
+        sections.append(
+            "Relevant excerpts retrieved from the user's local Knowledge Base "
+            "(cite as [Source N] when used):\n\n" + "\n\n---\n\n".join(ctx_blocks)
+        )
+
+    return "\n\n".join(sections)
+
+
+def _format_user_content(text: str, attachments: list[dict[str, Any]]) -> Any:
+    if not attachments:
+        return text
+    parts: list[dict[str, Any]] = []
+    if text.strip():
+        parts.append({"type": "text", "text": text})
+    else:
+        parts.append({"type": "text", "text": "Please analyze the attached image(s)."})
+    for att in attachments:
+        data_url = att.get("data_url", "")
+        if data_url.startswith("data:image/"):
+            parts.append({"type": "image_url", "image_url": {"url": data_url}})
+    return parts
+
+
+def _estimate_vram_gb(loaded: list[dict[str, Any]]) -> float:
+    total = sum(int(m.get("size_bytes") or 0) for m in loaded)
+    return round(total / (1024**3), 2)
+
+
+# ---------- Status, Models, & Settings ----------
+
+
+@app.get("/api/status")
+async def get_status() -> dict[str, Any]:
+    server = {"running": False, "port": 1235, "base_url": "http://127.0.0.1:1235/v1"}
+    installed_dicts: list[dict[str, Any]] = []
+    loaded: list[dict[str, Any]] = []
+    lms_error: str | None = None
+
+    try:
+        server = await lmstudio.server_status()
+        installed = await lmstudio.list_installed_models()
+        installed_dicts = [m.to_dict() for m in installed]
+        loaded = await lmstudio.list_loaded_models()
+    except Exception as exc:
+        lms_error = str(exc)
+
+    with db.connect() as conn:
+        kb_chunks = conn.execute("SELECT COUNT(*) FROM kb_chunks").fetchone()[0]
+        kb_sources = conn.execute("SELECT COUNT(*) FROM kb_sources").fetchone()[0]
+        mem_count = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+
+    return {
+        "app_name": APP_NAME,
+        "version": APP_VERSION,
+        "offline_only_llm": True,
+        "web_access_enabled": bool(app_state["web_access_enabled"]),
+        "lmstudio": {
+            "server": server,
+            "installed_models": installed_dicts,
+            "loaded_models": loaded,
+            "estimated_vram_gb": _estimate_vram_gb(loaded),
+            "vram_budget_gb": 16.0,
+            "error": lms_error,
+        },
+        "stats": {
+            "kb_sources": kb_sources,
+            "kb_chunks": kb_chunks,
+            "memories": mem_count,
+        },
+        "google": google_auth.status(),
+    }
+
+
+@app.post("/api/web-toggle")
+async def set_web_toggle(req: WebToggleRequest) -> dict[str, Any]:
+    app_state["web_access_enabled"] = bool(req.enabled)
+    return {"web_access_enabled": app_state["web_access_enabled"]}
+
+
+@app.post("/api/models/load")
+async def load_model(req: ModelLoadRequest) -> dict[str, Any]:
+    settings = db.get_settings()
+    ctx = int(req.context_length or settings.get("context_length", 16384))
+    try:
+        base_url, ident = await lmstudio.ensure_chat_model(req.model_key, context_length=ctx)
+        loaded = await lmstudio.list_loaded_models()
+        return {
+            "ok": True,
+            "base_url": base_url,
+            "identifier": ident,
+            "loaded_models": loaded,
+            "estimated_vram_gb": _estimate_vram_gb(loaded),
+        }
+    except LMStudioError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/models/free-vram")
+async def free_vram(req: FreeVramRequest | None = None) -> dict[str, Any]:
+    stop_srv = bool(req.stop_server) if req else False
+    res = await lmstudio.free_vram(stop_server=stop_srv)
+    return {
+        "ok": True,
+        "server": res["server"],
+        "loaded_models": res["loaded"],
+        "estimated_vram_gb": _estimate_vram_gb(res["loaded"]),
+    }
+
+
+@app.get("/api/settings")
+async def get_settings() -> dict[str, Any]:
+    return db.get_settings()
+
+
+@app.put("/api/settings")
+async def update_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    return db.update_settings(patch)
+
+
+# ---------- Conversations ----------
+
+
+@app.get("/api/conversations")
+async def list_conversations(q: str = "") -> list[dict[str, Any]]:
+    return db.list_conversations(query=q)
+
+
+@app.post("/api/conversations")
+async def create_conversation(req: ConversationCreateRequest) -> dict[str, Any]:
+    return db.create_conversation(title=req.title, model_override=req.model_override)
+
+
+@app.patch("/api/conversations/{conversation_id}")
+async def rename_conversation(
+    conversation_id: str, req: ConversationRenameRequest
+) -> dict[str, Any]:
+    conv = db.get_conversation(conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    db.rename_conversation(conversation_id, req.title)
+    return db.get_conversation(conversation_id) or conv
+
+
+@app.delete("/api/conversations/{conversation_id}")
+async def delete_conversation(conversation_id: str) -> dict[str, Any]:
+    db.delete_conversation(conversation_id)
+    return {"ok": True}
+
+
+@app.get("/api/conversations/{conversation_id}/messages")
+async def get_conversation_messages(conversation_id: str) -> list[dict[str, Any]]:
+    if not db.get_conversation(conversation_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return db.get_messages(conversation_id)
+
+
+# ---------- Approvals & Vision ----------
+
+
+@app.post("/api/approvals/{approval_id}")
+async def resolve_approval(approval_id: str, req: ApprovalDecisionRequest) -> dict[str, Any]:
+    ok = approvals.resolve(approval_id, req.approved)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Approval request not found or expired")
+    return {"ok": True, "approved": req.approved}
+
+
+@app.post("/api/vision/capture-screen")
+async def api_capture_screen(req: ScreenCaptureRequest | None = None) -> dict[str, Any]:
+    idx = req.monitor_index if req else 1
+    try:
+        return await asyncio.to_thread(capture_screen, idx)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Screen capture failed: {exc}") from exc
+
+
+# ---------- Streaming Agentic Chat ----------
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
+    conv = db.get_conversation(req.conversation_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    attachments_dicts = [a.model_dump() for a in req.attachments]
+    if not req.message.strip() and not attachments_dicts:
+        raise HTTPException(status_code=400, detail="Message or image attachment required")
+
+    async def event_generator() -> AsyncIterator[str]:
+        settings = db.get_settings()
+        web_enabled = bool(app_state["web_access_enabled"])
+        has_images = any(
+            a.get("data_url", "").startswith("data:image/") for a in attachments_dicts
+        )
+
+        # Save user message immediately
+        existing_messages = db.get_messages(req.conversation_id)
+        user_msg = db.add_message(
+            req.conversation_id,
+            "user",
+            req.message.strip(),
+            attachments=attachments_dicts,
+        )
+        yield _sse("user_saved", {"message": user_msg})
+
+        # Capture explicit "Remember that ..." memory right away
+        explicit_mem = await memory_store.maybe_capture_explicit(req.message)
+        if explicit_mem:
+            yield _sse("memory_saved", {"memory": explicit_mem})
+
+        # 1. Decide which local model to use
+        try:
+            decision = await router.decide(
+                prompt=req.message,
+                has_images=has_images,
+                route_mode=req.route_mode or str(settings.get("default_route_mode", "auto")),
+                deep_think=req.deep_think,
+                settings=settings,
+            )
+            yield _sse(
+                "route",
+                {
+                    "model_key": decision.model_key,
+                    "role": decision.role,
+                    "reason": decision.reason,
+                },
+            )
+        except Exception as exc:
+            yield _sse("error", {"message": str(exc)})
+            return
+
+        # 2. Ensure LM Studio server & chosen model are loaded cleanly on GPU
+        status_queue: asyncio.Queue[str] = asyncio.Queue()
+
+        async def _on_status(msg: str) -> None:
+            await status_queue.put(msg)
+
+        ctx_len = int(settings.get("context_length", 16384))
+        load_task = asyncio.create_task(
+            lmstudio.ensure_chat_model(
+                decision.model_key,
+                context_length=ctx_len,
+                status_callback=_on_status,
+            )
+        )
+        while not load_task.done():
+            try:
+                status_msg = await asyncio.wait_for(status_queue.get(), timeout=0.25)
+                yield _sse("status", {"message": status_msg})
+            except asyncio.TimeoutError:
+                continue
+        while not status_queue.empty():
+            yield _sse("status", {"message": status_queue.get_nowait()})
+
+        try:
+            base_url, model_ident = load_task.result()
+        except Exception as exc:
+            yield _sse("error", {"message": f"Failed to load local model: {exc}"})
+            return
+
+        # 3. Recall personal memories & local RAG context
+        yield _sse("status", {"message": "Searching local memory & knowledge base..."})
+        recalled_memories = await memory_store.recall(req.message, limit=6)
+        rag_hits: list[dict[str, Any]] = []
+        if req.use_rag and req.message.strip():
+            rag_hits = await retriever.search(
+                req.message, top_k=int(settings.get("rag_top_k", 5))
+            )
+        citations = [
+            {
+                "index": idx,
+                "file_path": h["file_path"],
+                "file_name": Path(h["file_path"]).name,
+                "chunk_index": h["chunk_index"],
+                "snippet": h["content"][:220],
+                "score": h["score"],
+            }
+            for idx, h in enumerate(rag_hits, start=1)
+        ]
+        if citations:
+            yield _sse("citations", {"citations": citations})
+
+        # 4. Build OpenAI-compatible local message history
+        google_st = google_auth.status()
+        google_active = bool(
+            google_st.get("signed_in") and settings.get("google_tools_enabled", True)
+        )
+        system_prompt = _build_system_prompt(
+            base_prompt=str(settings.get("system_prompt", "")),
+            memories=recalled_memories,
+            rag_hits=rag_hits,
+            settings=settings,
+            web_enabled=web_enabled,
+            google_status=google_st,
+        )
+        llm_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+
+        # Keep recent conversation history (last 18 messages) so context stays crisp
+        for hist in existing_messages[-18:]:
+            role = hist["role"]
+            if role not in {"user", "assistant"}:
+                continue
+            hist_atts = hist.get("attachments") or []
+            # Only resend historical images if model supports vision (avoid error on GPT-OSS 20B)
+            if role == "user" and hist_atts and decision.role == "vision":
+                llm_messages.append(
+                    {"role": "user", "content": _format_user_content(hist["content"], hist_atts)}
+                )
+            else:
+                llm_messages.append({"role": role, "content": hist["content"]})
+
+        llm_messages.append(
+            {
+                "role": "user",
+                "content": _format_user_content(req.message.strip(), attachments_dicts),
+            }
+        )
+
+        # Tool schemas (disabled for vision-only turns if user didn't enable tools)
+        tools_payload = (
+            get_tool_schemas(
+                web_enabled=web_enabled,
+                has_allowed_folders=bool(settings.get("allowed_folders")),
+                unrestricted=bool(settings.get("unrestricted_filesystem", False)),
+                google_enabled=google_active,
+            )
+            if req.use_tools
+            else None
+        )
+
+        # 5. Agentic streaming loop (up to 6 tool rounds)
+        collected_content_parts: list[str] = []
+        collected_reasoning_parts: list[str] = []
+        tool_events: list[dict[str, Any]] = []
+        last_tps = 0.0
+        temperature = float(settings.get("temperature", 0.6))
+
+        yield _sse("status", {"message": f"Generating with {decision.model_key}..."})
+
+        for _step in range(6):
+            turn_content = ""
+            turn_reasoning = ""
+            turn_tool_calls: list[dict[str, Any]] = []
+
+            try:
+                async for ev in lmstudio.chat_stream(
+                    base_url=base_url,
+                    model_identifier=model_ident,
+                    messages=llm_messages,
+                    tools=tools_payload,
+                    temperature=temperature,
+                ):
+                    if ev["type"] == "reasoning":
+                        yield _sse("reasoning", {"text": ev["text"]})
+                    elif ev["type"] == "token":
+                        yield _sse("token", {"text": ev["text"]})
+                    elif ev["type"] == "done":
+                        turn_content = ev["content"]
+                        turn_reasoning = ev["reasoning"]
+                        turn_tool_calls = ev["tool_calls"]
+                        last_tps = float(ev.get("tokens_per_sec") or 0.0)
+            except Exception as exc:
+                yield _sse("error", {"message": f"Local inference error: {exc}"})
+                return
+
+            if turn_reasoning:
+                collected_reasoning_parts.append(turn_reasoning)
+
+            if not turn_tool_calls:
+                if turn_content:
+                    collected_content_parts.append(turn_content)
+                break
+
+            # Append assistant tool-call message to history
+            llm_messages.append(
+                {
+                    "role": "assistant",
+                    "content": turn_content or "",
+                    "tool_calls": turn_tool_calls,
+                }
+            )
+            if turn_content:
+                collected_content_parts.append(turn_content)
+
+            # Execute each requested tool (pausing for approval when required)
+            for tc in turn_tool_calls:
+                fn = tc.get("function") or {}
+                t_name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments") or "{}"
+                try:
+                    t_args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+                except json.JSONDecodeError:
+                    t_args = {"raw": raw_args}
+
+                call_id = str(tc.get("id") or f"call_{len(tool_events)}")
+                needs_appr = tool_executor.needs_approval(t_name, settings)
+                approved = True
+                decision_label = "auto_allowed"
+                preview = ""
+
+                if needs_appr:
+                    preview = tool_executor.build_preview(t_name, t_args, settings)
+                    pending = approvals.create(
+                        conversation_id=req.conversation_id,
+                        tool_name=t_name,
+                        arguments=t_args,
+                        preview=preview,
+                    )
+                    yield _sse(
+                        "approval_required",
+                        {
+                            "approval_id": pending.approval_id,
+                            "call_id": call_id,
+                            "tool_name": t_name,
+                            "arguments": t_args,
+                            "preview": preview,
+                        },
+                    )
+                    try:
+                        await asyncio.wait_for(pending.event.wait(), timeout=300.0)
+                        approved = pending.approved
+                        decision_label = "approved" if approved else "denied"
+                    except asyncio.TimeoutError:
+                        approved = False
+                        decision_label = "timed_out"
+                    finally:
+                        approvals.pop(pending.approval_id)
+                else:
+                    yield _sse(
+                        "tool_call",
+                        {
+                            "call_id": call_id,
+                            "tool_name": t_name,
+                            "arguments": t_args,
+                        },
+                    )
+
+                if approved:
+                    result_text = await tool_executor.execute(
+                        tool_name=t_name,
+                        arguments=t_args,
+                        settings=settings,
+                        web_enabled=web_enabled,
+                    )
+                else:
+                    result_text = f"User {decision_label} execution of tool '{t_name}'."
+
+                db.log_tool_event(
+                    req.conversation_id, t_name, t_args, decision_label, result_text
+                )
+                event_record = {
+                    "call_id": call_id,
+                    "tool_name": t_name,
+                    "arguments": t_args,
+                    "decision": decision_label,
+                    "preview": preview,
+                    "output": result_text[:4000],
+                }
+                tool_events.append(event_record)
+                yield _sse("tool_result", event_record)
+
+                llm_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "name": t_name,
+                        "content": result_text,
+                    }
+                )
+
+            yield _sse("status", {"message": "Continuing response with tool output..."})
+
+        final_content = "\n\n".join(p for p in collected_content_parts if p).strip()
+        final_reasoning = "\n\n".join(p for p in collected_reasoning_parts if p).strip()
+
+        saved_msg = db.add_message(
+            req.conversation_id,
+            "assistant",
+            final_content or "(Completed)",
+            reasoning=final_reasoning or None,
+            model_used=decision.model_key,
+            citations=citations,
+            tool_events=tool_events,
+            tokens_per_sec=last_tps,
+        )
+
+        # Auto-title brand new conversation from the first user prompt
+        if len(existing_messages) == 0 and conv["title"] == "New Chat":
+            auto_title = (req.message.strip() or "Image Analysis").splitlines()[0][:56]
+            if len(auto_title) == 56:
+                auto_title = auto_title.rstrip() + "…"
+            db.rename_conversation(req.conversation_id, auto_title)
+            yield _sse("conversation_renamed", {"id": req.conversation_id, "title": auto_title})
+
+        # Optional background memory extraction using the ALREADY-LOADED model (no VRAM swap)
+        if settings.get("auto_extract_memory", True) and not explicit_mem and req.message.strip():
+            extracted = await memory_store.maybe_extract_from_turn(
+                user_message=req.message,
+                base_url=base_url,
+                model_identifier=model_ident,
+            )
+            for m in extracted:
+                yield _sse("memory_saved", {"memory": m})
+
+        yield _sse("done", {"message": saved_msg})
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------- Knowledge Base (Local RAG) ----------
+
+
+@app.get("/api/knowledge/sources")
+async def list_kb_sources() -> list[dict[str, Any]]:
+    return ingestor.list_sources()
+
+
+@app.post("/api/knowledge/index-path")
+async def index_kb_path(req: IndexPathRequest) -> dict[str, Any]:
+    try:
+        return await ingestor.index_path(req.path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/knowledge/upload")
+async def upload_kb_file(file: UploadFile = File(...)) -> dict[str, Any]:
+    safe_name = Path(file.filename or "document.txt").name
+    dest = UPLOADS_DIR / safe_name
+    content = await file.read()
+    dest.write_bytes(content)
+    return await ingestor.index_path(str(dest))
+
+
+@app.delete("/api/knowledge/sources/{source_id}")
+async def delete_kb_source(source_id: str) -> dict[str, Any]:
+    ingestor.delete_source(source_id)
+    return {"ok": True}
+
+
+@app.post("/api/knowledge/search")
+async def search_kb(req: KnowledgeSearchRequest) -> list[dict[str, Any]]:
+    return await retriever.search(req.query, top_k=req.top_k)
+
+
+# ---------- Personal Memory ----------
+
+
+@app.get("/api/memories")
+async def list_memories() -> list[dict[str, Any]]:
+    return memory_store.list_memories()
+
+
+@app.post("/api/memories")
+async def add_memory(req: MemoryCreateRequest) -> dict[str, Any]:
+    try:
+        return await memory_store.add_memory(
+            req.content, category=req.category, pinned=req.pinned, source="user"
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/memories/{memory_id}")
+async def update_memory(memory_id: str, req: MemoryUpdateRequest) -> dict[str, Any]:
+    updated = await memory_store.update_memory(
+        memory_id, content=req.content, category=req.category, pinned=req.pinned
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return updated
+
+
+@app.delete("/api/memories/{memory_id}")
+async def delete_memory(memory_id: str) -> dict[str, Any]:
+    memory_store.delete_memory(memory_id)
+    return {"ok": True}
+
+
+# ---------- Google Account OAuth (Gmail, Drive, Calendar) ----------
+
+
+@app.get("/api/google/status")
+async def get_google_status() -> dict[str, Any]:
+    return google_auth.status()
+
+
+@app.post("/api/google/credentials/upload")
+async def upload_google_credentials(file: UploadFile = File(...)) -> dict[str, Any]:
+    raw = (await file.read()).decode("utf-8", errors="replace")
+    try:
+        return google_auth.save_client_json(raw)
+    except GoogleAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/google/credentials/manual")
+async def save_google_credentials_manual(req: GoogleManualCredentialsRequest) -> dict[str, Any]:
+    try:
+        return google_auth.save_client_id_secret(req.client_id, req.client_secret)
+    except GoogleAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/google/credentials")
+async def clear_google_credentials() -> dict[str, Any]:
+    return google_auth.clear_client_config()
+
+
+@app.get("/api/google/auth-url")
+async def get_google_auth_url(request: Request) -> dict[str, Any]:
+    redirect_uri = str(request.base_url).rstrip("/") + "/api/google/callback"
+    try:
+        url = google_auth.start_oauth(redirect_uri=redirect_uri)
+        return {"auth_url": url, "redirect_uri": redirect_uri}
+    except GoogleAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/google/callback")
+async def google_oauth_callback(
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+) -> RedirectResponse:
+    if error:
+        return RedirectResponse(url=f"/?google_error={quote(error)}")
+    if not code or not state:
+        return RedirectResponse(url="/?google_error=Missing+OAuth+code+or+state")
+    try:
+        google_auth.complete_oauth(code=code, state=state)
+        return RedirectResponse(url="/?google=connected")
+    except Exception as exc:
+        return RedirectResponse(url=f"/?google_error={quote(str(exc)[:220])}")
+
+
+@app.post("/api/google/disconnect")
+async def disconnect_google() -> dict[str, Any]:
+    return google_auth.disconnect()
+
+
+@app.post("/api/google/penelope-folder/verify")
+async def verify_penelope_drive_folder() -> dict[str, Any]:
+    settings = db.get_settings()
+    try:
+        result = await gtools.gdrive_ensure_and_audit_penelope_folder(
+            google_auth,
+            folder_id=str(settings.get("penelope_drive_folder_id") or ""),
+            folder_name=str(settings.get("penelope_drive_folder_name") or "Penelope"),
+        )
+        db.update_settings(
+            {
+                "penelope_drive_folder_id": result["folder_id"],
+                "penelope_drive_folder_name": result["folder_name"],
+            }
+        )
+        return result
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------- Custom Video Search Browser (YouTube, Vimeo, Dailymotion) ----------
+
+
+@app.get("/api/videos/search")
+async def api_search_videos(
+    q: str = "",
+    source: str = "all",
+    duration: str = "any",
+    sort: str = "relevance",
+    live_only: bool = False,
+    limit: int = 24,
+) -> list[dict[str, Any]]:
+    try:
+        return await video_service.search_videos(
+            q,
+            source=source,
+            duration=duration,
+            sort=sort,
+            live_only=live_only,
+            limit=max(1, min(limit, 36)),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Video search failed: {exc}") from exc
+
+
+@app.get("/api/videos/browse")
+async def api_browse_videos(
+    category: str = "movies",
+    subfilter: str = "all",
+    sort: str = "",
+    limit: int = 24,
+) -> list[dict[str, Any]]:
+    try:
+        return await video_service.browse_category(
+            category=category,
+            subfilter=subfilter,
+            sort=sort,
+            limit=max(1, min(limit, 36)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Browse failed: {exc}") from exc
+
+
+@app.get("/api/videos/live-networks")
+async def api_list_live_networks(force_recheck: bool = False) -> list[dict[str, Any]]:
+    return await live_networks.list_networks(force_recheck=force_recheck)
+
+
+@app.post("/api/videos/live-networks/{network_id}/resolve")
+async def api_resolve_live_network(network_id: str) -> dict[str, Any]:
+    """Verifies a network's livestream is actively live right before loading; auto-heals if down."""
+    try:
+        return await live_networks.resolve_before_play(network_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/videos/resolve-url")
+async def api_resolve_video_url(req: VideoUrlRequest) -> dict[str, Any]:
+    try:
+        return await video_service.enrich_direct_url(req.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/videos/stream")
+async def api_stream_video(url: str, request: Request) -> StreamingResponse:
+    """
+    Streams a direct playable MP4/WebM video to Penelope's native HTML5 <video> player
+    with full HTTP Range support for smooth seeking, zero ads, and no YouTube Error 153.
+    """
+    if not url.strip().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Invalid video URL")
+
+    try:
+        stream_info = await video_service.resolve_direct_stream(url)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Could not extract video stream: {exc}") from exc
+
+    upstream_headers = dict(stream_info["headers"])
+    range_hdr = request.headers.get("range")
+    if range_hdr:
+        upstream_headers["Range"] = range_hdr
+
+    client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=60.0), follow_redirects=True)
+    req_obj = client.build_request("GET", stream_info["stream_url"], headers=upstream_headers)
+    upstream = await client.send(req_obj, stream=True)
+
+    # If cached CDN link expired (403/410), refresh once automatically
+    if upstream.status_code in {403, 410}:
+        await upstream.aclose()
+        try:
+            stream_info = await video_service.resolve_direct_stream(url, force_refresh=True)
+            upstream_headers = dict(stream_info["headers"])
+            if range_hdr:
+                upstream_headers["Range"] = range_hdr
+            req_obj = client.build_request("GET", stream_info["stream_url"], headers=upstream_headers)
+            upstream = await client.send(req_obj, stream=True)
+        except Exception as exc:
+            await client.aclose()
+            raise HTTPException(status_code=502, detail=f"Stream refresh failed: {exc}") from exc
+
+    if upstream.status_code not in {200, 206}:
+        code = upstream.status_code
+        await upstream.aclose()
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"Upstream video returned HTTP {code}")
+
+    resp_headers: dict[str, str] = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+    }
+    for h in ("content-length", "content-range"):
+        if h in upstream.headers:
+            resp_headers[h.title()] = upstream.headers[h]
+
+    media_type = upstream.headers.get("content-type") or stream_info["mime"]
+
+    async def _body() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in upstream.aiter_bytes(chunk_size=131072):
+                yield chunk
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        _body(),
+        status_code=upstream.status_code,
+        media_type=media_type,
+        headers=resp_headers,
+    )
+
+
+@app.get("/api/videos/transcript/{video_id}")
+async def api_video_transcript(video_id: str) -> dict[str, Any]:
+    try:
+        return await video_service.fetch_youtube_transcript(video_id)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=404, detail=f"Transcript not available for this video: {exc}"
+        ) from exc
+
+
+@app.post("/api/videos/summarize")
+async def api_summarize_video(req: VideoSummarizeRequest) -> dict[str, Any]:
+    settings = db.get_settings()
+    try:
+        return await video_service.summarize_video_locally(
+            lmstudio=lmstudio,
+            settings=settings,
+            video_id=req.video_id,
+            title=req.title,
+            channel=req.channel,
+            url=req.url,
+            description=req.description,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Local AI summary failed: {exc}") from exc
+
+
+@app.get("/api/videos/bookmarks")
+async def api_list_video_bookmarks() -> list[dict[str, Any]]:
+    return db.list_video_bookmarks()
+
+
+@app.post("/api/videos/bookmarks")
+async def api_save_video_bookmark(req: VideoItemRequest) -> dict[str, Any]:
+    return db.save_video_bookmark(req.model_dump())
+
+
+@app.delete("/api/videos/bookmarks/{video_uid:path}")
+async def api_delete_video_bookmark(video_uid: str) -> dict[str, Any]:
+    db.delete_video_bookmark(video_uid)
+    return {"ok": True}
+
+
+@app.get("/api/videos/history")
+async def api_list_video_history() -> list[dict[str, Any]]:
+    return db.list_video_history()
+
+
+@app.post("/api/videos/history")
+async def api_record_video_history(req: VideoItemRequest) -> dict[str, Any]:
+    return db.record_video_watch(req.model_dump())
+
+
+@app.delete("/api/videos/history")
+async def api_clear_video_history() -> dict[str, Any]:
+    db.clear_video_history()
+    return {"ok": True}
+
+
+@app.get("/api/videos/playlists")
+async def api_list_video_playlists() -> list[dict[str, Any]]:
+    return db.list_video_playlists()
+
+
+@app.post("/api/videos/playlists")
+async def api_create_video_playlist(req: VideoPlaylistCreateRequest) -> dict[str, Any]:
+    try:
+        return db.create_video_playlist(req.name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/videos/playlists/{playlist_id}")
+async def api_delete_video_playlist(playlist_id: str) -> dict[str, Any]:
+    db.delete_video_playlist(playlist_id)
+    return {"ok": True}
+
+
+@app.post("/api/videos/playlists/{playlist_id}/items")
+async def api_add_video_to_playlist(
+    playlist_id: str, req: VideoItemRequest
+) -> dict[str, Any]:
+    return db.add_to_video_playlist(playlist_id, req.model_dump())
+
+
+@app.delete("/api/videos/playlists/{playlist_id}/items/{video_uid:path}")
+async def api_remove_video_from_playlist(
+    playlist_id: str, video_uid: str
+) -> dict[str, Any]:
+    db.remove_from_video_playlist(playlist_id, video_uid)
+    return {"ok": True}
+
+
+# ---------- Private Browser & Real VPN Controller ----------
+
+
+@app.get("/api/vpn/status")
+async def api_vpn_status(lookup_ip: bool = True) -> dict[str, Any]:
+    settings = db.get_settings()
+    return await vpn_manager.inspect_status(settings, lookup_exit_ip=lookup_ip)
+
+
+@app.put("/api/vpn/config")
+async def api_vpn_config(req: VPNConfigRequest) -> dict[str, Any]:
+    mode = req.vpn_mode if req.vpn_mode in {"system", "tailscale", "proxy", "tor"} else "system"
+    updated = db.update_settings(
+        {
+            "vpn_mode": mode,
+            "vpn_proxy_url": req.vpn_proxy_url.strip(),
+            "vpn_kill_switch": bool(req.vpn_kill_switch),
+        }
+    )
+    return await vpn_manager.inspect_status(updated, lookup_exit_ip=True)
+
+
+@app.post("/api/vpn/tailscale-exit-node")
+async def api_set_tailscale_exit_node(req: TailscaleExitNodeRequest) -> dict[str, Any]:
+    try:
+        await vpn_manager.set_tailscale_exit_node(req.exit_node)
+        if req.exit_node.strip():
+            db.update_settings({"vpn_mode": "tailscale"})
+        settings = db.get_settings()
+        return await vpn_manager.inspect_status(settings, lookup_exit_ip=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/vpn/tor/connect")
+async def api_tor_connect() -> dict[str, Any]:
+    try:
+        await vpn_manager.start_builtin_tor()
+        updated = db.update_settings({"vpn_mode": "tor"})
+        return await vpn_manager.inspect_status(updated, lookup_exit_ip=True)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/vpn/tor/disconnect")
+async def api_tor_disconnect() -> dict[str, Any]:
+    await vpn_manager.stop_builtin_tor()
+    updated = db.update_settings({"vpn_mode": "system"})
+    return await vpn_manager.inspect_status(updated, lookup_exit_ip=True)
+
+
+@app.post("/api/vpn/tor/new-ip")
+async def api_tor_new_ip() -> dict[str, Any]:
+    try:
+        await vpn_manager.new_tor_identity()
+        settings = db.get_settings()
+        return await vpn_manager.inspect_status(settings, lookup_exit_ip=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/browser/navigate")
+async def api_browser_navigate(req: BrowserNavigateRequest) -> dict[str, Any]:
+    settings = db.get_settings()
+    try:
+        return await private_browser.navigate(
+            target=req.target,
+            settings=settings,
+            block_images=req.block_images,
+            reader_mode=req.reader_mode,
+        )
+    except VPNKillSwitchBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to load page: {exc}") from exc
+
+
+@app.post("/api/browser/launch-ephemeral")
+async def api_browser_launch_ephemeral(req: BrowserEphemeralRequest) -> dict[str, Any]:
+    settings = db.get_settings()
+    try:
+        return await private_browser.launch_ephemeral_window(url=req.url, settings=settings)
+    except VPNKillSwitchBlockedError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/browser/burn")
+async def api_browser_burn() -> dict[str, Any]:
+    return private_browser.burn_session()
+
+
+@app.post("/api/browser/summarize")
+async def api_browser_summarize(req: BrowserSummarizeRequest) -> dict[str, Any]:
+    settings = db.get_settings()
+    try:
+        return await private_browser.summarize_page(
+            lmstudio=lmstudio,
+            settings=settings,
+            title=req.title,
+            url=req.url,
+            text=req.text,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Local AI summary failed: {exc}") from exc
+
+
+# ---------- Audit Log ----------
+
+
+@app.get("/api/audit")
+async def get_audit_log(limit: int = 50) -> list[dict[str, Any]]:
+    return db.list_audit_log(limit=limit)
+
+
+# ---------- Static Frontend Serving (Single-Server Desktop Mode) ----------
+
+
+if FRONTEND_DIST_DIR.exists():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str) -> FileResponse:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API route not found")
+        candidate = FRONTEND_DIST_DIR / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST_DIR / "index.html"))

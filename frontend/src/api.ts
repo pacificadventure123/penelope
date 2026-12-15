@@ -1,0 +1,451 @@
+import type {
+  Attachment,
+  AuditEntry,
+  BrowserPageResponse,
+  ChatMessage,
+  Conversation,
+  GoogleStatus,
+  KBSearchResult,
+  KBSource,
+  LiveNetworkEntry,
+  MemoryItem,
+  Settings,
+  SystemStatus,
+  VPNStatus,
+  VideoItem,
+  VideoPlaylist,
+} from './types'
+
+async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    ...init,
+  })
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`
+    try {
+      const data = await resp.json()
+      detail = data.detail || data.message || detail
+    } catch {
+      detail = (await resp.text()) || detail
+    }
+    throw new Error(detail)
+  }
+  return resp.json() as Promise<T>
+}
+
+export const api = {
+  getStatus: () => jsonFetch<SystemStatus>('/api/status'),
+
+  setWebToggle: (enabled: boolean) =>
+    jsonFetch<{ web_access_enabled: boolean }>('/api/web-toggle', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+
+  loadModel: (model_key: string, context_length?: number) =>
+    jsonFetch<{ ok: boolean; identifier: string; estimated_vram_gb: number }>('/api/models/load', {
+      method: 'POST',
+      body: JSON.stringify({ model_key, context_length }),
+    }),
+
+  freeVram: (stop_server = false) =>
+    jsonFetch<{ ok: boolean; estimated_vram_gb: number }>('/api/models/free-vram', {
+      method: 'POST',
+      body: JSON.stringify({ stop_server }),
+    }),
+
+  getSettings: () => jsonFetch<Settings>('/api/settings'),
+
+  updateSettings: (patch: Partial<Settings>) =>
+    jsonFetch<Settings>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  listConversations: (q = '') =>
+    jsonFetch<Conversation[]>(`/api/conversations${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+
+  createConversation: (title = 'New Chat') =>
+    jsonFetch<Conversation>('/api/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+
+  renameConversation: (id: string, title: string) =>
+    jsonFetch<Conversation>(`/api/conversations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+
+  deleteConversation: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/conversations/${id}`, { method: 'DELETE' }),
+
+  getMessages: (conversationId: string) =>
+    jsonFetch<ChatMessage[]>(`/api/conversations/${conversationId}/messages`),
+
+  resolveApproval: (approvalId: string, approved: boolean) =>
+    jsonFetch<{ ok: boolean; approved: boolean }>(`/api/approvals/${approvalId}`, {
+      method: 'POST',
+      body: JSON.stringify({ approved }),
+    }),
+
+  captureScreen: (monitor_index = 1) =>
+    jsonFetch<{
+      name: string
+      path: string
+      width: number
+      height: number
+      mime: string
+      data_url: string
+    }>('/api/vision/capture-screen', {
+      method: 'POST',
+      body: JSON.stringify({ monitor_index }),
+    }),
+
+  listKBSources: () => jsonFetch<KBSource[]>('/api/knowledge/sources'),
+
+  indexKBPath: (path: string) =>
+    jsonFetch<{
+      source_id: string
+      indexed_files: number
+      skipped_files: number
+      new_chunks: number
+      total_files: number
+      total_chunks: number
+      errors: string[]
+    }>('/api/knowledge/index-path', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+
+  uploadKBFile: async (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const resp = await fetch('/api/knowledge/upload', { method: 'POST', body: form })
+    if (!resp.ok) {
+      throw new Error((await resp.text()) || `Upload failed (${resp.status})`)
+    }
+    return resp.json()
+  },
+
+  deleteKBSource: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/knowledge/sources/${id}`, { method: 'DELETE' }),
+
+  searchKB: (query: string, top_k = 5) =>
+    jsonFetch<KBSearchResult[]>('/api/knowledge/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, top_k }),
+    }),
+
+  listMemories: () => jsonFetch<MemoryItem[]>('/api/memories'),
+
+  addMemory: (content: string, category = 'fact', pinned = false) =>
+    jsonFetch<MemoryItem>('/api/memories', {
+      method: 'POST',
+      body: JSON.stringify({ content, category, pinned }),
+    }),
+
+  updateMemory: (
+    id: string,
+    patch: { content?: string; category?: string; pinned?: boolean },
+  ) =>
+    jsonFetch<MemoryItem>(`/api/memories/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteMemory: (id: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/memories/${id}`, { method: 'DELETE' }),
+
+  getAuditLog: (limit = 40) => jsonFetch<AuditEntry[]>(`/api/audit?limit=${limit}`),
+
+  getGoogleStatus: () => jsonFetch<GoogleStatus>('/api/google/status'),
+
+  uploadGoogleCredentials: async (file: File): Promise<GoogleStatus> => {
+    const form = new FormData()
+    form.append('file', file)
+    const resp = await fetch('/api/google/credentials/upload', { method: 'POST', body: form })
+    if (!resp.ok) {
+      let detail = `Upload failed (${resp.status})`
+      try {
+        const d = await resp.json()
+        detail = d.detail || detail
+      } catch {
+        // ignore
+      }
+      throw new Error(detail)
+    }
+    return resp.json()
+  },
+
+  saveGoogleManualCredentials: (client_id: string, client_secret: string) =>
+    jsonFetch<GoogleStatus>('/api/google/credentials/manual', {
+      method: 'POST',
+      body: JSON.stringify({ client_id, client_secret }),
+    }),
+
+  clearGoogleCredentials: () =>
+    jsonFetch<GoogleStatus>('/api/google/credentials', { method: 'DELETE' }),
+
+  getGoogleAuthUrl: () =>
+    jsonFetch<{ auth_url: string; redirect_uri: string }>('/api/google/auth-url'),
+
+  disconnectGoogle: () =>
+    jsonFetch<GoogleStatus>('/api/google/disconnect', { method: 'POST' }),
+
+  verifyPenelopeDriveFolder: () =>
+    jsonFetch<{
+      folder_id: string
+      folder_name: string
+      web_link: string
+      is_private: boolean
+      file_count: number
+      shared_children: string[]
+    }>('/api/google/penelope-folder/verify', { method: 'POST' }),
+
+  // ---------- Video Search Browser ----------
+  searchVideos: (params: {
+    q: string
+    source?: string
+    duration?: string
+    sort?: string
+    live_only?: boolean
+    limit?: number
+  }) => {
+    const qs = new URLSearchParams({
+      q: params.q,
+      source: params.source || 'all',
+      duration: params.duration || 'any',
+      sort: params.sort || 'relevance',
+      live_only: params.live_only ? 'true' : 'false',
+      limit: String(params.limit || 24),
+    })
+    return jsonFetch<VideoItem[]>(`/api/videos/search?${qs.toString()}`)
+  },
+
+  browseVideos: (
+    category: 'movies' | 'tv' | 'news' | 'live',
+    subfilter = 'all',
+    sort = '',
+    limit = 24,
+  ) => {
+    const qs = new URLSearchParams({
+      category,
+      subfilter,
+      limit: String(limit),
+    })
+    if (sort) qs.set('sort', sort)
+    return jsonFetch<VideoItem[]>(`/api/videos/browse?${qs.toString()}`)
+  },
+
+  listLiveNetworks: (forceRecheck = false) =>
+    jsonFetch<LiveNetworkEntry[]>(
+      `/api/videos/live-networks?force_recheck=${forceRecheck ? 'true' : 'false'}`,
+    ),
+
+  resolveLiveNetwork: (networkId: string) =>
+    jsonFetch<LiveNetworkEntry>(
+      `/api/videos/live-networks/${encodeURIComponent(networkId)}/resolve`,
+      { method: 'POST' },
+    ),
+
+  getVideoTranscript: (videoId: string) =>
+    jsonFetch<{
+      video_id: string
+      segment_count: number
+      timestamped_text: string
+      plain_text: string
+    }>(`/api/videos/transcript/${encodeURIComponent(videoId)}`),
+
+  summarizeVideo: (video: VideoItem) =>
+    jsonFetch<{
+      summary: string
+      has_transcript: boolean
+      model_used: string
+      transcript_excerpt: string
+    }>('/api/videos/summarize', {
+      method: 'POST',
+      body: JSON.stringify({
+        video_id: video.video_id,
+        title: video.title,
+        channel: video.channel,
+        url: video.url,
+        description: video.description || '',
+      }),
+    }),
+
+  listVideoBookmarks: () => jsonFetch<VideoItem[]>('/api/videos/bookmarks'),
+
+  saveVideoBookmark: (video: VideoItem) =>
+    jsonFetch<VideoItem>('/api/videos/bookmarks', {
+      method: 'POST',
+      body: JSON.stringify(video),
+    }),
+
+  deleteVideoBookmark: (videoUid: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/videos/bookmarks/${encodeURIComponent(videoUid)}`, {
+      method: 'DELETE',
+    }),
+
+  listVideoHistory: () => jsonFetch<VideoItem[]>('/api/videos/history'),
+
+  recordVideoWatch: (video: VideoItem) =>
+    jsonFetch<VideoItem>('/api/videos/history', {
+      method: 'POST',
+      body: JSON.stringify(video),
+    }),
+
+  clearVideoHistory: () =>
+    jsonFetch<{ ok: boolean }>('/api/videos/history', { method: 'DELETE' }),
+
+  listVideoPlaylists: () => jsonFetch<VideoPlaylist[]>('/api/videos/playlists'),
+
+  createVideoPlaylist: (name: string) =>
+    jsonFetch<VideoPlaylist>('/api/videos/playlists', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+
+  deleteVideoPlaylist: (playlistId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/videos/playlists/${encodeURIComponent(playlistId)}`, {
+      method: 'DELETE',
+    }),
+
+  addVideoToPlaylist: (playlistId: string, video: VideoItem) =>
+    jsonFetch<VideoItem>(`/api/videos/playlists/${encodeURIComponent(playlistId)}/items`, {
+      method: 'POST',
+      body: JSON.stringify(video),
+    }),
+
+  removeVideoFromPlaylist: (playlistId: string, videoUid: string) =>
+    jsonFetch<{ ok: boolean }>(
+      `/api/videos/playlists/${encodeURIComponent(playlistId)}/items/${encodeURIComponent(videoUid)}`,
+      { method: 'DELETE' },
+    ),
+
+  // ---------- Private Browser & Real VPN ----------
+  getVPNStatus: (lookupIp = true) =>
+    jsonFetch<VPNStatus>(`/api/vpn/status?lookup_ip=${lookupIp ? 'true' : 'false'}`),
+
+  updateVPNConfig: (payload: {
+    vpn_mode: string
+    vpn_proxy_url: string
+    vpn_kill_switch: boolean
+  }) =>
+    jsonFetch<VPNStatus>('/api/vpn/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  setTailscaleExitNode: (exit_node: string) =>
+    jsonFetch<VPNStatus>('/api/vpn/tailscale-exit-node', {
+      method: 'POST',
+      body: JSON.stringify({ exit_node }),
+    }),
+
+  torConnect: () => jsonFetch<VPNStatus>('/api/vpn/tor/connect', { method: 'POST' }),
+
+  torDisconnect: () => jsonFetch<VPNStatus>('/api/vpn/tor/disconnect', { method: 'POST' }),
+
+  torNewIp: () => jsonFetch<VPNStatus>('/api/vpn/tor/new-ip', { method: 'POST' }),
+
+  browserNavigate: (payload: {
+    target: string
+    block_images: boolean
+    reader_mode: boolean
+  }) =>
+    jsonFetch<BrowserPageResponse>('/api/browser/navigate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  browserLaunchEphemeral: (url: string) =>
+    jsonFetch<{
+      ok: boolean
+      browser: string
+      url: string
+      proxy_applied: boolean
+      vpn_label: string
+      ephemeral_profiles_count: number
+    }>('/api/browser/launch-ephemeral', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+
+  browserBurnSession: () =>
+    jsonFetch<{
+      ok: boolean
+      windows_closed: number
+      profiles_wiped: number
+      remaining_locked: number
+    }>('/api/browser/burn', { method: 'POST' }),
+
+  browserSummarizePage: (payload: { title: string; url: string; text: string }) =>
+    jsonFetch<{ summary: string; model_used: string }>('/api/browser/summarize', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+}
+
+export interface StreamCallbacks {
+  onEvent: (event: string, data: Record<string, unknown>) => void
+  signal?: AbortSignal
+}
+
+export async function streamChat(
+  payload: {
+    conversation_id: string
+    message: string
+    attachments: Attachment[]
+    route_mode: string
+    deep_think: boolean
+    use_rag: boolean
+    use_tools: boolean
+  },
+  callbacks: StreamCallbacks,
+): Promise<void> {
+  const resp = await fetch('/api/chat/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: callbacks.signal,
+  })
+  if (!resp.ok || !resp.body) {
+    const text = await resp.text()
+    throw new Error(text || `Stream error (${resp.status})`)
+  }
+
+  const reader = resp.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+
+    // Split SSE frames separated by double newline
+    const frames = buffer.split('\n\n')
+    buffer = frames.pop() ?? ''
+
+    for (const frame of frames) {
+      let evName = 'message'
+      const dataLines: string[] = []
+      for (const line of frame.split('\n')) {
+        if (line.startsWith('event:')) {
+          evName = line.slice(6).trim()
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim())
+        }
+      }
+      if (!dataLines.length) continue
+      try {
+        const parsed = JSON.parse(dataLines.join('\n'))
+        callbacks.onEvent(evName, parsed)
+      } catch {
+        // Ignore malformed frame
+      }
+    }
+  }
+}

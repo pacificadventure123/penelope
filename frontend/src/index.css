@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.2) transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.22);
+    border-radius: 9999px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(148, 163, 184, 0.38);
+  }
+}
+
+.penelope-prose {
+  font-size: 0.94rem;
+  line-height: 1.65;
+  color: #e2e8f0;
+}
+
+.penelope-prose p {
+  margin: 0.55rem 0;
+}
+.penelope-prose p:first-child {
+  margin-top: 0;
+}
+.penelope-prose p:last-child {
+  margin-bottom: 0;
+}
+.penelope-prose h1,
+.penelope-prose h2,
+.penelope-prose h3 {
+  font-weight: 600;
+  color: #f8fafc;
+  margin-top: 1.1rem;
+  margin-bottom: 0.45rem;
+}
+.penelope-prose h1 {
+  font-size: 1.25rem;
+}
+.penelope-prose h2 {
+  font-size: 1.1rem;
+}
+.penelope-prose h3 {
+  font-size: 1rem;
+}
+.penelope-prose ul,
+.penelope-prose ol {
+  margin: 0.5rem 0 0.5rem 1.35rem;
+}
+.penelope-prose ul {
+  list-style-type: disc;
+}
+.penelope-prose ol {
+  list-style-type: decimal;
+}
+.penelope-prose li {
+  margin: 0.25rem 0;
+}
+.penelope-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84em;
+  background: rgba(148, 163, 184, 0.14);
+  color: #c7d2fe;
+  padding: 0.12rem 0.35rem;
+  border-radius: 0.3rem;
+}
+.penelope-prose pre {
+  margin: 0.75rem 0;
+  padding: 0.85rem 1rem;
+  background: #090b12;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0.65rem;
+  overflow-x: auto;
+}
+.penelope-prose pre code {
+  background: transparent;
+  color: #e2e8f0;
+  padding: 0;
+  font-size: 0.84rem;
+}
+.penelope-prose blockquote {
+  border-left: 3px solid rgba(129, 140, 248, 0.6);
+  padding-left: 0.85rem;
+  color: #94a3b8;
+  margin: 0.6rem 0;
+}
+.penelope-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0;
+  font-size: 0.86rem;
+}
+.penelope-prose th,
+.penelope-prose td {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 0.45rem 0.65rem;
+  text-align: left;
+}
+.penelope-prose th {
+  background: rgba(255, 255, 255, 0.04);
+  font-weight: 600;
+}
+.penelope-prose a {
+  color: #818cf8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

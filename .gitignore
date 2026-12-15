@@ -1,0 +1,33 @@
+# Local data, SQLite DB, Google OAuth credentials/tokens, Tor binary, logs, uploads, screenshots
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+google_credentials*.json
+google_token*.json
+google_profile*.json
+.env
+.env.*
+
+# Python virtualenvs & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Frontend dependencies & build artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# OS & editor noise
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
