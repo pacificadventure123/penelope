@@ -119,6 +119,34 @@ async def main() -> None:
 
     print(f"Catalog total fresh: movies={len(movies)}, networks={len(networks)}")
 
+    if mode == "british":
+        uk_keys = (
+            "bbc", "british", "britbox", "itv", "uk ", " gb", "(uk)", "united kingdom",
+            "doctor who", "sherlock", "midsomer", "mr bean", "mr. bean", "top gear",
+            "great!", "channel 4", "channel 5", "sky ", "sitcoms gb", "comedy gb",
+            "drama gb", "downton", "monty python", "fawlty", "benny hill", "gordon ramsay",
+            "kitchen nightmares", "agatha", "poirot", "marple", "call the midwife",
+            "death in paradise", "father brown", "doc martin", "peep show", "taskmaster",
+        )
+        uk_cands = [it for it in all_items if _fresh(it) and any(k in it["name"].lower() for k in uk_keys)]
+        v_uk = await verify_streams(uk_cands[offset:], limit=100)
+        print(f"\n=== VERIFIED LIVE BRITISH TV CHANNELS ({len(v_uk)} of {len(uk_cands)}) ===")
+        for x in v_uk[:40]:
+            print(f"  [UK | {x['group'][:16]:16s}] {x['name']:36s} | {x['url']}")
+        return
+
+    if mode == "hd":
+        hd_cands = [
+            it
+            for it in all_items
+            if _fresh(it) and ("(1080p)" in it["raw_name"] or "(1080i)" in it["raw_name"])
+        ]
+        v_hd = await verify_streams(hd_cands[offset:], limit=90)
+        print(f"\n=== VERIFIED LIVE 1080p HD CHANNELS ({len(v_hd)} of {len(hd_cands)}) ===")
+        for x in v_hd[:35]:
+            print(f"  [1080p | {x['group'][:14]:14s}] {x['name']:34s} | {x['url']}")
+        return
+
     if mode == "majors":
         brand_keys = (
             "comet", "grit", "ion ", "court tv", "cheddar", "scripps", "weathernation",

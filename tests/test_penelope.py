@@ -330,3 +330,8 @@ def test_release_date_sorting_and_live_meta_parser() -> None:
     assert t_rel == "relay"
     t_q, _ = classify_stream_source({"source": "hls", "hls_url": "https://unknown-random-host.example/live.m3u8"})
     assert t_q == "questionable"
+
+    from backend.videos.live_networks import _parse_hls_max_quality
+
+    assert _parse_hls_max_quality("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nidx.m3u8") == "1080p"
+    assert _parse_hls_max_quality("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nidx.m3u8") == "720p"

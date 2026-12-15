@@ -541,12 +541,267 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
     },
     {
         "id": "bbc_drama_us",
-        "name": "BBC Drama US",
-        "category": "Entertainment",
+        "name": "BBC Drama",
+        "category": "British TV",
+        "quality": "1080p",
         "hls_urls": [
             "https://linear-938.frequency.stream/mt/vizio/938/hls/master/playlist.m3u8"
         ],
         "badge_color": "#a855f7",
+    },
+    # --- Cycle 5 Expansion: +6 Verified 1080p HD Channels ---
+    {
+        "id": "accuweather_hd",
+        "name": "AccuWeather NOW",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://cdn-ue1-prod.tsv2.amagi.tv/linear/amg00684-accuweather-accuweather-plex/playlist.m3u8"
+        ],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "cbs_48_hours_hd",
+        "name": "CBS 48 Hours",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://dai.google.com/linear/hls/event/JUr94WL2QAiVpGNHY5n5dA/master.m3u8"
+        ],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "acc_digital_hd",
+        "name": "ACC Digital Network",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://raycom-accdn-firetv.amagi.tv/playlist.m3u8"],
+        "badge_color": "#3b82f6",
+    },
+    {
+        "id": "motorvision_hd",
+        "name": "Motorvision TV",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://mvg-mv.otteravision.com/mvg/mv/mv_1080p.m3u8"],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "absolute_reality_hd",
+        "name": "Absolute Reality by WE TV",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://amc-absolutereality-1-us.plex.wurl.tv/playlist.m3u8"],
+        "badge_color": "#ec4899",
+    },
+    {
+        "id": "ten_bold_hd",
+        "name": "10 Bold Australia",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://dce3793146fef017.mediapackage.us-west-2.amazonaws.com/out/v1/55cdf73af7894775ba6de8f57482b66a/CMAF_HLS/index.m3u8"
+        ],
+        "badge_color": "#06b6d4",
+    },
+    # --- Cycle 5 Expansion: +6 Verified 24/7 Movie Channels ---
+    {
+        "id": "sony_movies_us",
+        "name": "Sony Movies US",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://a-cdn.klowdtv.com/live1/smc_720p/playlist.m3u8"],
+        "badge_color": "#60a5fa",
+    },
+    {
+        "id": "scares_by_shudder",
+        "name": "Scares by Shudder",
+        "category": "Movies 24/7",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://aka-live1050.delivery.roku.com/bf4fff9b-e81f-4dcb-baaf-71b75e091599/t2-origin/out/v1/live.m3u8"
+        ],
+        "badge_color": "#dc2626",
+    },
+    {
+        "id": "shout_factory_tv",
+        "name": "Shout! Factory TV",
+        "category": "Movies 24/7",
+        "quality": "1080p",
+        "hls_urls": ["https://d1s1wrpgemt9re.cloudfront.net/Shout_TV.m3u8"],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "star_trek_movies",
+        "name": "Star Trek Movies",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-6400c2a6cb41a40008dbe5bc.m3u8"],
+        "badge_color": "#818cf8",
+    },
+    {
+        "id": "rifftrax_movies",
+        "name": "RiffTrax",
+        "category": "Movies 24/7",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://wurlrifftrax.global.transmit.live/hls/68222b9cbe836edbe6f39e74/playlist.m3u8"
+        ],
+        "badge_color": "#facc15",
+    },
+    {
+        "id": "runtime_movies",
+        "name": "Runtime Movies",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-6086d3f420fc8500075f8dbf.m3u8"],
+        "badge_color": "#34d399",
+    },
+    # --- Cycle 5 Expansion: +6 Major English Satellite / Broadcast Networks ---
+    {
+        "id": "cbs_golazo",
+        "name": "CBS Sports Golazo",
+        "category": "Sports",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://dai.google.com/linear/hls/event/7f3Wv6f7QEKfQna22jHqLQ/master.m3u8"
+        ],
+        "badge_color": "#22c55e",
+    },
+    {
+        "id": "pbs_kids",
+        "name": "PBS Kids",
+        "category": "Family & Kids",
+        "quality": "720p",
+        "hls_urls": [
+            "https://livestream.pbskids.org/out/v1/14507d931bbe48a69287e4850e53443c/est.m3u8"
+        ],
+        "badge_color": "#4ade80",
+    },
+    {
+        "id": "pbs_antiques",
+        "name": "PBS Antiques Roadshow",
+        "category": "Entertainment",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://amg00953-pbsusa-antiroadshow-xumo-x6ud5.amagi.tv/playlist.m3u8"
+        ],
+        "badge_color": "#fbbf24",
+    },
+    {
+        "id": "ion_mystery",
+        "name": "ION Mystery",
+        "category": "Entertainment",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://bdd9b4ef.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/Vml6aW9fSU9OTXlzdGVyeV9ITFM/playlist.m3u8"
+        ],
+        "badge_color": "#c084fc",
+    },
+    {
+        "id": "mst3k_channel",
+        "name": "MST3K 24/7",
+        "category": "Entertainment",
+        "quality": "1080p",
+        "hls_urls": ["https://mst3k-roku.amagi.tv/playlist.m3u8"],
+        "badge_color": "#f472b6",
+    },
+    {
+        "id": "comedy_central_pluto",
+        "name": "Comedy Central Pluto TV",
+        "category": "Entertainment",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5ca671f215a62078d2ec0abf.m3u8"],
+        "badge_color": "#facc15",
+    },
+    # --- Cycle 5b Expansion: +10 Verified British TV (Comedy & Drama) Channels ---
+    {
+        "id": "doctor_who_classic",
+        "name": "Doctor Who Classic",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://bbc-classicdrwho-1-us.roku.wurl.tv/playlist.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "midsomer_murders",
+        "name": "Midsomer Murders",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://all3media-midsomer-1-us.roku.wurl.tv/playlist.m3u8"],
+        "badge_color": "#6366f1",
+    },
+    {
+        "id": "bbc_top_gear",
+        "name": "BBC Top Gear",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://amg00793-amg00793c5-vizio-us-2666.playouts.now.amagi.tv/playlist/amg00793-bbcstudios-bbctopgear8minother-vizious/playlist.m3u8"
+        ],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "british_comedy",
+        "name": "British Comedy 24/7",
+        "category": "British TV",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-638e11951177840007fdd6b2.m3u8"],
+        "badge_color": "#f43f5e",
+    },
+    {
+        "id": "doc_martin",
+        "name": "Doc Martin",
+        "category": "British TV",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-62e922f6675f71000736db3b.m3u8"],
+        "badge_color": "#2dd4bf",
+    },
+    {
+        "id": "uk_sitcoms_gb",
+        "name": "British Sitcoms GB",
+        "category": "British TV",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-62f53dc6ee9a0400071dc22b.m3u8"],
+        "badge_color": "#fb7185",
+    },
+    {
+        "id": "sherlock_uk",
+        "name": "Sherlock (British Drama)",
+        "category": "British TV",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5dc2c00abfed110009d97243.m3u8"],
+        "badge_color": "#818cf8",
+    },
+    {
+        "id": "bbc_earth_us",
+        "name": "BBC Earth",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://amg00793-amg00793c6-vizio-us-2670.playouts.now.amagi.tv/playlist/amg00793-bbcstudios-bbcearthaall-vizious/playlist.m3u8"
+        ],
+        "badge_color": "#22c55e",
+    },
+    {
+        "id": "bbc_one_uk",
+        "name": "BBC One UK",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://r.eu.cdn-redge.media/livehls/oeu/mt/live/bbc_one/live.livx/playlist.m3u8"
+        ],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "channel_4_uk",
+        "name": "Channel 4 UK",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://r.eu.cdn-redge.media/livehls/oeu/mt/live/channel_4/live.livx/playlist.m3u8"
+        ],
+        "badge_color": "#c084fc",
     },
 ]
 
@@ -576,6 +831,10 @@ _OFFICIAL_CDN_HOSTS = (
     "30a-tv.com",
     "otteravision.com",
     "frequency.stream",
+    "delivery.roku.com",
+    "amazonaws.com",
+    "klowdtv.com",
+    "streamhoster.com",
 )
 
 _PUBLIC_RELAY_HOSTS = (
@@ -667,6 +926,29 @@ def _build_hls_payload(network: dict[str, Any], hls_url: str) -> dict[str, Any]:
     }
 
 
+def _parse_hls_max_quality(manifest_text: str, fallback: str = "") -> str:
+    """Detects the highest video resolution declared in an HLS master playlist."""
+    heights: list[int] = []
+    for m in re.finditer(r"RESOLUTION=\d+x(\d+)", manifest_text):
+        try:
+            heights.append(int(m.group(1)))
+        except ValueError:
+            pass
+    if heights:
+        top = max(heights)
+        if top >= 2160:
+            return "4K"
+        if top >= 1000:
+            return "1080p"
+        if top >= 700:
+            return "720p"
+    return fallback
+
+
+def _is_hd_quality(quality: str) -> bool:
+    return quality in {"4K", "1080p", "720p", "HD"}
+
+
 class LiveNetworkManager:
     """
     Maintains popular 24/7 network livestreams with real active-link health checks
@@ -694,14 +976,18 @@ class LiveNetworkManager:
         except Exception:
             pass
 
-    async def check_hls_is_live(self, client: httpx.AsyncClient, hls_url: str) -> bool:
+    async def check_hls_is_live(
+        self, client: httpx.AsyncClient, hls_url: str, fallback_quality: str = ""
+    ) -> tuple[bool, str]:
         if not hls_url:
-            return False
+            return False, ""
         try:
             resp = await client.get(hls_url, timeout=8.0)
-            return resp.status_code == 200 and "#EXTM3U" in resp.text
+            if resp.status_code == 200 and "#EXTM3U" in resp.text:
+                return True, _parse_hls_max_quality(resp.text, fallback_quality)
+            return False, ""
         except Exception:
-            return False
+            return False, ""
 
     async def check_video_is_live(self, client: httpx.AsyncClient, video_id: str) -> tuple[bool, str]:
         if not video_id:
@@ -717,11 +1003,13 @@ class LiveNetworkManager:
 
     async def _discover_fresh_stream(
         self, client: httpx.AsyncClient, network: dict[str, Any]
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any] | None, str]:
         # Stage 0: Direct open-internet HLS (.m3u8) broadcast feeds (if preferred/configured)
+        hint_q = str(network.get("quality") or "")
         for hls_url in network.get("hls_urls") or []:
-            if await self.check_hls_is_live(client, hls_url):
-                return _build_hls_payload(network, hls_url)
+            ok, detected_q = await self.check_hls_is_live(client, hls_url, hint_q)
+            if ok:
+                return _build_hls_payload(network, hls_url), detected_q or hint_q
 
         # Stage 1: Official channel `/live` endpoint (fastest & highest authority)
         handle = network.get("handle")
@@ -731,7 +1019,7 @@ class LiveNetworkManager:
                 if resp.status_code == 200:
                     is_live, vid, title = _extract_watch_meta(resp.text)
                     if is_live and vid:
-                        return _build_video_payload(network, vid, title, network["name"])
+                        return _build_video_payload(network, vid, title, network["name"]), hint_q or "HD"
             except Exception:
                 pass
 
@@ -763,14 +1051,17 @@ class LiveNetworkManager:
                 continue
             is_live, verified_title = await self.check_video_is_live(client, vid)
             if is_live:
-                return _build_video_payload(
-                    network,
-                    vid,
-                    verified_title or str(cand.get("title") or network["name"]),
-                    str(cand.get("channel") or network["name"]),
+                return (
+                    _build_video_payload(
+                        network,
+                        vid,
+                        verified_title or str(cand.get("title") or network["name"]),
+                        str(cand.get("channel") or network["name"]),
+                    ),
+                    hint_q or "HD",
                 )
 
-        return None
+        return None, ""
 
     async def verify_network(
         self,
@@ -798,15 +1089,20 @@ class LiveNetworkManager:
         prev_video = (cached or {}).get("video") or {}
         prev_hls = prev_video.get("hls_url")
         prev_vid = prev_video.get("video_id")
+        hint_q = str(network.get("quality") or (cached or {}).get("quality") or "")
         if prev_hls:
-            if await self.check_hls_is_live(client, str(prev_hls)):
+            hls_ok, detected_q = await self.check_hls_is_live(client, str(prev_hls), hint_q)
+            if hls_ok:
                 tier, tier_note = classify_stream_source(prev_video)
+                q_final = detected_q or hint_q
                 entry = {
                     "id": nid,
                     "name": network["name"],
                     "category": network["category"],
                     "badge_color": network["badge_color"],
                     "status": "live",
+                    "quality": q_final,
+                    "is_hd": _is_hd_quality(q_final),
                     "source_tier": tier,
                     "source_note": tier_note,
                     "checked_at": _utc_iso(),
@@ -823,12 +1119,15 @@ class LiveNetworkManager:
                 if title:
                     video["title"] = title
                 tier, tier_note = classify_stream_source(video)
+                q_final = hint_q or "HD"
                 entry = {
                     "id": nid,
                     "name": network["name"],
                     "category": network["category"],
                     "badge_color": network["badge_color"],
                     "status": "live",
+                    "quality": q_final,
+                    "is_hd": _is_hd_quality(q_final),
                     "source_tier": tier,
                     "source_note": tier_note,
                     "checked_at": _utc_iso(),
@@ -840,15 +1139,18 @@ class LiveNetworkManager:
             healed = True  # Previous link was down -> auto-healing now!
 
         # Discover a fresh active stream
-        fresh = await self._discover_fresh_stream(client, network)
+        fresh, detected_q = await self._discover_fresh_stream(client, network)
         if fresh:
             tier, tier_note = classify_stream_source(fresh)
+            q_final = detected_q or hint_q
             entry = {
                 "id": nid,
                 "name": network["name"],
                 "category": network["category"],
                 "badge_color": network["badge_color"],
                 "status": "live",
+                "quality": q_final,
+                "is_hd": _is_hd_quality(q_final),
                 "source_tier": tier,
                 "source_note": tier_note,
                 "checked_at": _utc_iso(),
@@ -865,6 +1167,8 @@ class LiveNetworkManager:
             "category": network["category"],
             "badge_color": network["badge_color"],
             "status": "offline",
+            "quality": hint_q,
+            "is_hd": _is_hd_quality(hint_q),
             "source_tier": "official",
             "source_note": "",
             "checked_at": _utc_iso(),

@@ -109,6 +109,7 @@ export function VideoBrowserPanel({
   // Live Networks with health check & auto-healing
   const [networks, setNetworks] = useState<LiveNetworkEntry[]>([])
   const [networkCategoryFilter, setNetworkCategoryFilter] = useState<string>('All')
+  const [hdOnlyFilter, setHdOnlyFilter] = useState<boolean>(false)
   const [networkSearch, setNetworkSearch] = useState<string>('')
   const [checkingNetworks, setCheckingNetworks] = useState(false)
   const [resolvingNetId, setResolvingNetId] = useState<string | null>(null)
@@ -123,15 +124,17 @@ export function VideoBrowserPanel({
   const filteredNetworks = useMemo(() => {
     const q = networkSearch.trim().toLowerCase()
     return networks.filter((n) => {
+      if (hdOnlyFilter && !n.is_hd) return false
       if (networkCategoryFilter !== 'All' && n.category !== networkCategoryFilter) return false
       if (!q) return true
       return (
         n.name.toLowerCase().includes(q) ||
         n.category.toLowerCase().includes(q) ||
+        (n.quality || '').toLowerCase().includes(q) ||
         (n.video?.title || '').toLowerCase().includes(q)
       )
     })
-  }, [networks, networkCategoryFilter, networkSearch])
+  }, [networks, networkCategoryFilter, hdOnlyFilter, networkSearch])
 
   const [bookmarks, setBookmarks] = useState<VideoItem[]>([])
   const [history, setHistory] = useState<VideoItem[]>([])
@@ -1097,6 +1100,16 @@ export function VideoBrowserPanel({
               {networks.length > 0 && (
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      onClick={() => setHdOnlyFilter((v) => !v)}
+                      className={`rounded-full px-2.5 py-0.5 font-semibold transition ${
+                        hdOnlyFilter
+                          ? 'bg-sky-500 text-slate-950 ring-1 ring-sky-300'
+                          : 'border border-sky-400/35 bg-sky-500/12 text-sky-200 hover:bg-sky-500/22'
+                      }`}
+                    >
+                      HD ({networks.filter((n) => n.status === 'live' && n.is_hd).length})
+                    </button>
                     {networkCategories.map((cat) => (
                       <button
                         key={cat}
@@ -1119,7 +1132,7 @@ export function VideoBrowserPanel({
                     type="text"
                     value={networkSearch}
                     onChange={(e) => setNetworkSearch(e.target.value)}
-                    placeholder={`Filter ${networks.length} networks...`}
+                    placeholder={`Filter ${networks.length} channels...`}
                     className="w-48 rounded-lg border border-white/10 bg-[#0b0e18] px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-rose-400/50"
                   />
                 </div>
@@ -1181,17 +1194,24 @@ export function VideoBrowserPanel({
                           <span className="truncate">
                             {net.video?.title || `${net.category} · Click to find live stream`}
                           </span>
-                          {(isQuestionable || isRelay) && (
-                            <span
-                              className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${
-                                isQuestionable
-                                  ? 'bg-amber-500/25 text-amber-200'
-                                  : 'bg-amber-500/12 text-amber-300/90'
-                              }`}
-                            >
-                              {isQuestionable ? 'Verify Source' : 'Public Relay'}
-                            </span>
-                          )}
+                          <div className="flex shrink-0 items-center gap-1">
+                            {net.is_hd && net.quality && (
+                              <span className="rounded bg-sky-500/18 px-1.5 py-0.5 text-[9.5px] font-bold text-sky-300">
+                                {net.quality}
+                              </span>
+                            )}
+                            {(isQuestionable || isRelay) && (
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                                  isQuestionable
+                                    ? 'bg-amber-500/25 text-amber-200'
+                                    : 'bg-amber-500/12 text-amber-300/90'
+                                }`}
+                              >
+                                {isQuestionable ? 'Verify Source' : 'Public Relay'}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </button>
                     )
