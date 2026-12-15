@@ -3118,6 +3118,50 @@ class PenelopeCAD:
             cuts.append(self.box(W + 6.0, sw * 1.75, sd * 0.45, center=True).translate(0.0, sy, H - sd * 0.78))
         return self.cut(plate, *cuts)
 
+    def serrated_jaw(
+        self,
+        width: float = 60.0,
+        height: float = 22.0,
+        thickness: float = 8.0,
+        *,
+        teeth: int = 10,
+    ) -> Solid:
+        """Machined serrated steel gripping jaw plate (for bench vises, clamps, robot grippers) facing +X."""
+        W, H, T = max(12.0, float(width)), max(8.0, float(height)), max(3.5, float(thickness))
+        plate = self.beveled_box(T, W, H, bevel=min(0.8, T * 0.15))
+        n_t = max(4, min(int(teeth), 20))
+        pitch = (W - 4.0) / n_t
+        cuts: list[Solid] = []
+        for i in range(n_t):
+            ty = -(W - 4.0) * 0.5 + pitch * (i + 0.5)
+            groove = self.box(2.2, pitch * 0.48, H + 4.0, center=True).rotate(0, 0, 45).translate(T * 0.5, ty, 0.0)
+            cuts.append(groove)
+        return self.cut(plate, *cuts)
+
+    def handwheel(
+        self,
+        outer_r: float = 18.0,
+        rim_r: float = 2.8,
+        *,
+        spokes: int = 3,
+        hub_r: float = 5.5,
+        handle_len: float = 12.0,
+    ) -> Solid:
+        """CNC spoked machine handwheel with hub and crank handle (axis along Z; rotate 90 deg for side crank)."""
+        ro = max(8.0, float(outer_r))
+        rr = max(1.5, min(float(rim_r), ro * 0.25))
+        hr = max(3.0, min(float(hub_r), ro * 0.45))
+        rim = self.torus(major_r=ro - rr, minor_r=rr)
+        hub = self.cylinder(radius=hr, height=rr * 2.6, segments=24, center=True)
+        n_s = max(2, min(int(spokes), 6))
+        sp = self.cylinder(radius=rr * 0.72, height=ro - rr, segments=14, center=False).rotate(0, 90, 0).translate(hr * 0.5, 0, 0)
+        spoke_set = self.circular_pattern(sp, n_s, radius=0.0, axis="z")
+        parts: list[Solid] = [rim, hub, spoke_set]
+        if handle_len > 2.0:
+            knob = self.cylinder(radius=rr * 0.95, height=float(handle_len), segments=18, center=False).translate(ro - rr, 0.0, 0.0)
+            parts.append(knob)
+        return self.union(*parts)
+
     # --- Functional Transforms & Booleans ---
 
     def union(self, *solids: Solid) -> Solid:

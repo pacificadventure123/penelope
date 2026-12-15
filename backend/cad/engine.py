@@ -607,6 +607,8 @@ Available API:
     - `cad.duct_ring(outer_r=44, inner_r=38, height=24, struts=4, hub_r=11)` — Aerodynamic circular propeller duct shroud with radial stator struts & center hub!
     - `cad.pipe_elbow(radius=6, bend_r=18, angle_deg=90)` — Smooth curved 3D pipe / exhaust / gooseneck!
     - `cad.t_slot_table(width=120, depth=85, height=12, slots=3, slot_w=4.5, slot_depth=4.5)` — CNC T-slot milling / router worktable!
+    - `cad.serrated_jaw(width=60, height=22, thickness=8, teeth=10)` — Serrated steel gripping jaw plate (bench vises, robot grippers, clamps)!
+    - `cad.handwheel(outer_r=18, rim_r=2.8, spokes=3, hub_r=5.5, handle_len=12)` — Spoked CNC machine handwheel with crank knob!
   - `cad.wheel(outer_r=14.0, width=10.0, spokes=5)` — Single-solid wheel helper if you need to union manually.
   - `cad.beveled_box(w, d, h, bevel=2.0, center=True)` — Smoothly chamfered box (w along X, d along Y, h along Z).
   - `cad.box(w, d, h, center=True)`
@@ -676,7 +678,10 @@ CRITICAL ENGINEERING RULES:
    - PREFER the clean functional `cad.*` API + composable engineering helpers above (`cad.stack_z`, `cad.attach`, `cad.clevis_yoke`, `cad.flange_plate`, `cad.knurled_cylinder`, `cad.finned_cylinder`, `cad.impeller_rotor`, `cad.spur_gear_detailed`, `cad.truss_arm`, `cad.ribbed_bracket`, `cad.duct_ring`, `cad.pipe_elbow`, `cad.t_slot_table`, `cad.revolve`, `cad.loft_profile`, `cad.extrude_polygon`, `cad.beveled_box`, `cad.rounded_box`, `cad.cylinder`, `cad.cone`, `cad.torus`, `cad.counterbore_hole`, `cad.circular_pattern`, `cad.linear_pattern`, `cad.fillet`, `cad.chamfer`, `cad.shell`)! They are dual-kernel (Manifold3D + OpenCASCADE B-Rep `.STEP`) and NEVER throw context-manager errors!
    - Optional `bd` (OpenCASCADE `build123d`) is also pre-loaded if needed — NOTE: inside `with bd.BuildPart() as bp:`, NEVER write `bp.add(...)` (that raises AttributeError); use `bd.add(...)` or simply use `cad.*`!
    - COORDINATE SYSTEM DISCIPLINE: `+X` = front/length, `±Y` = left/right width, `+Z` = UP (bottom rests flat at `z = 0`).
-   - ZERO FLOATING PARTS: ALWAYS join stacked/adjacent parts using `cad.stack_z(base, top, overlap=2.0)` or `cad.attach(base, part, face="+x", overlap=2.0)` so `connected_components == 1`!
+   - ZERO FLOATING PARTS & NO SOLID BRICKS:
+     * NEVER extrude a solid rectangular block equal to the overall `L x W x H` envelope! Overall `L x W x H` is the TOTAL assembly span — keep base plates/beds thin (`8-14mm` high) so 80% of the height stays open for jaws, columns, cylinders, shrouds, arms, linkages, and mechanisms!
+     * Start every Tier 3-5 multi-subassembly script with a brief 4-line `# ARCHITECTURE PLAN:` comment mapping base height (`<=14mm`) and each subassembly's `(x, y, z)` attachment overlap (`>=2.5mm`).
+     * ALWAYS join stacked/adjacent parts using `cad.stack_z(base, top, overlap=2.5)` or `cad.attach(base, part, face="+x", overlap=2.5)` (or explicit `>=2.5mm` coordinate overlap) so `connected_components == 1`!
    - SHOWROOM VISUAL RICHNESS: NEVER make a crude 2-box stub! Build ALL key recognizable subassemblies described by the user (e.g. for a robot arm: bolted turret base + twin servo housings + pocketed lower truss arm + elbow joint + forearm + wrist + dual-finger parallel gripper; for a bench vise: painted cast body + mounting ears + serrated steel jaw plates + twin chrome guide rods + leadscrew + cross T-handle; for a drone arm: circular duct shroud with struts + brushless motor + pitched 4-blade propeller + pocketed truss boom + camera gimbal with glass lens!).
    - MULTI-MATERIAL PBR: ALWAYS register 2-4 realistic contrasting engineering materials via `cad.part(solid, material=..., name=...)` (e.g. `"alloy"` / `"steel"` / `"anodized_blue"` body, `"chrome"` shafts/bolts/rods, `"carbon"` / `"anodized_black"` grips/frames, `"brass"` / `"copper"` fittings/gears, `"glass"` optics/lenses). NEVER use `"paint"` red on a metallic CNC part unless the user asked for red! Do NOT call `cad.set_result(...)` when using `cad.part(...)`.
 4. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
@@ -778,7 +783,23 @@ def analyze_cad_quality(artifact: CADBuildArtifact, prompt: str) -> tuple[float,
         issues.append(
             f"Geometry is way too crude/blocky (only {tris} triangles!). Replace plain boxes with real curved/machined features: "
             "cylinders (segments=36+), beveled_box, rounded_box, clevis_yoke, flange_plate, finned_cylinder, impeller_rotor, "
-            "duct_ring, truss_arm, spur_gear_detailed, knurled_cylinder, pipe_elbow, and circular_pattern!"
+            "duct_ring, truss_arm, spur_gear_detailed, knurled_cylinder, pipe_elbow, serrated_jaw, handwheel, and circular_pattern!"
+        )
+
+    # Detect solid bounding-box brick syndrome on complex multi-subassembly machines!
+    bbox_vol_cm3 = max((length_mm * width_mm * height_mm) / 1000.0, 1e-3)
+    vol_cm3_stat = float(artifact.stats.get("volume_cm3") or 0.0)
+    fill_ratio = vol_cm3_stat / bbox_vol_cm3
+    if (
+        fill_ratio > 0.56
+        and len(prompt) > 105
+        and not re.search(r"\b(block|brick|cube|plate|collar|knob|enclosure|box)\b", prompt, re.I)
+    ):
+        score -= 18.0
+        issues.append(
+            f"Solid-brick defect detected (fill ratio {fill_ratio*100:.0f}% of bounding box)! "
+            "Do NOT make a solid box filling the full LxWxH envelope — keep the base plate thin (8-14mm) "
+            "and build distinct open subassemblies (jaws, columns, cylinders, arms, ducts, rods, handwheels) rising cleanly above it!"
         )
 
     # Check if prompt specifies a target mm size (compare against max overall span, works for tall AND wide objects!)
@@ -2105,6 +2126,12 @@ class CADStudioEngine:
             prim_hints.append("Use `cad.ribbed_bracket(width=..., depth=..., height=..., thickness=..., gussets=2, hole_r=...)` for a true gusseted L-bracket!")
         if any(k in pl for k in ("pipe", "exhaust", "wand", "elbow", "gooseneck", "tube", "manifold")):
             prim_hints.append("Use `cad.pipe_elbow(radius=..., bend_r=..., angle_deg=90)` for smooth curved pipes/exhausts/wands!")
+        if any(k in pl for k in ("vise", "clamp", "jaw", "gripper")):
+            prim_hints.append("Use `cad.serrated_jaw(width=..., height=..., thickness=8, teeth=10)` for serrated steel jaws; keep the vise bed/slide base thin (10-14mm) so the fixed jaw, movable jaw, twin chrome guide rods, and leadscrew stand clearly above the bed!")
+        if any(k in pl for k in ("handwheel", "mill", "lathe", "valve", "crank", "leadscrew")):
+            prim_hints.append("Use `cad.handwheel(outer_r=16, rim_r=2.6, spokes=3, handle_len=10)` for realistic spoked machine handwheels!")
+        if any(k in pl for k in ("duct", "shroud", "propeller", "impeller", "turbofan", "fan", "turbine")):
+            prim_hints.append("Keep any bench test stand thin (8-10mm base + vertical mounting post overlapping >=4mm into the duct/boom!) — NEVER make a solid box equal to the full assembly height!")
         prim_block = "\nENGINEERING TOOLBOX REMINDERS:\n- " + "\n- ".join(prim_hints)
 
         if existing_code.strip():
