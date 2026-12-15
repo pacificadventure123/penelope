@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import time
 import uuid
@@ -983,6 +984,175 @@ class CADStudioEngine:
             code=code,
             model_used="manual-script",
             fallback_title=title,
+        )
+
+    async def build_from_sketch(
+        self,
+        *,
+        title: str = "2D Sketch Extrusion",
+        plane: str = "XY",
+        operation: str = "extrude",
+        depth: float = 16.0,
+        bevel: float = 0.0,
+        shapes: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Compiles an interactive 2D sketch (rects, circles, polygons, slots, add/cut) into parametric OpenCASCADE 3D CAD."""
+        if not shapes:
+            raise ValueError("Sketch must contain at least one 2D shape.")
+
+        clean_title = (title or "2D Sketch Extrusion").replace('"', "'").strip()[:64]
+        plane_u = (plane or "XY").strip().upper()
+        if plane_u not in {"XY", "XZ", "YZ"}:
+            plane_u = "XY"
+        op_l = (operation or "extrude").strip().lower()
+        depth_v = max(1.0, min(float(depth or 16.0), 400.0))
+        bevel_v = max(0.0, min(float(bevel or 0.0), 20.0))
+
+        add_shapes = [s for s in shapes if str(s.get("mode", "add")).lower() != "cut"]
+        cut_shapes = [s for s in shapes if str(s.get("mode", "add")).lower() == "cut"]
+        if not add_shapes:
+            raise ValueError("Sketch requires at least one 'add' (solid) shape before cutting holes.")
+
+        lines: list[str] = [
+            f'cad.set_title("{clean_title}")',
+            f"extrude_depth = {depth_v:.2f}  # Extrusion depth (mm)",
+            f"edge_fillet = {bevel_v:.2f}  # OpenCASCADE edge fillet radius (mm)",
+            "",
+        ]
+
+        if op_l == "revolve":
+            # Build a closed positive-radius (r, z) profile for OpenCASCADE 360-degree lathe revolve
+            profile_pts: list[tuple[float, float]] = []
+            for s in add_shapes:
+                stype = str(s.get("type", "rect")).lower()
+                if stype == "rect":
+                    x = float(s.get("x", 0.0))
+                    y = float(s.get("y", 0.0))
+                    w = max(1.0, abs(float(s.get("w", 15.0))))
+                    h = max(1.0, abs(float(s.get("h", 25.0))))
+                    r0 = max(1.0, abs(x) if abs(x) > 0.5 else 4.0)
+                    r1 = r0 + w
+                    profile_pts.extend([(r0, y), (r1, y), (r1, y + h), (r0, y + h)])
+                elif stype == "circle":
+                    cx = float(s.get("cx", 15.0))
+                    cy = float(s.get("cy", 15.0))
+                    r = max(1.5, abs(float(s.get("r", 8.0))))
+                    r_center = max(r + 2.0, abs(cx))
+                    for k in range(16):
+                        ang = 2.0 * math.pi * k / 16.0
+                        profile_pts.append((r_center + r * math.cos(ang), cy + r * math.sin(ang)))
+                elif stype == "profile" and isinstance(s.get("points"), list):
+                    for pt in s["points"]:
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                            profile_pts.append((max(0.5, abs(float(pt[0]))), float(pt[1])))
+            if len(profile_pts) < 3:
+                profile_pts = [(5.0, 0.0), (22.0, 0.0), (22.0, 10.0), (14.0, 14.0), (14.0, 28.0), (5.0, 28.0)]
+            pts_repr = ", ".join(f"({p[0]:.2f}, {p[1]:.2f})" for p in profile_pts)
+            lines.append(f"solid = cad.revolve([{pts_repr}], angle=360)")
+        else:
+            def _shape_expr(idx: int, s: dict[str, Any], is_cut: bool) -> list[str]:
+                stype = str(s.get("type", "rect")).lower()
+                h_expr = "extrude_depth + 6.0" if is_cut else "extrude_depth"
+                z_expr = "-3.0" if is_cut else "0.0"
+                var = f"{'cut' if is_cut else 'add'}_{idx}"
+                out: list[str] = []
+                if stype == "rect":
+                    x = float(s.get("x", -20.0))
+                    y = float(s.get("y", -15.0))
+                    w = max(1.0, abs(float(s.get("w", 40.0))))
+                    h = max(1.0, abs(float(s.get("h", 30.0))))
+                    cx = x + w / 2.0
+                    cy = y + h / 2.0
+                    out.append(
+                        f"{var} = cad.box({w:.2f}, {h:.2f}, {h_expr}, center=False)"
+                        f".translate({x:.2f}, {y:.2f}, {z_expr})"
+                    )
+                    if not is_cut:
+                        out.append(f"cad.rect2d({x:.2f}, {y:.2f}, {w:.2f}, {h:.2f}, layer='OUTLINE')")
+                    else:
+                        out.append(f"cad.rect2d({x:.2f}, {y:.2f}, {w:.2f}, {h:.2f}, layer='HIDDEN')")
+                elif stype == "circle":
+                    cx = float(s.get("cx", 0.0))
+                    cy = float(s.get("cy", 0.0))
+                    r = max(0.8, abs(float(s.get("r", 10.0))))
+                    out.append(
+                        f"{var} = cad.cylinder({r:.2f}, {h_expr}, segments=48, center=False)"
+                        f".translate({cx:.2f}, {cy:.2f}, {z_expr})"
+                    )
+                    layer = "HIDDEN" if is_cut else "OUTLINE"
+                    out.append(f"cad.circle2d({cx:.2f}, {cy:.2f}, {r:.2f}, layer='{layer}')")
+                elif stype == "polygon":
+                    cx = float(s.get("cx", 0.0))
+                    cy = float(s.get("cy", 0.0))
+                    r = max(1.5, abs(float(s.get("r", 15.0))))
+                    sides = max(3, min(12, int(s.get("sides", 6))))
+                    pts = [
+                        (
+                            round(cx + r * math.cos(2.0 * math.pi * k / sides), 2),
+                            round(cy + r * math.sin(2.0 * math.pi * k / sides), 2),
+                        )
+                        for k in range(sides)
+                    ]
+                    out.append(
+                        f"{var} = cad.extrude_polygon({pts!r}, height={h_expr}).translate(0, 0, {z_expr})"
+                    )
+                    layer = "HIDDEN" if is_cut else "OUTLINE"
+                    out.append(f"cad.polyline2d({(pts + [pts[0]])!r}, closed=True, layer='{layer}')")
+                elif stype == "slot":
+                    cx = float(s.get("cx", 0.0))
+                    cy = float(s.get("cy", 0.0))
+                    length = max(4.0, abs(float(s.get("length", 24.0))))
+                    width = max(2.0, abs(float(s.get("width", 8.0))))
+                    r = width / 2.0
+                    span = max(0.5, length - width)
+                    out.append(
+                        f"{var} = cad.union(["
+                        f"cad.box({span:.2f}, {width:.2f}, {h_expr}, center=False).translate({cx - span/2:.2f}, {cy - r:.2f}, {z_expr}), "
+                        f"cad.cylinder({r:.2f}, {h_expr}, segments=32, center=False).translate({cx - span/2:.2f}, {cy:.2f}, {z_expr}), "
+                        f"cad.cylinder({r:.2f}, {h_expr}, segments=32, center=False).translate({cx + span/2:.2f}, {cy:.2f}, {z_expr})"
+                        f"])"
+                    )
+                    out.append(f"cad.rect2d({cx - length/2:.2f}, {cy - r:.2f}, {length:.2f}, {width:.2f}, layer='{'HIDDEN' if is_cut else 'OUTLINE'}')")
+                else:
+                    out.append(f"{var} = cad.box(20.0, 20.0, {h_expr}, center=False).translate(-10.0, -10.0, {z_expr})")
+                return out
+
+            add_vars: list[str] = []
+            for idx, sh in enumerate(add_shapes, start=1):
+                lines.extend(_shape_expr(idx, sh, is_cut=False))
+                add_vars.append(f"add_{idx}")
+
+            if len(add_vars) == 1:
+                lines.append(f"solid = {add_vars[0]}")
+            else:
+                lines.append(f"solid = cad.union([{', '.join(add_vars)}])")
+
+            if cut_shapes:
+                cut_vars: list[str] = []
+                for idx, sh in enumerate(cut_shapes, start=1):
+                    lines.extend(_shape_expr(idx, sh, is_cut=True))
+                    cut_vars.append(f"cut_{idx}")
+                if len(cut_vars) == 1:
+                    lines.append(f"solid = solid - {cut_vars[0]}")
+                else:
+                    lines.append(f"solid = solid - cad.union([{', '.join(cut_vars)}])")
+
+        lines.append("if edge_fillet > 0.05:")
+        lines.append("    solid = cad.fillet(solid, edge_fillet)")
+        if plane_u == "XZ":
+            lines.append("solid = solid.rotate(90, 0, 0)")
+        elif plane_u == "YZ":
+            lines.append("solid = solid.rotate(0, 90, 0)")
+        lines.append('cad.part(solid, material="alloy", name="sketch_solid")')
+
+        code = "\n".join(lines) + "\n"
+        return await asyncio.to_thread(
+            self._save_build,
+            project_id=None,
+            prompt=f"2D Sketch {op_l} on {plane_u} plane ({len(shapes)} shapes, depth {depth_v:.1f}mm)",
+            code=code,
+            model_used="interactive-2d-sketcher",
+            fallback_title=clean_title,
         )
 
     async def _call_local_cad_llm(

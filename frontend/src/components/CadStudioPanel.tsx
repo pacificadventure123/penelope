@@ -13,9 +13,9 @@ import {
   FolderOpen,
   History,
   Layers,
+  PencilRuler,
   Play,
   Plus,
-  Printer,
   RotateCcw,
   Ruler,
   Scale,
@@ -34,6 +34,7 @@ import type {
   EngineeringMaterial,
   InstalledModel,
 } from '../types'
+import { CadSketcher2D, type SketchExtrudePayload } from './CadSketcher2D'
 import { CadViewport3D } from './CadViewport3D'
 
 interface CadStudioPanelProps {
@@ -84,7 +85,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
   const [quality, setQuality] = useState<'draft' | 'standard' | 'ultra'>('standard')
   const [units, setUnits] = useState<'mm' | 'cm' | 'in'>('mm')
 
-  const [viewMode, setViewMode] = useState<'3d' | 'blueprint' | 'code'>('3d')
+  const [viewMode, setViewMode] = useState<'3d' | 'sketch' | 'blueprint' | 'code'>('3d')
   const [inspectorTab, setInspectorTab] = useState<'params' | 'templates' | 'history' | 'library'>('params')
   const [templateCat, setTemplateCat] = useState<string>('All')
 
@@ -327,6 +328,24 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
     setHiddenParts((prev) =>
       prev.includes(name) ? prev.filter((p) => p !== name) : [...prev, name],
     )
+  }
+
+  const handleSketchExtrude = async (payload: SketchExtrudePayload) => {
+    setRebuilding(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const built = await api.sketchTo3d(payload)
+      syncProjectState(built)
+      setNotice(
+        `Built "${built.title}" from 2D sketch (${fmtDim(built.stats.width_mm, units)} × ${fmtDim(built.stats.depth_mm, units)} × ${fmtDim(built.stats.height_mm, units)} ${units}) with live STEP + parametric sliders!`,
+      )
+      setProjects(await api.listCadProjects())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Sketch-to-3D build failed')
+    } finally {
+      setRebuilding(false)
+    }
   }
 
   const templateCategories = ['All', ...Array.from(new Set(templates.map((t) => t.category || 'General')))]
@@ -588,6 +607,18 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                       )}
                       <button
                         type="button"
+                        onClick={() => setViewMode('sketch')}
+                        className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                          viewMode === 'sketch'
+                            ? 'bg-cyan-500 text-slate-950'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <PencilRuler className="h-3.5 w-3.5" />
+                        2D Sketch
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setViewMode('blueprint')}
                         className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
                           viewMode === 'blueprint'
@@ -689,6 +720,8 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                         if (detected.length > 0) setPartNames(detected)
                       }}
                     />
+                  ) : viewMode === 'sketch' ? (
+                    <CadSketcher2D onExtrude={handleSketchExtrude} busy={rebuilding} />
                   ) : viewMode === 'blueprint' ? (
                     <div className="overflow-hidden rounded-xl border border-cyan-500/25 bg-[#09111f] p-2">
                       {activeProject.blueprint_svg ? (
@@ -824,6 +857,8 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                     })()}
                   </div>
                 </>
+              ) : viewMode === 'sketch' ? (
+                <CadSketcher2D onExtrude={handleSketchExtrude} busy={rebuilding} />
               ) : (
                 <div className="flex min-h-[455px] flex-col items-center justify-center gap-3 text-center">
                   <Layers className="h-11 w-11 text-cyan-500/40" />
@@ -831,18 +866,26 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                     Start Designing Local 3D Models &amp; 2D CAD Drawings
                   </h3>
                   <p className="max-w-md text-xs text-slate-400">
-                    Describe any part above or pick one of the 8 built-in parametric templates on
-                    the right to inspect, adjust dimensions with sliders, slice cross-sections, and
-                    export `.STL`, `.GLB`, and `.DXF`.
+                    Describe any part above, sketch profiles in 2D to extrude/revolve, import a
+                    `.STEP` / `.STL`, or pick one of the 8 built-in parametric templates.
                   </p>
-                  <button
-                    onClick={() => handleLoadTemplate('toy_car')}
-                    disabled={generating}
-                    className="mt-1 flex items-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400"
-                  >
-                    <Box className="h-4 w-4" />
-                    Load 140mm Parametric Sports Car
-                  </button>
+                  <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      onClick={() => handleLoadTemplate('toy_car')}
+                      disabled={generating}
+                      className="flex items-center gap-1.5 rounded-xl bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400"
+                    >
+                      <Box className="h-4 w-4" />
+                      Load 140mm Parametric Sports Car
+                    </button>
+                    <button
+                      onClick={() => setViewMode('sketch')}
+                      className="flex items-center gap-1.5 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25"
+                    >
+                      <PencilRuler className="h-4 w-4" />
+                      Open 2D Parametric Sketcher
+                    </button>
+                  </div>
                 </div>
               )}
             </section>

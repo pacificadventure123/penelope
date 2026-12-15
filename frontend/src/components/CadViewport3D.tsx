@@ -848,7 +848,7 @@ export function CadViewport3D({
   return (
     <div className="relative flex h-[475px] w-full flex-col overflow-hidden rounded-xl border border-white/10 bg-[#070b14]">
       {/* Top-Left Fusion Shading, Edges, Measure Caliper & Environment Toolbar */}
-      <div className="absolute left-3 top-3 z-10 flex flex-wrap items-center gap-1 rounded-lg border border-white/10 bg-[#0d1324]/92 p-1 text-[10px] backdrop-blur">
+      <div className="absolute left-3 top-3 z-10 flex max-w-[calc(100%-132px)] flex-wrap items-center gap-1 rounded-lg border border-white/10 bg-[#0d1324]/92 p-1 text-[10px] backdrop-blur">
         {(['showroom', 'clay', 'xray'] as const).map((m) => (
           <button
             key={m}

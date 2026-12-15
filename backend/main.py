@@ -1974,6 +1974,33 @@ async def api_cad_direct_op(project_id: str, req: CADDirectOpRequest) -> dict[st
         raise HTTPException(status_code=400, detail=f"Direct operation failed: {exc}") from exc
 
 
+class CADSketchTo3DRequest(BaseModel):
+    title: str = "2D Sketch Extrusion"
+    plane: str = "XY"  # "XY" | "XZ" | "YZ"
+    operation: str = "extrude"  # "extrude" | "revolve"
+    depth: float = 16.0
+    bevel: float = 0.0
+    shapes: list[dict[str, Any]]
+
+
+@app.post("/api/cad/sketch-to-3d")
+async def api_cad_sketch_to_3d(req: CADSketchTo3DRequest) -> dict[str, Any]:
+    """Compiles an interactive 2D parametric sketch directly into a watertight OpenCASCADE 3D solid."""
+    try:
+        return await cad_studio.build_from_sketch(
+            title=req.title,
+            plane=req.plane,
+            operation=req.operation,
+            depth=req.depth,
+            bevel=req.bevel,
+            shapes=req.shapes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Sketch-to-3D failed: {exc}") from exc
+
+
 @app.post("/api/cad/projects/{project_id}/restore/{version}")
 async def api_cad_restore_version(project_id: str, version: int) -> dict[str, Any]:
     try:
