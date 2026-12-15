@@ -35,6 +35,43 @@ import trimesh as _trimesh
 CAD_PROJECTS_DIR = DATA_DIR / "cad_projects"
 
 CAD_TEMPLATES: dict[str, dict[str, str]] = {
+    "cyber_hypercar": {
+        "title": "Futuristic Cyberpunk Hypercar (160mm)",
+        "category": "Automotive",
+        "prompt": "Design a 160mm futuristic cyberpunk hypercar with ultra-low wedge aero body, sculpted side intakes, wrap-around jet-fighter tinted glass canopy, satin carbon splitter/diffuser, swan-neck GT wing, dorsal shark fin, full-width LED bars, and 7-spoke deep-dish wheels.",
+        "code": """# Parametric Futuristic Cyberpunk Hypercar (mm)
+cad.set_title("Futuristic Cyberpunk Hypercar")
+
+car_length = 160.0   # Overall hypercar length (mm)
+car_width = 72.0     # Wide muscular fender stance (mm)
+car_height = 39.5    # Ultra-low wedge roof height (mm)
+ride_height = 6.2    # Ground clearance under aero splitter (mm)
+wheel_r = 13.5       # Deep-dish sports wheel radius (mm)
+wing_height = 7.5    # Swan-neck GT wing elevation (mm)
+diffuser_fins = 4    # Rear carbon diffuser aero strakes
+spokes = 7           # Brushed alloy wheel spokes
+
+cad.sculpt_vehicle(
+    style="hypercar",
+    length=car_length,
+    width=car_width,
+    height=car_height,
+    ride_height=ride_height,
+    wheel_r=wheel_r,
+    wheel_w=10.5,
+    spokes=spokes,
+    wing_style="swan_neck",
+    wing_height=wing_height,
+    dorsal_fin=True,
+    roof_scoop=False,
+    diffuser_fins=diffuser_fins,
+    side_intakes=True,
+    headlight_style="bar",
+    taillight_style="bar",
+    paint_material="paint",
+)
+""",
+    },
     "toy_car": {
         "title": "Parametric Sports Car (140mm)",
         "category": "Automotive",
@@ -360,6 +397,10 @@ Available API:
   - `cad.torus(major_r, minor_r)`
   - `cad.extrude_polygon([(x1,y1), (x2,y2), ...], height, center=False)`
   - `cad.gear(teeth=20, module=2.0, thickness=8.0, bore_r=4.0)`
+- Automotive / Concept Vehicle Showroom Builder (USE THIS BY DEFAULT for ANY car, hypercar, sports car, supercar, concept car, cybertruck, SUV, F1/Le Mans racer, or hovercar!):
+  - `cad.sculpt_vehicle(style="hypercar"|"sports"|"cyber_suv"|"formula"|"hovercar", length=160.0, width=72.0, height=40.0, ride_height=6.5, wheel_r=13.5, wheel_w=10.5, spokes=7, wing_style="swan_neck"|"gt"|"ducktail"|"none", wing_height=7.5, dorsal_fin=True, roof_scoop=False, diffuser_fins=4, side_intakes=True, headlight_style="bar"|"twin", taillight_style="bar"|"twin", hover_pods=False, paint_material="paint")`
+  - This creates a 100% single connected watertight multi-material showroom assembly (Catmull-Rom lofted fuselage with flared wheel arches, flush jet-fighter glass canopy, tucked carbon front splitter/side skirts/multi-fin rear diffuser, real swan-neck airfoil wing, twin chrome exhausts, flush LED headlights/taillights, and 4 deep-dish spoked wheels or hover pods resting flat on z=0).
+  - ALWAYS expose top-level parametric variables (e.g. `car_length`, `car_width`, `car_height`, `wheel_r`, `wing_height`) and pass them into `cad.sculpt_vehicle(...)`! You may also add extra custom sculpted features (louvers, twin vents, lightbars, custom scoops) anchored deeply (>=3mm) into the body coordinates. NEVER build oversized floor-pan slabs (`car_length*1.2`) or unrotated vertical cylinders as wings/headlights!
 - True OpenCASCADE B-Rep Engineering Operations (Fusion 360 Class — exported directly to ISO-10303 `.STEP`!):
   - `cad.fillet(solid, radius=2.0, axis=None)` — true NURBS edge filleting (`axis="x"|"y"|"z"` or all edges).
   - `cad.chamfer(solid, length=1.5, axis=None)` — true NURBS edge chamfering.
@@ -378,27 +419,38 @@ Available API:
   - Intersect: `a & b`
 - Optional explicit 2D CAD Drawing entities (for pure 2D floorplans / plates):
   - `cad.line2d(x1, y1, x2, y2)`, `cad.rect2d(x, y, w, h)`, `cad.circle2d(cx, cy, r)`, `cad.polyline2d(pts, closed=True)`, `cad.text2d(x, y, text)`
-- Finalize: ALWAYS end with `cad.set_result(final_solid)` for 3D models.
+- Finalize: Use `cad.sculpt_vehicle(...)` for vehicles, `cad.part(solid, material=...)` for multi-material assemblies, or `cad.set_result(final_solid)` for single-material parts.
 
 CRITICAL ENGINEERING RULES:
-1. Honor the user's exact requested dimensions (e.g. for a 140mm sports car: X span `-70..+70` = 140mm, Y width `~62..66mm`, Z height `~40..44mm`, wheel_r `~13.5mm`, track `~58mm`, wheelbase `~84mm`).
-2. SILHOUETTE & FENDER SHAPE FOR SPORTS CARS: In `cad.loft_profile(stations)` (auto Catmull-Rom curved!):
-   - Rear bumper/tail (`x=-70`): `z_top ≈ 24..26mm`, width `~60mm`
-   - Rear fenders (`x=-50`): `z_top ≈ 27..29mm`, width `~68mm` (keep rear spoiler wing top `<= 33mm`)
-   - Cabin roof (`x=-24..+10`): COMPACT tallest peak `z_top ≈ 40..42mm`, width `~68mm`, `top_width_ratio ≈ 0.64..0.68`
-   - Sloped front windshield (`x=+10..+32`): drops smoothly from `40mm` down to `25mm`, width `~66mm`
-   - FULL-WIDTH front fenders & hood (`x=+34..+58`): width `~66..68mm` (WIDE ENOUGH to enclose the front wheels cleanly — NEVER narrower than the wheel track!), `z_top ≈ 21..24mm`
-   - Front nose (`x=+70`): sleek low nose `z_top ≈ 14..17mm`, width `~56mm`
-   - Keep `z_bot ≈ 8..9mm` along the whole body so the underbody clears the floor while the 4 tires touch `z = 0`!
-   - IMPORTANT FOR WHEEL WELLS: Cut wheel arches ONLY on the outer left/right wheel pockets (two cylinders at `y = +track/2` and `y = -track/2` of height `wheel_w + 5`, NEVER one huge cylinder slicing all the way through the center hood/engine bay!). That preserves a solid sculpted center hood between the front fenders!
-   - Keep cabin glass compact (`x ∈ [-28..+22]`) and strictly symmetric across `y = 0`!
-3. EVERY SINGLE PART MUST BE PHYSICALLY CONNECTED into ONE single watertight solid (`1` connected component, ZERO floating parts!):
-   - Use `cad.add_axle_pair(42, track=58, wheel_r=13.5)` and `cad.add_axle_pair(-42, track=58, wheel_r=13.5)` PLUS a solid floor pan (`cad.beveled_box(110, 44, 6, bevel=1.5).translate(0, 0, 11)`) so axles + body merge solidly!
-   - Cut wheel arches BEFORE calling `cad.part(body, material="paint", name="body")` (never register uncut body separately!). Note: `cad.add_axle_pair()` also automatically carves precision wheel pockets around all 4 wheels!
-   - Glass greenhouse MUST be built using `cad.loft_profile(...)` (NEVER a boxy `cad.box` or `cad.rounded_box`!) with 4 smooth sloped stations (`x=-30 -> +26`, `z_bot=24`, `z_top=37..41.5`, slightly wider than the upper roof bevel so tinted glass wraps smoothly with zero roof poke-through!).
-   - Use `cad.add_symmetric_pair(...)` for headlights (`x ≈ +66`, `y_offset ≈ 17`, `z ≈ 16`), taillights (`x ≈ -67`, `y_offset ≈ 16`, `z ≈ 21`), `cad.add_spoiler(...)` for the spoiler, and `cad.add_side_mirrors(...)` for mirrors. Front grille sits at `x ≈ +68, y = 0, z ≈ 12` (NEVER at `y = -68`!).
-4. ALWAYS register all parts with `cad.part(solid, material=...)` using semantic materials (`"paint"`, `"carbon"`, `"glass"`, `"headlight"`, `"taillight"`) + `cad.add_axle_pair(...)` (`"rubber"` + `"alloy"`). Do NOT call `cad.set_result(...)` separately when using `cad.part(...)` (all registered parts auto-union cleanly!).
-5. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
+1. Honor the user's exact requested dimensions in millimeters (mm) and expose 4-7 clean top-level numeric variables (e.g. `car_length = 160.0`, `car_width = 72.0`, `wing_height = 7.5`) so Penelope's live parametric sliders work immediately.
+2. FOR ALL VEHICLES (sports car, hypercar, supercar, cyberpunk car, concept car, cybertruck, SUV, F1/Le Mans racer, or hovercar):
+   - `cad.sculpt_vehicle(...)` is a **100% COMPLETE, self-contained showroom assembly** — it ALREADY builds and registers the lofted fuselage, wheel arches, floor pan, 4 spoked alloy+rubber wheels (or hover pods), wrap-around tinted glass canopy, carbon splitter/skirts/multi-fin rear diffuser, swan-neck/GT/ducktail wing, dorsal fin, aero mirrors, chrome exhausts, and glowing LED headlights & taillights!
+   - NEVER call `cad.part(body, ...)`, `cad.add_axle_pair(...)`, `cad.add_spoiler(...)`, `cad.add_side_mirrors(...)`, `cad.loft_profile(...)`, or add a second `floor_pan` / `greenhouse` / `headlights` / `taillights` when using `cad.sculpt_vehicle(...)` — that creates duplicate floating parts!
+   - Example complete hypercar script:
+     ```python
+     cad.set_title("160mm Cyberpunk Hypercar")
+     car_length = 160.0
+     car_width = 72.0
+     car_height = 39.5
+     ride_height = 6.2
+     wheel_r = 13.5
+     wing_height = 7.5
+     diffuser_fins = 4
+     spokes = 7
+     cad.sculpt_vehicle(
+         style="hypercar", length=car_length, width=car_width, height=car_height,
+         ride_height=ride_height, wheel_r=wheel_r, wheel_w=10.5, spokes=spokes,
+         wing_style="swan_neck", wing_height=wing_height, dorsal_fin=True,
+         diffuser_fins=diffuser_fins, side_intakes=True,
+         headlight_style="bar", taillight_style="bar", paint_material="paint",
+     )
+     ```
+   - For hovercars/flying cars, set `style="hovercar"` (or `hover_pods=True`). For cybertrucks/SUVs, set `style="cyber_suv"`. For F1/LMP1 racers, set `style="formula"`. For classic GT coupes, set `style="sports"`.
+3. FOR NON-VEHICLE MECHANICAL / CNC / MAKER PARTS (brackets, gears, enclosures, flanges, stands, knobs, housings, tools):
+   - Use real OpenCASCADE B-Rep primitives & ops (`cad.box`, `cad.cylinder`, `cad.extrude_polygon`, `cad.revolve`, `cad.fillet`, `cad.chamfer`, `cad.shell`, `cad.counterbore_hole`, `cad.linear_pattern`, `cad.circular_pattern`) so they export crisp ISO-10303 `.STEP` NURBS files!
+   - EVERY part must overlap cleanly into ONE single watertight connected solid (`connected_components == 1`, zero floating parts).
+   - Register parts with `cad.part(solid, material=...)` (e.g. `"alloy"`, `"carbon"`, `"chrome"`, `"paint_blue"`). Do NOT also call `cad.set_result(...)` when using `cad.part(...)`.
+4. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
 """
 
 
@@ -473,20 +525,25 @@ def analyze_cad_quality(artifact: CADBuildArtifact, prompt: str) -> tuple[float,
             )
 
     # Vehicle-specific engineering checks when designing cars/vehicles
-    if re.search(r"\b(car|vehicle|coupe|sedan|suv|truck|racer|sports car|buggy)\b", prompt, re.I):
+    if re.search(r"\b(car|hypercar|supercar|hovercar|cybertruck|vehicle|coupe|sedan|suv|truck|racer|sports car|buggy)\b", prompt, re.I):
         w_ratio = width_mm / max(length_mm, 1e-3)
         h_ratio = height_mm / max(length_mm, 1e-3)
-        if not (0.38 <= w_ratio <= 0.56):
+        if not (0.36 <= w_ratio <= 0.56):
             score -= 12.0
             issues.append(
-                f"Width/length ratio is {w_ratio:.2f} ({length_mm:.1f}x{width_mm:.1f}mm); target ~0.44..0.50 (width ~62..66mm for 140mm car). "
-                "CHECK FOR SWAPPED X AND Y! Front/rear positions (±60..70) MUST be the FIRST coordinate `x`, and left/right (±15..30) MUST be the SECOND coordinate `y`! "
-                "Use cad.add_symmetric_pair(solid, x=..., y_offset=..., z=...), cad.add_spoiler(...), and cad.add_side_mirrors(...)."
+                f"Width/length ratio is {w_ratio:.2f} ({length_mm:.1f}x{width_mm:.1f}mm); target ~0.42..0.50. "
+                "Use `cad.sculpt_vehicle(style='hypercar', length=..., width=..., height=...)` for exact aerodynamic proportions and NEVER build oversized floor trays!"
             )
-        if not (0.24 <= h_ratio <= 0.38):
+        if not (0.21 <= h_ratio <= 0.42):
             score -= 8.0
             issues.append(
-                f"Height/length ratio is {h_ratio:.2f} (height {height_mm:.1f}mm); target ~0.28..0.34 (~40..44mm for 140mm car)."
+                f"Height/length ratio is {h_ratio:.2f} (height {height_mm:.1f}mm); target ~0.24..0.36. Use `cad.sculpt_vehicle(...)`."
+            )
+        pnames = [str(p).lower() for p in (artifact.stats.get("part_names") or [])]
+        if not any("glass" in p or "canopy" in p or "greenhouse" in p for p in pnames):
+            score -= 12.0
+            issues.append(
+                "Vehicle is missing a tinted glass canopy! Use `cad.sculpt_vehicle(...)` so paint, glass canopy, carbon aero, LEDs, and alloy/rubber wheels are all cleanly integrated."
             )
 
         # Check 4-wheel outer ground contact & silhouette
@@ -1039,9 +1096,9 @@ class CADStudioEngine:
             "You are Penelope's CAD Prompt Architect. Your job is to convert a casual user request into ONE crisp, "
             "high-precision engineering prompt that Penelope's local CAD code generator understands immediately.\n\n"
             "Penelope CAD Studio supports:\n"
+            "- Showroom parametric vehicle builder (`cad.sculpt_vehicle`: styles hypercar/sports/cyber_suv/formula/hovercar with swan-neck GT wing, dorsal shark fin, jet-fighter tinted glass canopy, sculpted side intakes, multi-fin rear diffuser, full-width LED bars, 4 deep-dish spoked wheels or hover pods).\n"
             "- OpenCASCADE B-Rep + Manifold3D solids: box, cylinder, sphere, cone, torus, extrude_polygon, "
-            "fillet, chamfer, shell, revolve (lathe), loft_profile (smooth aerodynamic vehicles/shells), "
-            "wheel / add_axle_pair (cars/rovers), counterbore_hole, linear_pattern, circular_pattern.\n"
+            "fillet, chamfer, shell, revolve (lathe), loft_profile, counterbore_hole, linear_pattern, circular_pattern.\n"
             "- Semantic multi-material PBR tags: paint, glass, carbon, alloy, chrome, rubber, headlight, taillight.\n"
             "- Top-level numeric variables automatically become live parametric sliders.\n\n"
             "STRICT OUTPUT RULES:\n"

@@ -173,3 +173,12 @@ def test_enhance_prompt_rejects_empty_input() -> None:
     eng = CADStudioEngine(lmstudio=None)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         asyncio.run(eng.enhance_prompt(prompt="   "))
+
+
+def test_sculpt_vehicle_styles_are_single_solid_watertight_and_multimaterial() -> None:
+    for st in ("hypercar", "sports", "cyber_suv", "formula", "hovercar"):
+        art = execute_cad_script(f'cad.set_title("Test {st}")\ncad.sculpt_vehicle(style="{st}")\n')
+        assert art.stats["watertight"] is True, f"{st} not watertight"
+        assert art.stats["connected_components"] == 1, f"{st} has {art.stats['connected_components']} components"
+        assert art.stats["material_parts"] >= 5, f"{st} missing PBR materials"
+        assert art.stats["has_step"] is True
