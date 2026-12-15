@@ -4,6 +4,7 @@ import ast
 import io
 import math
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -193,7 +194,7 @@ class Solid:
         faces = np.asarray(mesh.tri_verts, dtype=np.int64)
         if len(verts) == 0 or len(faces) == 0:
             raise CADExecutionError("Resulting 3D solid is empty (0 triangles).")
-        return trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+        return trimesh.Trimesh(vertices=verts, faces=faces, process=False)
 
 
 class PenelopeCAD:
@@ -209,6 +210,16 @@ class PenelopeCAD:
         self._wheel_clearances: list[Solid] = []
         self._entities_2d: list[dict[str, Any]] = []
         self._title: str = "Penelope CAD Model"
+        self._fast_manifold_mode: bool = False
+
+    @contextmanager
+    def _fast_manifold(self):
+        prev = self._fast_manifold_mode
+        self._fast_manifold_mode = True
+        try:
+            yield
+        finally:
+            self._fast_manifold_mode = prev
 
     def set_title(self, title: str) -> None:
         self._title = str(title).strip()[:80] or self._title
@@ -249,7 +260,7 @@ class PenelopeCAD:
         fw, fd, fh = float(w), float(d), float(h)
         m = mf.Manifold.cube((fw, fd, fh), center=bool(center))
         b = None
-        if _brep.OPENCASCADE_AVAILABLE:
+        if _brep.OPENCASCADE_AVAILABLE and not self._fast_manifold_mode:
             try:
                 b = _brep.bd.Box(fw, fd, fh)
                 if not center:
@@ -287,7 +298,7 @@ class PenelopeCAD:
         if center:
             m = m.translate((0.0, 0.0, -h / 2.0))
         b = None
-        if _brep.OPENCASCADE_AVAILABLE:
+        if _brep.OPENCASCADE_AVAILABLE and not self._fast_manifold_mode:
             try:
                 b_raw = _brep.bd.Box(w, d, h)
                 if not center:
@@ -312,7 +323,7 @@ class PenelopeCAD:
         ht = float(h if h is not None else height)
         m = mf.Manifold.cylinder(ht, rad, rad, max(12, int(segments)), bool(center))
         b = None
-        if _brep.OPENCASCADE_AVAILABLE:
+        if _brep.OPENCASCADE_AVAILABLE and not self._fast_manifold_mode:
             try:
                 b = _brep.bd.Cylinder(radius=rad, height=ht)
                 if not center:
@@ -332,7 +343,7 @@ class PenelopeCAD:
         fr1, fr2, fh = float(r1), float(r2), float(height)
         m = mf.Manifold.cylinder(fh, fr1, fr2, max(12, int(segments)), bool(center))
         b = None
-        if _brep.OPENCASCADE_AVAILABLE:
+        if _brep.OPENCASCADE_AVAILABLE and not self._fast_manifold_mode:
             try:
                 b = _brep.bd.Cone(bottom_radius=max(0.0, fr1), top_radius=max(0.0, fr2), height=fh)
                 if not center:
@@ -345,7 +356,7 @@ class PenelopeCAD:
         rad = float(radius if radius is not None else (r if r is not None else 10.0))
         m = mf.Manifold.sphere(rad, max(12, int(segments)))
         b = None
-        if _brep.OPENCASCADE_AVAILABLE:
+        if _brep.OPENCASCADE_AVAILABLE and not self._fast_manifold_mode:
             try:
                 b = _brep.bd.Sphere(radius=rad)
             except Exception:
@@ -367,7 +378,7 @@ class PenelopeCAD:
         cs = mf.CrossSection([pts])
         m = mf.Manifold.revolve(cs, max(16, int(major_seg)))
         b = None
-        if _brep.OPENCASCADE_AVAILABLE:
+        if _brep.OPENCASCADE_AVAILABLE and not self._fast_manifold_mode:
             try:
                 b = _brep.bd.Torus(major_radius=float(major_r), minor_radius=float(minor_r))
             except Exception:
@@ -394,7 +405,7 @@ class PenelopeCAD:
         if center:
             m = m.translate((0.0, 0.0, -float(height) / 2.0))
         b = None
-        if _brep.OPENCASCADE_AVAILABLE:
+        if _brep.OPENCASCADE_AVAILABLE and not self._fast_manifold_mode:
             try:
                 b = _brep.brep_extrude_polygon(pts, float(height), center=bool(center))
             except Exception:
@@ -1675,12 +1686,12 @@ class PenelopeCAD:
                 .rotate(0.0, 90.0, 0.0)
                 .translate(chuck_x + 18.0, 0.0, barrel_z)
             )
-            # Trigger + LED worklight above battery foot
-            trigger = self.beveled_box(12.0, 9.0, 14.0, bevel=1.5).translate(
-                10.0, 0.0, barrel_z - barrel_r - 10.0
+            # Trigger + LED worklight anchored cleanly into grip & battery foot
+            trigger = self.beveled_box(16.0, 9.0, 14.0, bevel=1.5).translate(
+                6.0, 0.0, barrel_z - barrel_r - 10.0
             )
-            led = self.beveled_box(6.0, 10.0, 5.5, bevel=1.0).translate(
-                L * 0.16, 0.0, bat_h + 2.0
+            led = self.beveled_box(8.0, 10.0, 6.5, bevel=1.0).translate(
+                L * 0.10, 0.0, bat_h
             )
             body = barrel + rear_cap + grip
             self.part(body, material=paint_material if paint_material != "chrome" else "paint_emerald", name="drill_housing")
@@ -1866,7 +1877,8 @@ class PenelopeCAD:
             shaft_z0 = base_h + L * 0.68 + 4.0
             shaft = self.cylinder(radius=sr, height=sl, segments=24, center=False).translate(0.0, 0.0, shaft_z0 - 4.0)
             spinner = self.cone(sr * 2.2, sr * 0.7, 7.5, segments=24, center=False).translate(0.0, 0.0, shaft_z0 + 1.0)
-            self.part(bell_full, material=paint_material if paint_material != "paint_black" else "paint_blue", name="rotor_bell")
+            bell_mat = paint_material if paint_material not in {"paint_black", "paint_orange"} else "paint_blue"
+            self.part(bell_full, material=bell_mat, name="rotor_bell")
             self.part(base_flange + shaft + spinner, material="alloy", name="flange_prop_shaft")
             self.part(stator, material="paint_orange", name="copper_windings")
             return bell_full
@@ -2746,27 +2758,41 @@ def _count_connected_parts(mesh: trimesh.Trimesh) -> int:
     n_v = len(mesh.vertices)
     if n_v == 0 or len(mesh.faces) == 0:
         return 0
-    parent = list(range(n_v))
+    try:
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import connected_components
 
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
+        f = np.asarray(mesh.faces, dtype=np.int32)
+        rows = np.concatenate([f[:, 0], f[:, 1], f[:, 2]])
+        cols = np.concatenate([f[:, 1], f[:, 2], f[:, 0]])
+        used = np.unique(f)
+        adj = csr_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n_v, n_v))
+        n_comp, labels = connected_components(adj, directed=False, return_labels=True)
+        if len(used) == n_v:
+            return int(n_comp)
+        return int(len(np.unique(labels[used])))
+    except Exception:
+        parent = list(range(n_v))
 
-    used = set()
-    for a, b, c in mesh.faces:
-        ia, ib, ic = int(a), int(b), int(c)
-        used.add(ia)
-        used.add(ib)
-        used.add(ic)
-        ra, rb = find(ia), find(ib)
-        if ra != rb:
-            parent[rb] = ra
-        ra, rc = find(ia), find(ic)
-        if ra != rc:
-            parent[rc] = ra
-    return len({find(v) for v in used})
+        def find(x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        used_s = set()
+        for a, b, c in mesh.faces:
+            ia, ib, ic = int(a), int(b), int(c)
+            used_s.add(ia)
+            used_s.add(ib)
+            used_s.add(ic)
+            ra, rb = find(ia), find(ib)
+            if ra != rb:
+                parent[rb] = ra
+            ra, rc = find(ia), find(ic)
+            if ra != rc:
+                parent[rc] = ra
+        return len({find(v) for v in used_s})
 
 
 def _validate_cad_ast(code: str) -> None:
@@ -2811,17 +2837,28 @@ def _build_orthographic_blueprint(
     mesh: trimesh.Trimesh | None,
     entities_2d: list[dict[str, Any]],
     title: str,
+    max_edges: int = 1200,
 ) -> tuple[str, bytes]:
     """
     Generates BOTH:
       1. A crisp engineering SVG blueprint (Top / Front / Side orthographic views + mm dimensions)
       2. A real AutoCAD DXF (.dxf) 2D technical drawing ready for Fusion 360 / AutoCAD / FreeCAD / Laser
     """
-    doc = ezdxf.new("R2010")
-    msp = doc.modelspace()
-    doc.layers.add("OUTLINE", color=7)
-    doc.layers.add("DIMENSIONS", color=3)
-    doc.layers.add("NOTES", color=5)
+    use_fast_dxf = mesh is not None and not entities_2d
+    dxf_lines: list[str] = []
+    if use_fast_dxf:
+        dxf_lines.extend([
+            "0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", "4", "0", "ENDSEC",
+            "0", "SECTION", "2", "ENTITIES",
+        ])
+        doc = None
+        msp = None
+    else:
+        doc = ezdxf.new("R2010")
+        msp = doc.modelspace()
+        doc.layers.add("OUTLINE", color=7)
+        doc.layers.add("DIMENSIONS", color=3)
+        doc.layers.add("NOTES", color=5)
 
     svg_parts: list[str] = [
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" width="1000" height="540">',
@@ -2838,7 +2875,7 @@ def _build_orthographic_blueprint(
         bmin, bmax = mesh.bounds
         size = bmax - bmin
         w_mm, d_mm, h_mm = float(size[0]), float(size[1]), float(size[2])
-        segs = _extract_feature_edges(mesh)
+        segs = _extract_feature_edges(mesh, max_edges=max_edges)
 
         # Normalize orthographic view boxes: Top (XY), Side Profile (XZ), Front Elevation (YZ)
         views = [
@@ -2886,11 +2923,14 @@ def _build_orthographic_blueprint(
                 path_cmds.append(f"M{sx0:.1f},{sy0:.1f}L{sx1:.1f},{sy1:.1f}")
 
                 # Add real mm segment to DXF
-                msp.add_line(
-                    (dxf_ox + (u0 - umin), dxf_oy + (v0 - vmin)),
-                    (dxf_ox + (u1 - umin), dxf_oy + (v1 - vmin)),
-                    dxfattribs={"layer": "OUTLINE"},
-                )
+                x0d, y0d = dxf_ox + (u0 - umin), dxf_oy + (v0 - vmin)
+                x1d, y1d = dxf_ox + (u1 - umin), dxf_oy + (v1 - vmin)
+                if use_fast_dxf:
+                    dxf_lines.append(
+                        f"0\nLINE\n8\nOUTLINE\n10\n{x0d:.2f}\n20\n{y0d:.2f}\n11\n{x1d:.2f}\n21\n{y1d:.2f}"
+                    )
+                else:
+                    msp.add_line((x0d, y0d), (x1d, y1d), dxfattribs={"layer": "OUTLINE"})
 
             if path_cmds:
                 svg_parts.append(
@@ -2910,10 +2950,17 @@ def _build_orthographic_blueprint(
             svg_parts.append(
                 f'<text x="{bx + bw - 10}" y="{by + bh - 10}" text-anchor="end" fill="#94a3b8" font-family="Consolas, monospace" font-size="10">H: {dim_v:.1f} mm</text>'
             )
-            msp.add_text(
-                f"{label} ({dim_u:.1f} x {dim_v:.1f} mm)",
-                dxfattribs={"layer": "NOTES", "height": max(2.5, dim_u * 0.04)},
-            ).set_placement((dxf_ox, dxf_oy - max(6.0, dim_v * 0.12)))
+            tx_d, ty_d = dxf_ox, dxf_oy - max(6.0, dim_v * 0.12)
+            th_d = max(2.5, dim_u * 0.04)
+            if use_fast_dxf:
+                dxf_lines.append(
+                    f"0\nTEXT\n8\nNOTES\n10\n{tx_d:.2f}\n20\n{ty_d:.2f}\n40\n{th_d:.2f}\n1\n{label} ({dim_u:.1f} x {dim_v:.1f} mm)"
+                )
+            else:
+                msp.add_text(
+                    f"{label} ({dim_u:.1f} x {dim_v:.1f} mm)",
+                    dxfattribs={"layer": "NOTES", "height": th_d},
+                ).set_placement((tx_d, ty_d))
 
         svg_parts.append(
             f'<text x="28" y="490" fill="#94a3b8" font-family="Consolas, monospace" font-size="11">'
@@ -2990,9 +3037,13 @@ def _build_orthographic_blueprint(
     svg_parts.append("</svg>")
     svg_text = "\n".join(svg_parts)
 
-    dxf_stream = io.StringIO()
-    doc.write(dxf_stream)
-    dxf_bytes = dxf_stream.getvalue().encode("utf-8")
+    if use_fast_dxf:
+        dxf_lines.extend(["0", "ENDSEC", "0", "EOF"])
+        dxf_bytes = ("\n".join(dxf_lines) + "\n").encode("utf-8")
+    else:
+        dxf_stream = io.StringIO()
+        doc.write(dxf_stream)
+        dxf_bytes = dxf_stream.getvalue().encode("utf-8")
     return svg_text, dxf_bytes
 
 
@@ -3008,11 +3059,20 @@ class CADBuildArtifact:
     stats: dict[str, Any]
 
 
-def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") -> CADBuildArtifact:
+def execute_cad_script(
+    code: str,
+    fallback_title: str = "Penelope CAD Model",
+    *,
+    defer_heavy_exports: bool = False,
+) -> CADBuildArtifact:
     """Safely executes a parametric PenelopeCAD script and builds STL, OBJ, DXF, and SVG Blueprint."""
     _validate_cad_ast(code)
     cad = PenelopeCAD()
     cad.set_title(fallback_title)
+    if "cad.sculpt_" in code and not any(
+        k in code for k in ("cad.fillet(", "cad.chamfer(", "cad.shell(", "cad.revolve(")
+    ):
+        cad._fast_manifold_mode = True
 
     safe_builtins = {
         "abs": abs,
@@ -3125,8 +3185,9 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         mesh.apply_translation(shift)
 
         stl_bytes = bytes(mesh.export(file_type="stl"))
-        obj_raw = mesh.export(file_type="obj")
-        obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+        if not defer_heavy_exports:
+            obj_raw = mesh.export(file_type="obj")
+            obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
 
         # Build multi-material PBR GLB scene (group parts by semantic material)
         scene = trimesh.Scene()
@@ -3201,6 +3262,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
             glb_bytes = None
 
         # Export true ISO-10303-21 STEP file via OpenCASCADE B-Rep kernel!
+        # True NURBS B-Rep shapes export eagerly (~15ms); heavy mesh-to-STEP fallbacks can defer lazily until download.
         try:
             brep_shapes = [s._brep for _, _, s in labeled_to_export if s._brep is not None]
             if solid._brep is not None:
@@ -3209,11 +3271,12 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
                 step_shape = _brep.brep_union(brep_shapes)
             else:
                 step_shape = None
-            step_bytes = _brep.export_step_bytes(
-                brep_shape=step_shape,
-                fallback_mesh=mesh,
-                shift=shift,
-            )
+            if step_shape is not None or not defer_heavy_exports:
+                step_bytes = _brep.export_step_bytes(
+                    brep_shape=step_shape,
+                    fallback_mesh=mesh,
+                    shift=shift,
+                )
         except Exception:
             step_bytes = None
 
@@ -3267,11 +3330,13 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
                 "est_cost_usd": est_cost,
                 "est_print_min": est_min,
                 "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
-                "has_step": step_bytes is not None,
+                "has_step": bool(step_bytes is not None or (defer_heavy_exports and _brep.OPENCASCADE_AVAILABLE)),
             }
         )
 
-    blueprint_svg, dxf_bytes = _build_orthographic_blueprint(mesh, cad._entities_2d, cad._title)
+    blueprint_svg, dxf_bytes = _build_orthographic_blueprint(
+        mesh, cad._entities_2d, cad._title, max_edges=(450 if defer_heavy_exports else 1200)
+    )
     return CADBuildArtifact(
         title=cad._title,
         stl_bytes=stl_bytes,

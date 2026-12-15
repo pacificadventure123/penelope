@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+import hashlib
 import json
 import math
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -36,6 +39,9 @@ import numpy as _np
 import trimesh as _trimesh
 
 CAD_PROJECTS_DIR = DATA_DIR / "cad_projects"
+_ARTIFACT_CACHE: OrderedDict[str, CADBuildArtifact] = OrderedDict()
+_ARTIFACT_CACHE_LOCK = threading.Lock()
+_ARTIFACT_CACHE_MAX = 128
 
 CAD_TEMPLATES: dict[str, dict[str, str]] = {
     "cyber_hypercar": {
@@ -944,6 +950,23 @@ class CADStudioEngine:
         fname, mime, ext = mapping[fmt_l]
         fpath = pdir / fname
         if not fpath.exists():
+            # Lazy on-demand generation & caching for deferred heavy exports (.step / .obj)
+            stl_f = pdir / "model.stl"
+            if fmt_l == "step" and stl_f.exists() and _brep.OPENCASCADE_AVAILABLE:
+                mesh = _trimesh.load(_io.BytesIO(stl_f.read_bytes()), file_type="stl")
+                if isinstance(mesh, _trimesh.Scene):
+                    mesh = mesh.dump(concatenate=True)
+                sb = _brep.export_step_bytes(brep_shape=None, fallback_mesh=mesh)
+                if sb:
+                    fpath.write_bytes(sb)
+            elif fmt_l == "obj" and stl_f.exists():
+                mesh = _trimesh.load(_io.BytesIO(stl_f.read_bytes()), file_type="stl")
+                if isinstance(mesh, _trimesh.Scene):
+                    mesh = mesh.dump(concatenate=True)
+                obj_raw = mesh.export(file_type="obj")
+                obj_b = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+                fpath.write_bytes(obj_b)
+        if not fpath.exists():
             raise FileNotFoundError(f"Export file '{fname}' not available for project '{project_id}'.")
         meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8")) if (pdir / "meta.json").exists() else {}
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(meta.get("title") or project_id)).strip("_")[:48] or project_id
@@ -958,7 +981,21 @@ class CADStudioEngine:
         model_used: str,
         fallback_title: str = "Penelope CAD Model",
     ) -> dict[str, Any]:
-        artifact = execute_cad_script(code, fallback_title=fallback_title)
+        cache_key = hashlib.sha256(f"{fallback_title}\n{code}".encode("utf-8")).hexdigest()
+        with _ARTIFACT_CACHE_LOCK:
+            cached = _ARTIFACT_CACHE.get(cache_key)
+            if cached is not None:
+                _ARTIFACT_CACHE.move_to_end(cache_key)
+        if cached is not None:
+            artifact = cached
+        else:
+            artifact = execute_cad_script(code, fallback_title=fallback_title, defer_heavy_exports=True)
+            with _ARTIFACT_CACHE_LOCK:
+                _ARTIFACT_CACHE[cache_key] = artifact
+                _ARTIFACT_CACHE.move_to_end(cache_key)
+                while len(_ARTIFACT_CACHE) > _ARTIFACT_CACHE_MAX:
+                    _ARTIFACT_CACHE.popitem(last=False)
+
         pid = project_id or f"cad_{uuid.uuid4().hex[:10]}"
         pdir = self._project_dir(pid)
         pdir.mkdir(parents=True, exist_ok=True)
@@ -991,20 +1028,28 @@ class CADStudioEngine:
         elif (pdir / "model.step").exists():
             (pdir / "model.step").unlink()
 
-        # Render fast 4-view PBR contact sheet for Vision-in-the-Loop inspection & UI preview
+        # Render 4-view PBR contact sheet asynchronously so interactive build latency stays sub-50ms
         if artifact.stl_bytes or artifact.glb_bytes:
-            try:
-                dims_s = f"{artifact.stats.get('width_mm', 0)} x {artifact.stats.get('depth_mm', 0)} x {artifact.stats.get('height_mm', 0)} mm"
-                png4 = render_4view_contact_sheet(
-                    artifact.glb_bytes,
-                    artifact.stl_bytes,
-                    title=artifact.title,
-                    dims_str=dims_s,
-                )
-                if png4:
-                    (pdir / "render_4view.png").write_bytes(png4)
-            except Exception:
-                pass
+            def _bg_render_4view(
+                target_dir: Path,
+                glb_b: bytes | None,
+                stl_b: bytes | None,
+                t_str: str,
+                d_str: str,
+            ) -> None:
+                try:
+                    png4 = render_4view_contact_sheet(glb_b, stl_b, title=t_str, dims_str=d_str)
+                    if png4 and target_dir.exists():
+                        (target_dir / "render_4view.png").write_bytes(png4)
+                except Exception:
+                    pass
+
+            dims_s = f"{artifact.stats.get('width_mm', 0)} x {artifact.stats.get('depth_mm', 0)} x {artifact.stats.get('height_mm', 0)} mm"
+            threading.Thread(
+                target=_bg_render_4view,
+                args=(pdir, artifact.glb_bytes, artifact.stl_bytes, artifact.title, dims_s),
+                daemon=True,
+            ).start()
 
         # Append version snapshot to project history.json (up to 15 versions for instant undo)
         hist_f = pdir / "history.json"
@@ -1038,10 +1083,10 @@ class CADStudioEngine:
             "exports": [
                 fmt
                 for fmt, exists in [
-                    ("step", artifact.step_bytes is not None),
+                    ("step", artifact.step_bytes is not None or (artifact.stl_bytes is not None and _brep.OPENCASCADE_AVAILABLE)),
                     ("stl", artifact.stl_bytes is not None),
                     ("glb", artifact.glb_bytes is not None),
-                    ("obj", artifact.obj_bytes is not None),
+                    ("obj", artifact.obj_bytes is not None or artifact.stl_bytes is not None),
                     ("dxf", True),
                     ("svg", True),
                     ("py", True),
