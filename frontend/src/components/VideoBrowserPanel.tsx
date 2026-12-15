@@ -1139,15 +1139,22 @@ export function VideoBrowserPanel({
                   {filteredNetworks.map((net) => {
                     const isLive = net.status === 'live' && Boolean(net.video)
                     const isCheckingThis = resolvingNetId === net.id
+                    const isQuestionable = net.source_tier === 'questionable'
+                    const isRelay = net.source_tier === 'relay'
                     return (
                       <button
                         key={net.id}
                         disabled={isCheckingThis}
+                        title={net.source_note || undefined}
                         onClick={() => handlePlayNetwork(net)}
                         className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition ${
-                          isLive
-                            ? 'border-white/10 bg-[#151a2b] hover:border-rose-400/45 hover:bg-[#1a2035]'
-                            : 'border-white/6 bg-[#101320] opacity-75 hover:opacity-100'
+                          isQuestionable
+                            ? 'border-amber-400/50 bg-amber-500/8 hover:border-amber-300/70'
+                            : isRelay
+                              ? 'border-amber-500/25 bg-[#151a2b] hover:border-amber-400/50'
+                              : isLive
+                                ? 'border-white/10 bg-[#151a2b] hover:border-rose-400/45 hover:bg-[#1a2035]'
+                                : 'border-white/6 bg-[#101320] opacity-75 hover:opacity-100'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1170,16 +1177,37 @@ export function VideoBrowserPanel({
                             {isCheckingThis ? 'Verifying...' : isLive ? '● LIVE' : 'Offline'}
                           </span>
                         </div>
-                        <div className="mt-1.5 flex items-center justify-between text-[10.5px] text-slate-400">
+                        <div className="mt-1.5 flex items-center justify-between gap-1.5 text-[10.5px] text-slate-400">
                           <span className="truncate">
                             {net.video?.title || `${net.category} · Click to find live stream`}
                           </span>
+                          {(isQuestionable || isRelay) && (
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                                isQuestionable
+                                  ? 'bg-amber-500/25 text-amber-200'
+                                  : 'bg-amber-500/12 text-amber-300/90'
+                              }`}
+                            >
+                              {isQuestionable ? 'Verify Source' : 'Public Relay'}
+                            </span>
+                          )}
                         </div>
                       </button>
                     )
                   })}
                 </div>
               )}
+
+              <div className="mt-3 rounded-lg border border-white/8 bg-[#0c0f18] px-3 py-2 text-[10.5px] leading-relaxed text-slate-400">
+                <strong className="text-slate-300">Research &amp; Public Stream Notice:</strong>{' '}
+                Penelope only indexes publicly accessible open-internet streams and does not host,
+                re-broadcast, or bypass protected/DRM channels. Streams marked{' '}
+                <span className="font-medium text-amber-300">Public Relay</span> or{' '}
+                <span className="font-medium text-amber-200">Verify Source</span> route via
+                third-party public relays rather than official broadcaster CDNs—please verify local
+                availability and rights in your jurisdiction.
+              </div>
             </section>
           )}
 

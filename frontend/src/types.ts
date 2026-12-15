@@ -205,6 +205,8 @@ export interface LiveNetworkEntry {
   category: string
   badge_color: string
   status: 'live' | 'offline' | string
+  source_tier?: 'official' | 'relay' | 'questionable' | string
+  source_note?: string
   checked_at: string
   healed?: boolean
   video: VideoItem | null

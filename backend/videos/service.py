@@ -247,10 +247,13 @@ async def _search_youtube(
     live_only: bool = False,
     limit: int = 20,
 ) -> list[dict[str, Any]]:
-    # YouTube search `sp` tokens for native sorting / live-now filter
+    # YouTube search `sp` tokens for native sorting / duration / live-now filter
     params: dict[str, str] = {"search_query": query}
     if live_only:
         params["sp"] = "EgJAAQ=="
+    elif duration == "long":
+        # Native YouTube >20 min filter guarantees full-length movies/episodes even when sorting by release date
+        params["sp"] = "EgIYAg=="
     elif sort in {"newest", "release_newest"}:
         params["sp"] = "CAI="
     elif sort == "views":

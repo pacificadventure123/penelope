@@ -155,7 +155,21 @@ def run_simulation() -> dict[str, Any]:
 
         record("direct_video_stream_sim", *_timed(_chk_stream))
 
-        # 8. Private Browser & VPN check
+        # 8. HLS Broadcast Proxy check
+        def _chk_hls_proxy():
+            r = client.get(
+                f"{BASE_URL}/api/videos/hls-proxy",
+                params={"url": "https://amc-rushbyamc-1-us.vizio.wurl.tv/playlist.m3u8"},
+                timeout=15.0,
+            )
+            r.raise_for_status()
+            assert "#EXTM3U" in r.text
+            assert "/api/videos/hls-proxy?url=" in r.text
+            return f"HTTP {r.status_code}, {len(r.text)} bytes rewritten manifest"
+
+        record("hls_broadcast_proxy_sim", *_timed(_chk_hls_proxy))
+
+        # 9. Private Browser & VPN check
         def _chk_browser():
             vpn = client.get(f"{BASE_URL}/api/vpn/status", params={"lookup_ip": "false"}).json()
             nav = client.post(

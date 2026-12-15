@@ -300,10 +300,183 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         ],
         "badge_color": "#14b8a6",
     },
+    # --- Cycle 3 Expansion: +8 Major 24/7 Movie Channels ---
+    {
+        "id": "paramount_movies",
+        "name": "Paramount Movie Channel",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://jmp2.uk/plu-5cb0cae7a461406ffe3f5213.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "amc_thrillers",
+        "name": "AMC Thrillers",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://amc-rushbyamc-1-us.vizio.wurl.tv/playlist.m3u8"],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "hallmark_movies",
+        "name": "Hallmark Movies & More",
+        "category": "Movies 24/7",
+        "hls_urls": [
+            "https://dbrb49pjoymg4.cloudfront.net/v1/master/3fec3e5cac39a52b2132f9c66c83dae043dc17d4/prod_default_xumo-ams-aws/master.m3u8?ads.xumo_channelId=99991709"
+        ],
+        "badge_color": "#c084fc",
+    },
+    {
+        "id": "moviesphere",
+        "name": "MovieSphere",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://moviesphereuk-samsunguk.amagi.tv/playlist.m3u8"],
+        "badge_color": "#fb7185",
+    },
+    {
+        "id": "pluto_action_movies",
+        "name": "Pluto TV Action Movies",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://jmp2.uk/plu-62ea3c2e4823db00072788ed.m3u8"],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "pluto_comedy_movies",
+        "name": "Pluto TV Comedy Movies",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://jmp2.uk/plu-62ea3d24b8e02600071fa296.m3u8"],
+        "badge_color": "#facc15",
+    },
+    {
+        "id": "dust_scifi",
+        "name": "DUST Sci-Fi Movies",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://dqi7ayt2o24fn.cloudfront.net/playlist.m3u8"],
+        "badge_color": "#818cf8",
+    },
+    {
+        "id": "gravitas_movies",
+        "name": "Gravitas Movies",
+        "category": "Movies 24/7",
+        "hls_urls": ["https://d6dg3ebeih71x.cloudfront.net/Gravitas_Movies.m3u8"],
+        "badge_color": "#34d399",
+    },
+    # --- Cycle 3 Expansion: +8 Major Broadcast / Satellite / Sports Networks ---
+    {
+        "id": "cbs_sports_hq",
+        "name": "CBS Sports HQ",
+        "category": "Sports",
+        "hls_urls": ["https://jmp2.uk/plu-5e9f2c05172a0f0007db4786.m3u8"],
+        "badge_color": "#3b82f6",
+    },
+    {
+        "id": "nbc_sports_now",
+        "name": "NBC Sports NOW",
+        "category": "Sports",
+        "hls_urls": [
+            "https://d4whmvwm0rdvi.cloudfront.net/10007/99993008/hls/master.m3u8?ads.xumo_channelId=99993008"
+        ],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "nfl_channel",
+        "name": "NFL Channel",
+        "category": "Sports",
+        "hls_urls": ["https://jmp2.uk/plu-5ced7d5df64be98e07ed47b6.m3u8"],
+        "badge_color": "#2563eb",
+    },
+    {
+        "id": "nhl_network",
+        "name": "NHL Network",
+        "category": "Sports",
+        "hls_urls": ["https://nhl-firetv.amagi.tv/playlist.m3u8"],
+        "badge_color": "#94a3b8",
+    },
+    {
+        "id": "cnbc_uk",
+        "name": "CNBC UK",
+        "category": "Finance",
+        "hls_urls": [
+            "https://amg01079-nbcuuk-amg01079c2-samsung-gb-1258.playouts.now.amagi.tv/playlist.m3u8"
+        ],
+        "badge_color": "#22d3ee",
+    },
+    {
+        "id": "court_tv",
+        "name": "Court TV",
+        "category": "News & Law",
+        "hls_urls": [
+            "https://cdn-uw2-prod.tsv2.amagi.tv/linear/amg01438-ewscrippscompan-courttv-tablo/playlist.m3u8"
+        ],
+        "badge_color": "#fb923c",
+    },
+    {
+        "id": "comet_tv",
+        "name": "Comet Sci-Fi TV",
+        "category": "Entertainment",
+        "hls_urls": ["https://fast-channels.sinclairstoryline.com/COMET/index.m3u8"],
+        "badge_color": "#a78bfa",
+    },
+    {
+        "id": "ion_tv",
+        "name": "ION Television",
+        "category": "Entertainment",
+        "hls_urls": [
+            "https://wurlewscripps.global.transmit.live/hls/68b9b0338cacd6fc468c222c/v1/scripps_ion_1/vizio_us/latest/main/hls/playlist.m3u8"
+        ],
+        "badge_color": "#38bdf8",
+    },
 ]
 
 _CACHE_TTL_SECONDS = 900  # 15 minutes before automatic re-check on list
 _IS_LIVE_NEEDLE = '"isLiveNow":true'
+
+
+_OFFICIAL_CDN_HOSTS = (
+    "youtube.com",
+    "akamaized.net",
+    "cbsnews.com",
+    "cbsivideo.com",
+    "france24.com",
+    "amagi.tv",
+    "wurl.tv",
+    "wurl.com",
+    "sinclairstoryline.com",
+    "pbs.org",
+    "pbskids.org",
+    "nbcuni.com",
+    "cloudfront.net",
+    "cgtn.com",
+    "dai.google.com",
+    "livecdn.io",
+    "uplynk.com",
+    "transmit.live",
+    "30a-tv.com",
+    "otteravision.com",
+    "frequency.stream",
+)
+
+_PUBLIC_RELAY_HOSTS = (
+    "jmp2.uk",
+    "mjh.nz",
+)
+
+
+def classify_stream_source(video: dict[str, Any] | None) -> tuple[str, str]:
+    """
+    Classifies a public stream's origin host for transparency:
+      - 'official': Official broadcaster CDN or official network YouTube channel
+      - 'relay': Public FAST/FTA aggregator relay (e.g. Pluto/mjh public redirector)
+      - 'questionable': Unverified third-party host — highlighted in UI for user review
+    """
+    if not video:
+        return "official", ""
+    if video.get("source") == "youtube":
+        return "official", "Official YouTube live feed"
+    url = str(video.get("hls_url") or video.get("url") or "").lower()
+    if any(h in url for h in _OFFICIAL_CDN_HOSTS):
+        return "official", "Official broadcaster / FAST CDN"
+    if any(h in url for h in _PUBLIC_RELAY_HOSTS):
+        return "relay", "Public FAST relay — verify regional availability & source"
+    return "questionable", "Third-party unverified stream host — review before use"
 
 
 def _utc_iso() -> str:
@@ -503,12 +676,15 @@ class LiveNetworkManager:
         prev_vid = prev_video.get("video_id")
         if prev_hls:
             if await self.check_hls_is_live(client, str(prev_hls)):
+                tier, tier_note = classify_stream_source(prev_video)
                 entry = {
                     "id": nid,
                     "name": network["name"],
                     "category": network["category"],
                     "badge_color": network["badge_color"],
                     "status": "live",
+                    "source_tier": tier,
+                    "source_note": tier_note,
                     "checked_at": _utc_iso(),
                     "checked_ts": now,
                     "video": prev_video,
@@ -522,12 +698,15 @@ class LiveNetworkManager:
                 video = dict(prev_video)
                 if title:
                     video["title"] = title
+                tier, tier_note = classify_stream_source(video)
                 entry = {
                     "id": nid,
                     "name": network["name"],
                     "category": network["category"],
                     "badge_color": network["badge_color"],
                     "status": "live",
+                    "source_tier": tier,
+                    "source_note": tier_note,
                     "checked_at": _utc_iso(),
                     "checked_ts": now,
                     "video": video,
@@ -539,12 +718,15 @@ class LiveNetworkManager:
         # Discover a fresh active stream
         fresh = await self._discover_fresh_stream(client, network)
         if fresh:
+            tier, tier_note = classify_stream_source(fresh)
             entry = {
                 "id": nid,
                 "name": network["name"],
                 "category": network["category"],
                 "badge_color": network["badge_color"],
                 "status": "live",
+                "source_tier": tier,
+                "source_note": tier_note,
                 "checked_at": _utc_iso(),
                 "checked_ts": now,
                 "video": fresh,
@@ -559,6 +741,8 @@ class LiveNetworkManager:
             "category": network["category"],
             "badge_color": network["badge_color"],
             "status": "offline",
+            "source_tier": "official",
+            "source_note": "",
             "checked_at": _utc_iso(),
             "checked_ts": now,
             "video": None,
