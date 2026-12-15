@@ -1807,19 +1807,10 @@ class CADStudioEngine:
         existing_code: str = "",
         model_key: str = "",
     ) -> dict[str, Any]:
-        """Rewrites a casual user description into a precision CAD engineering spec optimized for Penelope CAD Studio."""
+        """Rewrites a casual user description into a faithful, subject-accurate CAD engineering spec."""
         clean_prompt = prompt.strip()
         if not clean_prompt:
-            raise ValueError("Enter a short idea first (e.g. 'future looking sports car') to enhance.")
-
-        # Fast-path (<0.5ms): deterministic semantic CAD Prompt Architect for recognized engineering domains
-        fast_enh = fast_enhance_prompt(
-            clean_prompt,
-            design_mode=design_mode,
-            existing_code=existing_code,
-        )
-        if fast_enh is not None:
-            return fast_enh
+            raise ValueError("Enter a short idea first to enhance.")
 
         installed = await self.lmstudio.list_installed_models()
         llms = [m for m in installed if m.model_type != "embedding"]
@@ -1840,15 +1831,15 @@ class CADStudioEngine:
 
         mode_rules = {
             "3d_solid": (
-                "Target: 3D watertight engineering CAD assembly (.STEP + .STL + .GLB + 2D blueprint). "
-                "Specify realistic millimeter dimensions, clean OpenCASCADE edge fillets/chamfers/shells/revolve where suitable, "
-                "semantic PBR materials (paint, glass, carbon, alloy, chrome, rubber, headlight, taillight), "
-                "and 3-5 named top-level parametric variables for live sliders."
+                "Target: 3D watertight engineering/product CAD model (.STEP + .STL + .GLB + 2D blueprint). "
+                "Specify realistic tabletop millimeter dimensions (within 15–200 mm), key authentic proportions, "
+                "structural features, realistic contrasting materials appropriate ONLY to the requested object, "
+                "and 3-5 named top-level parametric variables."
             ),
             "3d_print": (
                 "Target: 3D-print-ready FDM/SLA watertight single solid resting flat on z=0. "
-                "Specify millimeter dimensions fitting within 256x256mm, minimum wall thickness >= 2.2mm, "
-                "printable chamfers/fillets, zero floating overhangs, and 3-5 parametric slider variables."
+                "Specify tabletop millimeter dimensions fitting within 256x256mm, wall thickness >= 2.2mm, "
+                "printable chamfers/fillets, zero floating parts, and 3-5 parametric slider variables."
             ),
             "2d_drawing": (
                 "Target: 2D technical CAD drawing / laser-cut DXF pattern. "
@@ -1858,19 +1849,24 @@ class CADStudioEngine:
         }.get(design_mode, "Target: 3D watertight parametric CAD solid in millimeters.")
 
         sys_prompt = (
-            "You are Penelope's CAD Prompt Architect. Your job is to convert a casual user request into ONE crisp, "
-            "buildable engineering prompt that Penelope's local CAD generator executes cleanly without spatial errors.\n\n"
-            "Penelope CAD Studio built-in showroom builders (PREFER naming these when the request matches!):\n"
-            "- Cars / Hypercars / Sports Cars / SUVs / Hovercars -> `cad.sculpt_vehicle` (styles: hypercar, sports, cyber_suv, formula, hovercar; options: wing_style, dorsal_fin, diffuser_fins, headlight_style, taillight_style).\n"
-            "- Trains / Locomotives / Bullet Trains -> `cad.sculpt_train` (styles: steam, diesel, bullet; options: loco_length, width, height, cars=0..2, car_length, wheel_r).\n"
-            "- Fighter Jets / Aircraft / Spaceships -> `cad.sculpt_aircraft` (styles: stealth_jet, spaceship, airliner; options: length, wingspan, height).\n"
-            "- Mechanical / CNC / Custom Objects -> OpenCASCADE B-Rep solids (`box`, `cylinder`, `extrude_polygon`, `revolve`, `fillet`, `chamfer`, `shell`, `counterbore_hole`, `circular_pattern`) + PBR materials (`paint`, `glass`, `carbon`, `alloy`, `chrome`, `rubber`, `headlight`, `taillight`).\n\n"
-            "STRICT OUTPUT RULES:\n"
-            "1. Output ONLY the enhanced prompt paragraph (3 to 4 clear sentences, ~45-90 words). No markdown headers, no bullet lists, no code blocks, no preamble.\n"
-            "2. ALWAYS use tabletop scale millimeters (mm) exclusively — ALL dimensions MUST stay between 10 mm and 180 mm (wheel radius 5–15 mm; NEVER write 800 mm, 2000 mm, or meters!). NEVER ask for ultra-thin shells (<2mm), tiny 2mm grid cutouts, or complex multi-part linear_patterns that confuse coordinate math.\n"
-            "3. When describing custom geometry, explicitly state Z-up orientation (X = length, Y = width, Z = vertical height resting flat on z=0; wheels rotated horizontal along Y at the bottom, windows on left/right Y sides).\n"
-            "4. Include 3-5 lowercase parametric variable names for live sliders.\n"
-            f"5. {mode_rules}"
+            "You are Penelope's CAD Prompt Architect. Your job is to turn the user's idea into ONE crisp, "
+            "accurate, buildable 3D CAD specification.\n\n"
+            "CRITICAL FIDELITY RULES:\n"
+            "1. STAY 100% FAITHFUL TO THE EXACT SUBJECT REQUESTED! NEVER substitute, genericize, or turn the user's "
+            "object into a different vehicle or generic futuristic sports car! For example, if the user asks for a "
+            "'2005 Ford Mustang', describe the authentic 2005 S197 Mustang (long sculpted hood, recessed honeycomb grille "
+            "with twin round fog lights, C-pillar quarter windows, fastback roofline, tri-bar taillights, dual exhaust) — "
+            "NEVER add unrequested jet canopies, swan-neck GT wings, or dorsal shark fins! If they ask for a mug, tool, "
+            "helmet, machine, furniture, or character, describe ONLY that exact object.\n"
+            "2. NEVER mention internal Python function names like `cad.sculpt_vehicle` or `cad.sculpt_train` in your output — "
+            "write pure, natural engineering & visual design prose so it works equally well for AI 3D Sculpting and OpenCASCADE B-Rep CAD.\n"
+            "3. Output ONLY ONE clean paragraph (3 to 4 sentences, ~50-95 words). No markdown headers, no bullet lists, "
+            "no code blocks, no preamble.\n"
+            "4. Use tabletop-scale millimeters (mm) exclusively — ALL overall dimensions MUST stay between 15 mm and 200 mm "
+            "resting cleanly on z=0 with Z-up orientation (X = length, Y = width, Z = height).\n"
+            "5. Include realistic materials matching the object (e.g., brushed aluminum, cast steel, painted body, brass, "
+            "matte black rubber, clear glass, oak wood) and 3-5 lowercase parametric variable names.\n"
+            f"6. {mode_rules}"
         )
 
         if existing_code.strip():
@@ -1883,7 +1879,7 @@ class CADStudioEngine:
             )
         else:
             user_msg = (
-                f"Rewrite this casual idea into a precision CAD Studio engineering prompt:\n"
+                f"Rewrite this idea into a faithful, detailed CAD engineering & design prompt without changing the subject:\n"
                 f"\"{clean_prompt}\""
             )
 
@@ -1892,19 +1888,18 @@ class CADStudioEngine:
         tok = self.lmstudio.begin_activity("Enhancing CAD prompt", identifier, kind="cad")
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
-                resp = await client.post(
-                    url,
-                    json={
-                        "model": identifier,
-                        "messages": [
-                            {"role": "system", "content": sys_prompt},
-                            {"role": "user", "content": user_msg},
-                        ],
-                        "temperature": 0.35,
-                        "max_tokens": 360,
-                        "stream": False,
-                    },
-                )
+                req_body: dict[str, Any] = {
+                    "model": identifier,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    "temperature": 0.35,
+                    "max_tokens": 360,
+                    "stream": False,
+                    "reasoning_effort": "none" if "gemma" in identifier.lower() else "low",
+                }
+                resp = await client.post(url, json=req_body)
                 if resp.status_code != 200:
                     raise RuntimeError(f"LM Studio returned HTTP {resp.status_code}: {resp.text[:250]}")
                 data = resp.json()

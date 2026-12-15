@@ -391,7 +391,7 @@ cad.sculpt_electric_motor(
         return CADIntent("electric_motors", "sculpt_electric_motor", "nema_stepper", f"NEMA {nema} Stepper Electric Motor", {"length": body_len}, spec, code)
 
     # --- DOMAIN 2: TOOLS ---
-    if re.search(r"\b(wrench|spanner|power\s+drill|cordless\s+drill|impact\s+driver|hammer|mallet|screwdriver|bench\s+vise|vise)\b", t):
+    if re.search(r"\b(wrench|spanner|power\s+drill|cordless\s+drill|impact\s+driver|hammer|mallet|screwdriver)\b", t):
         if re.search(r"\b(drill|impact\s+driver)\b", t):
             length = _extract_mm(t, lo=110.0, hi=220.0, default=165.0, keywords=("length", "long"))
             paint = _extract_paint(t, "paint_emerald")
