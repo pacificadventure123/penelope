@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from backend.config import DATA_DIR, ensure_data_dirs
+from backend.videos.iptv_directory import EnglishIPTVDirectory
 from backend.videos.service import _HEADERS, _search_youtube
 
 CATEGORY_ORDER: list[str] = [
@@ -23,6 +24,8 @@ CATEGORY_ORDER: list[str] = [
     "TV Series & Entertainment",
     "Documentaries & Science",
     "Kids & Family",
+    "Music & Radio",
+    "Lifestyle & Community",
 ]
 
 _MAJOR_US_PREFIXES = (
@@ -62,7 +65,29 @@ def normalize_network_category(network: dict[str, Any]) -> str:
         return "Documentaries & Science"
     if raw in {"Family & Kids", "Kids & Family"} or "kids" in name_low:
         return "Kids & Family"
+    if raw in {"Music & Radio", "Lifestyle & Community"}:
+        return raw
     return "TV Series & Entertainment"
+
+
+def _infer_country(network: dict[str, Any], clean_cat: str) -> str:
+    explicit = str(network.get("country") or "").strip().upper()
+    if explicit:
+        return explicit
+    name_low = str(network.get("name") or "").lower()
+    if clean_cat == "Major US Networks":
+        return "US"
+    if clean_cat == "British TV" or any(
+        k in name_low for k in ("bbc", "itv", "sky news", "gb news", "channel 4", "uk", "british")
+    ):
+        return "UK"
+    if any(k in name_low for k in ("cbc", "ctv", "cp24", "canada", "global news")):
+        return "CA"
+    if any(k in name_low for k in ("australia", "abc news au", "7news", "9news", "sbs")):
+        return "AU"
+    if any(k in name_low for k in ("us ", "usa", "america", "new york", "chicago", "miami", "dallas", "boston", "pluto", "plex", "amc", "xumo", "filmrise", "ion")):
+        return "US"
+    return "INTL"
 
 
 LIVE_NETWORKS: list[dict[str, Any]] = [
@@ -1786,7 +1811,7 @@ def _build_hls_payload(network: dict[str, Any], hls_url: str) -> dict[str, Any]:
         "hls_url": hls_url,
         "title": f"{network['name']} (Direct Internet Broadcast)",
         "channel": network["name"],
-        "thumbnail": "",
+        "thumbnail": str(network.get("logo") or ""),
         "duration": "LIVE",
         "is_live": True,
         "views": "",
@@ -1828,6 +1853,77 @@ class LiveNetworkManager:
         ensure_data_dirs()
         self.cache_path = cache_path or (DATA_DIR / "live_networks_cache.json")
         self._cache: dict[str, dict[str, Any]] = self._load_cache()
+        self.directory = EnglishIPTVDirectory()
+
+    def _curated_exclusions(self) -> tuple[set[str], set[str]]:
+        urls: set[str] = set()
+        names: set[str] = set()
+        for net in LIVE_NETWORKS:
+            names.add(str(net.get("name") or ""))
+            for u in net.get("hls_urls") or []:
+                urls.add(str(u))
+        return urls, names
+
+    async def sync_english_directory(self, *, force: bool = False) -> dict[str, Any]:
+        ex_urls, ex_names = self._curated_exclusions()
+        return await self.directory.sync(
+            force=force,
+            exclude_urls=ex_urls,
+            exclude_names=ex_names,
+        )
+
+    async def verify_english_directory(
+        self,
+        *,
+        category: str | None = None,
+        country: str | None = None,
+        channel_ids: list[str] | None = None,
+        only_unverified: bool = True,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        if not self.directory.channels:
+            await self.sync_english_directory(force=False)
+        return await self.directory.verify_batch(
+            category=category,
+            country=country,
+            channel_ids=channel_ids,
+            only_unverified=only_unverified,
+            limit=limit,
+        )
+
+    def _format_directory_entry(self, ch: dict[str, Any]) -> dict[str, Any]:
+        cid = ch["id"]
+        cached = self._cache.get(cid)
+        clean_cat = ch.get("category") or "TV Series & Entertainment"
+        urls = ch.get("hls_urls") or []
+        best_url = str(ch.get("verified_url") or (urls[0] if urls else ""))
+        video = (
+            (cached or {}).get("video")
+            or (_build_hls_payload(ch, best_url) if best_url else None)
+        )
+        tier, tier_note = classify_stream_source(video)
+        status = str((cached or {}).get("status") or ch.get("status") or "ready")
+        quality = str((cached or {}).get("quality") or ch.get("quality") or "")
+        return {
+            "id": cid,
+            "name": ch["name"],
+            "category": clean_cat,
+            "country": ch.get("country") or "INTL",
+            "logo": ch.get("logo") or "",
+            "curated": False,
+            "geo_blocked": bool(ch.get("geo_blocked")),
+            "not_24_7": bool(ch.get("not_24_7")),
+            "badge_color": ch.get("badge_color") or "#6366f1",
+            "status": status,
+            "quality": quality,
+            "is_hd": _is_hd_quality(quality),
+            "source_tier": tier,
+            "source_note": tier_note,
+            "checked_at": str((cached or {}).get("checked_at") or ch.get("checked_at") or ""),
+            "checked_ts": float((cached or {}).get("checked_ts") or ch.get("checked_ts") or 0.0),
+            "video": video,
+            "healed": False,
+        }
 
     def _load_cache(self) -> dict[str, dict[str, Any]]:
         if not self.cache_path.exists():
@@ -1851,9 +1947,17 @@ class LiveNetworkManager:
         if not hls_url:
             return False, ""
         try:
-            resp = await client.get(hls_url, timeout=8.0)
-            if resp.status_code == 200 and "#EXTM3U" in resp.text:
-                return True, _parse_hls_max_quality(resp.text, fallback_quality)
+            async with client.stream("GET", hls_url, timeout=6.0) as resp:
+                if resp.status_code != 200:
+                    return False, ""
+                buf = bytearray()
+                async for chunk in resp.aiter_bytes(chunk_size=4096):
+                    buf.extend(chunk)
+                    if len(buf) >= 32768:
+                        break
+            head_text = buf.decode("utf-8", errors="replace")
+            if "#EXTM3U" in head_text[:4096]:
+                return True, _parse_hls_max_quality(head_text, fallback_quality)
             return False, ""
         except Exception:
             return False, ""
@@ -1893,9 +1997,12 @@ class LiveNetworkManager:
                 pass
 
         # Stage 2: Auto-healing fallback via YouTube's native Live Now search
+        fallback_query = str(network.get("fallback_query") or "").strip()
+        if not fallback_query:
+            return None, ""
         try:
             candidates = await _search_youtube(
-                str(network["fallback_query"]), live_only=True, limit=6
+                fallback_query, live_only=True, limit=6
             )
         except Exception:
             candidates = []
@@ -2048,7 +2155,12 @@ class LiveNetworkManager:
         self._cache[nid] = entry
         return {**entry, "healed": False}
 
-    async def list_networks(self, *, force_recheck: bool = False) -> list[dict[str, Any]]:
+    async def list_networks(
+        self,
+        *,
+        force_recheck: bool = False,
+        include_directory: bool = False,
+    ) -> list[dict[str, Any]]:
         sem = asyncio.Semaphore(6)
         async with httpx.AsyncClient(
             headers=_HEADERS, timeout=10.0, follow_redirects=True
@@ -2062,15 +2174,33 @@ class LiveNetworkManager:
 
             results = await asyncio.gather(*(_task(n) for n in LIVE_NETWORKS))
 
-        # Normalize all categories into the 9 clean TV Guide sections
+        # Normalize all categories into clean TV Guide sections
         cat_rank = {c: idx for idx, c in enumerate(CATEGORY_ORDER)}
         normalized: list[dict[str, Any]] = []
         for item, net in zip(results, LIVE_NETWORKS):
             clean_cat = normalize_network_category(net)
-            normalized.append({**item, "category": clean_cat})
+            normalized.append(
+                {
+                    **item,
+                    "category": clean_cat,
+                    "country": _infer_country(net, clean_cat),
+                    "logo": str(net.get("logo") or ""),
+                    "curated": True,
+                }
+            )
         normalized.sort(key=lambda x: cat_rank.get(x["category"], 99))
 
         self._save_cache()
+
+        if include_directory:
+            if not self.directory.channels:
+                try:
+                    await self.sync_english_directory(force=False)
+                except Exception:
+                    pass
+            dir_entries = [self._format_directory_entry(ch) for ch in self.directory.channels]
+            normalized.extend(dir_entries)
+
         return normalized
 
     async def resolve_before_play(self, network_id: str) -> dict[str, Any]:
@@ -2078,8 +2208,13 @@ class LiveNetworkManager:
         Pre-load health check triggered right when the user clicks a network:
         verifies the current link is actively live; if down, automatically finds a
         fresh working stream BEFORE loading the player.
+        Works for both the 185 curated core channels and the full English IPTV directory.
         """
         net = next((n for n in LIVE_NETWORKS if n["id"] == network_id), None)
+        is_directory = False
+        if not net:
+            net = self.directory.get_channel(network_id)
+            is_directory = net is not None
         if not net:
             raise ValueError(f"Unknown live network '{network_id}'.")
 
@@ -2087,6 +2222,21 @@ class LiveNetworkManager:
             headers=_HEADERS, timeout=12.0, follow_redirects=True
         ) as client:
             result = await self.verify_network(net, client=client, force_recheck=True)
+
+        clean_cat = normalize_network_category(net)
+        result["category"] = clean_cat
+        result["country"] = _infer_country(net, clean_cat)
+        result["logo"] = str(net.get("logo") or "")
+        result["curated"] = not is_directory
+
+        if is_directory:
+            verified_url = str((result.get("video") or {}).get("hls_url") or "")
+            self.directory.update_channel_verification(
+                network_id,
+                status=str(result.get("status") or "offline"),
+                verified_url=verified_url,
+                quality=str(result.get("quality") or ""),
+            )
 
         self._save_cache()
         return result

@@ -239,10 +239,40 @@ export const api = {
     return jsonFetch<VideoItem[]>(`/api/videos/browse?${qs.toString()}`)
   },
 
-  listLiveNetworks: (forceRecheck = false) =>
+  listLiveNetworks: (forceRecheck = false, includeDirectory = true) =>
     jsonFetch<LiveNetworkEntry[]>(
-      `/api/videos/live-networks?force_recheck=${forceRecheck ? 'true' : 'false'}`,
+      `/api/videos/live-networks?force_recheck=${forceRecheck ? 'true' : 'false'}&include_directory=${includeDirectory ? 'true' : 'false'}`,
     ),
+
+  syncEnglishIptv: (force = true) =>
+    jsonFetch<{
+      total: number
+      verified_live: number
+      verified_offline: number
+      unverified: number
+      synced_at: string
+      by_country: Record<string, number>
+      by_category: Record<string, number>
+    }>(`/api/videos/iptv-english/sync?force=${force ? 'true' : 'false'}`, {
+      method: 'POST',
+    }),
+
+  verifyEnglishIptv: (params: {
+    category?: string
+    country?: string
+    channel_ids?: string[]
+    only_unverified?: boolean
+    limit?: number
+  }) =>
+    jsonFetch<{
+      checked: number
+      live: number
+      offline: number
+      stats: { total: number; verified_live: number; verified_offline: number; unverified: number }
+    }>('/api/videos/iptv-english/verify', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
 
   resolveLiveNetwork: (networkId: string) =>
     jsonFetch<LiveNetworkEntry>(

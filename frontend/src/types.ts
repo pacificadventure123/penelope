@@ -204,8 +204,13 @@ export interface LiveNetworkEntry {
   id: string
   name: string
   category: string
+  country?: string
+  logo?: string
+  curated?: boolean
+  geo_blocked?: boolean
+  not_24_7?: boolean
   badge_color: string
-  status: 'live' | 'offline' | string
+  status: 'live' | 'ready' | 'offline' | string
   quality?: string
   is_hd?: boolean
   source_tier?: 'official' | 'relay' | 'questionable' | string

@@ -1017,8 +1017,51 @@ async def api_browse_videos(
 
 
 @app.get("/api/videos/live-networks")
-async def api_list_live_networks(force_recheck: bool = False) -> list[dict[str, Any]]:
-    return await live_networks.list_networks(force_recheck=force_recheck)
+async def api_list_live_networks(
+    force_recheck: bool = False,
+    include_directory: bool = False,
+) -> list[dict[str, Any]]:
+    return await live_networks.list_networks(
+        force_recheck=force_recheck,
+        include_directory=include_directory,
+    )
+
+
+@app.post("/api/videos/iptv-english/sync")
+async def api_sync_english_iptv(force: bool = True) -> dict[str, Any]:
+    """Syncs the full public English-speaking IPTV channel directory (iptv-org eng.m3u)."""
+    try:
+        return await live_networks.sync_english_directory(force=force)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"English IPTV sync failed: {exc}") from exc
+
+
+class VerifyDirectoryRequest(BaseModel):
+    category: str | None = None
+    country: str | None = None
+    channel_ids: list[str] | None = None
+    only_unverified: bool = True
+    limit: int = 80
+
+
+@app.post("/api/videos/iptv-english/verify")
+async def api_verify_english_iptv(req: VerifyDirectoryRequest) -> dict[str, Any]:
+    """Fast concurrent HLS health-check for a slice of the English IPTV directory."""
+    try:
+        return await live_networks.verify_english_directory(
+            category=req.category,
+            country=req.country,
+            channel_ids=req.channel_ids,
+            only_unverified=req.only_unverified,
+            limit=req.limit,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"English IPTV verification failed: {exc}") from exc
+
+
+@app.get("/api/videos/iptv-english/stats")
+async def api_english_iptv_stats() -> dict[str, Any]:
+    return live_networks.directory.stats()
 
 
 @app.post("/api/videos/live-networks/{network_id}/resolve")

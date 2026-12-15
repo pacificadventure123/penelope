@@ -94,6 +94,17 @@ const LIVE_CATEGORY_ORDER: string[] = [
   'TV Series & Entertainment',
   'Documentaries & Science',
   'Kids & Family',
+  'Music & Radio',
+  'Lifestyle & Community',
+]
+
+const COUNTRY_FILTERS: Array<{ id: string; label: string }> = [
+  { id: 'ALL', label: 'All English' },
+  { id: 'US', label: 'US' },
+  { id: 'UK', label: 'UK' },
+  { id: 'CA', label: 'Canada' },
+  { id: 'AU', label: 'Australia' },
+  { id: 'INTL', label: 'International' },
 ]
 
 const MAJOR_TV_BRANDS: Array<{ id: string; label: string; color: string; regex: RegExp }> = [
@@ -134,10 +145,15 @@ export function VideoBrowserPanel({
   const [searching, setSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
 
-  // Live Networks with health check & auto-healing
+  // Live Networks with health check & auto-healing + Full English IPTV Directory
   const [networks, setNetworks] = useState<LiveNetworkEntry[]>([])
   const [networkCategoryFilter, setNetworkCategoryFilter] = useState<string>('Major US Networks')
   const [networkBrandFilter, setNetworkBrandFilter] = useState<string | null>(null)
+  const [networkCountryFilter, setNetworkCountryFilter] = useState<string>('ALL')
+  const [networkStatusFilter, setNetworkStatusFilter] = useState<'playable' | 'live' | 'all'>('playable')
+  const [visibleChannelLimit, setVisibleChannelLimit] = useState<number>(60)
+  const [syncingIptv, setSyncingIptv] = useState<boolean>(false)
+  const [verifyingSlice, setVerifyingSlice] = useState<boolean>(false)
   const [hdOnlyFilter, setHdOnlyFilter] = useState<boolean>(false)
   const [pinnedOnlyFilter, setPinnedOnlyFilter] = useState<boolean>(false)
   const [pinnedNetworkIds, setPinnedNetworkIds] = useState<string[]>(() => {
@@ -182,8 +198,18 @@ export function VideoBrowserPanel({
       ? MAJOR_TV_BRANDS.find((b) => b.id === networkBrandFilter) || null
       : null
     const list = networks.filter((n) => {
+      if (networkStatusFilter === 'live' && n.status !== 'live') return false
+      if (networkStatusFilter === 'playable' && n.status === 'offline') return false
       if (pinnedOnlyFilter && !pinnedSet.has(n.id)) return false
       if (hdOnlyFilter && !n.is_hd) return false
+      if (networkCountryFilter !== 'ALL') {
+        const cc = (n.country || 'INTL').toUpperCase()
+        if (networkCountryFilter === 'INTL') {
+          if (['US', 'UK', 'CA', 'AU'].includes(cc)) return false
+        } else if (cc !== networkCountryFilter) {
+          return false
+        }
+      }
       if (activeBrand) {
         if (!activeBrand.regex.test(n.name)) return false
       } else if (!q && networkCategoryFilter !== 'All' && n.category !== networkCategoryFilter) {
@@ -193,19 +219,40 @@ export function VideoBrowserPanel({
       return (
         n.name.toLowerCase().includes(q) ||
         n.category.toLowerCase().includes(q) ||
+        (n.country || '').toLowerCase().includes(q) ||
         (n.quality || '').toLowerCase().includes(q) ||
         (n.video?.title || '').toLowerCase().includes(q)
       )
     })
-    if (pinnedSet.size === 0) return list
-    return [...list].sort((a, b) => Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id)))
+    return [...list].sort((a, b) => {
+      const pinDiff = Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id))
+      if (pinDiff !== 0) return pinDiff
+      const statusRank = (s: string) => (s === 'live' ? 0 : s === 'ready' ? 1 : 2)
+      const stDiff = statusRank(a.status) - statusRank(b.status)
+      if (stDiff !== 0) return stDiff
+      return Number(Boolean(b.curated)) - Number(Boolean(a.curated))
+    })
   }, [
     networks,
     networkCategoryFilter,
     networkBrandFilter,
+    networkCountryFilter,
+    networkStatusFilter,
     hdOnlyFilter,
     pinnedOnlyFilter,
     pinnedNetworkIds,
+    networkSearch,
+  ])
+
+  useEffect(() => {
+    setVisibleChannelLimit(60)
+  }, [
+    networkCategoryFilter,
+    networkBrandFilter,
+    networkCountryFilter,
+    networkStatusFilter,
+    hdOnlyFilter,
+    pinnedOnlyFilter,
     networkSearch,
   ])
 
@@ -355,20 +402,67 @@ export function VideoBrowserPanel({
     setCheckingNetworks(true)
     setNetworkNotice(null)
     try {
-      const list = await api.listLiveNetworks(forceRecheck)
+      const list = await api.listLiveNetworks(forceRecheck, true)
       setNetworks(list)
       if (forceRecheck) {
         const liveCount = list.filter((n) => n.status === 'live').length
+        const readyCount = list.filter((n) => n.status === 'ready').length
         const healedCount = list.filter((n) => n.healed).length
         setNetworkNotice(
-          `Checked ${list.length} networks: ${liveCount} verified live` +
-            (healedCount > 0 ? ` (${healedCount} replaced with fresh active streams)` : '.'),
+          `Checked core networks: ${liveCount} verified live · ${readyCount} English IPTV directory channels ready` +
+            (healedCount > 0 ? ` (${healedCount} auto-healed)` : '.'),
         )
       }
     } catch (err) {
       setNetworkNotice(err instanceof Error ? err.message : 'Network health check failed')
     } finally {
       setCheckingNetworks(false)
+    }
+  }
+
+  const handleSyncEnglishIptv = async () => {
+    setSyncingIptv(true)
+    setNetworkNotice('Syncing full public English-speaking IPTV directory (iptv-org)...')
+    try {
+      const stats = await api.syncEnglishIptv(true)
+      const list = await api.listLiveNetworks(false, true)
+      setNetworks(list)
+      setNetworkNotice(
+        `Synced ${list.length.toLocaleString()} English IPTV channels (${stats.verified_live} directory + curated verified live).`,
+      )
+    } catch (err) {
+      setNetworkNotice(err instanceof Error ? err.message : 'English IPTV sync failed')
+    } finally {
+      setSyncingIptv(false)
+    }
+  }
+
+  const handleVerifyVisibleIptv = async () => {
+    const unverifiedIds = filteredNetworks
+      .filter((n) => !n.curated && n.status === 'ready')
+      .slice(0, 60)
+      .map((n) => n.id)
+    if (unverifiedIds.length === 0) {
+      setNetworkNotice('All channels in this view have already been verified!')
+      return
+    }
+    setVerifyingSlice(true)
+    setNetworkNotice(`Live-checking ${unverifiedIds.length} English IPTV channels in this view...`)
+    try {
+      const res = await api.verifyEnglishIptv({
+        channel_ids: unverifiedIds,
+        only_unverified: false,
+        limit: unverifiedIds.length,
+      })
+      const list = await api.listLiveNetworks(false, true)
+      setNetworks(list)
+      setNetworkNotice(
+        `Verified ${res.checked} channels: ${res.live} confirmed LIVE, ${res.offline} offline (hidden by Playable filter).`,
+      )
+    } catch (err) {
+      setNetworkNotice(err instanceof Error ? err.message : 'Batch verification failed')
+    } finally {
+      setVerifyingSlice(false)
     }
   }
 
@@ -1313,21 +1407,45 @@ export function VideoBrowserPanel({
                 <div>
                   <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
                     <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
-                    Live TV Guide — Major Networks &amp; 24/7 Channels
+                    Live TV Guide — All English IPTV &amp; Major Networks
+                    {networks.length > 0 && (
+                      <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10.5px] font-bold text-rose-200">
+                        {networks.filter((n) => n.status !== 'offline').length.toLocaleString()} channels
+                      </span>
+                    )}
                   </h2>
                   <p className="mt-0.5 text-[11px] text-slate-400">
-                    FOX, NBC, CBS, ABC, CNN, PBS, ION &amp; {networks.length || 185} organized live
-                    channels. Every link is verified live and auto-healed before playback.
+                    FOX, NBC, CBS, ABC, CNN, PBS, BBC &amp; the full public English-speaking IPTV
+                    directory ({networks.filter((n) => n.status === 'live').length} verified LIVE ·
+                    every channel auto-verified &amp; failover-healed on click).
                   </p>
                 </div>
-                <button
-                  disabled={checkingNetworks}
-                  onClick={() => refreshLiveNetworks(true)}
-                  className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/12 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/22 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${checkingNetworks ? 'animate-spin' : ''}`} />
-                  {checkingNetworks ? 'Checking All Links...' : 'Check & Auto-Heal All'}
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    disabled={verifyingSlice || checkingNetworks}
+                    onClick={handleVerifyVisibleIptv}
+                    className="flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/12 px-2.5 py-1.5 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/22 disabled:opacity-50"
+                  >
+                    <ShieldCheck className={`h-3.5 w-3.5 ${verifyingSlice ? 'animate-pulse' : ''}`} />
+                    {verifyingSlice ? 'Verifying...' : 'Verify Visible'}
+                  </button>
+                  <button
+                    disabled={syncingIptv || checkingNetworks}
+                    onClick={handleSyncEnglishIptv}
+                    className="flex items-center gap-1.5 rounded-lg border border-indigo-400/35 bg-indigo-500/12 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-200 transition hover:bg-indigo-500/22 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingIptv ? 'animate-spin' : ''}`} />
+                    {syncingIptv ? 'Syncing IPTV...' : 'Sync English IPTV'}
+                  </button>
+                  <button
+                    disabled={checkingNetworks}
+                    onClick={() => refreshLiveNetworks(true)}
+                    className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/12 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/22 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${checkingNetworks ? 'animate-spin' : ''}`} />
+                    {checkingNetworks ? 'Checking Core...' : 'Check Core 185'}
+                  </button>
+                </div>
               </div>
 
               {networkNotice && (
@@ -1347,7 +1465,7 @@ export function VideoBrowserPanel({
                       </span>
                       {MAJOR_TV_BRANDS.map((brand) => {
                         const count = networks.filter(
-                          (n) => n.status === 'live' && brand.regex.test(n.name),
+                          (n) => n.status !== 'offline' && brand.regex.test(n.name),
                         ).length
                         const active = networkBrandFilter === brand.id
                         return (
@@ -1395,12 +1513,73 @@ export function VideoBrowserPanel({
                         setNetworkSearch(e.target.value)
                         if (e.target.value.trim()) setNetworkBrandFilter(null)
                       }}
-                      placeholder={`Search all ${networks.length} channels...`}
-                      className="w-52 rounded-lg border border-white/10 bg-[#111523] px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-rose-400/50"
+                      placeholder={`Search all ${networks.filter((n) => n.status !== 'offline').length.toLocaleString()} English channels...`}
+                      className="w-56 rounded-lg border border-white/10 bg-[#111523] px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-rose-400/50"
                     />
                   </div>
 
-                  {/* Clean 9-Section TV Guide Category Tabs */}
+                  {/* Region & Status Filter Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Region:
+                      </span>
+                      {COUNTRY_FILTERS.map((cf) => {
+                        const count = networks.filter((n) => {
+                          if (networkStatusFilter === 'live' && n.status !== 'live') return false
+                          if (networkStatusFilter === 'playable' && n.status === 'offline') return false
+                          const cc = (n.country || 'INTL').toUpperCase()
+                          if (cf.id === 'ALL') return true
+                          if (cf.id === 'INTL') return !['US', 'UK', 'CA', 'AU'].includes(cc)
+                          return cc === cf.id
+                        }).length
+                        const active = networkCountryFilter === cf.id
+                        return (
+                          <button
+                            key={cf.id}
+                            onClick={() => {
+                              setNetworkCountryFilter(cf.id)
+                              setNetworkBrandFilter(null)
+                              if (cf.id !== 'ALL' && cf.id !== 'US' && networkCategoryFilter === 'Major US Networks') {
+                                setNetworkCategoryFilter('All')
+                              }
+                            }}
+                            className={`rounded-md px-2 py-0.5 text-[10.5px] font-medium transition ${
+                              active
+                                ? 'bg-indigo-500 text-white'
+                                : 'border border-white/10 bg-[#151a2b] text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {cf.label} ({count.toLocaleString()})
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#0c101b] p-0.5 text-[10.5px]">
+                      {(
+                        [
+                          { id: 'playable', label: 'All Playable' },
+                          { id: 'live', label: `Verified Live (${networks.filter((n) => n.status === 'live').length})` },
+                          { id: 'all', label: 'Include Offline' },
+                        ] as const
+                      ).map((st) => (
+                        <button
+                          key={st.id}
+                          onClick={() => setNetworkStatusFilter(st.id)}
+                          className={`rounded-md px-2 py-0.5 font-medium transition ${
+                            networkStatusFilter === st.id
+                              ? 'bg-emerald-500/25 text-emerald-200'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Clean TV Guide Category Tabs */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {pinnedNetworkIds.length > 0 && (
                       <button
@@ -1423,28 +1602,39 @@ export function VideoBrowserPanel({
                           : 'border border-sky-400/35 bg-sky-500/12 text-sky-200 hover:bg-sky-500/22'
                       }`}
                     >
-                      HD ({networks.filter((n) => n.status === 'live' && n.is_hd).length})
+                      HD ({networks.filter((n) => n.status !== 'offline' && n.is_hd).length.toLocaleString()})
                     </button>
-                    {networkCategories.map((cat) => (
-                      <button
-                        key={cat}
-                        onClick={() => {
-                          setNetworkCategoryFilter(cat)
-                          setNetworkBrandFilter(null)
-                        }}
-                        className={`rounded-full px-2.5 py-0.5 font-medium transition ${
-                          !networkBrandFilter && networkCategoryFilter === cat
-                            ? 'bg-rose-500 text-white'
-                            : 'border border-white/10 bg-[#151a2b] text-slate-300 hover:text-white'
-                        }`}
-                      >
-                        {cat} (
-                        {cat === 'All'
-                          ? networks.filter((n) => n.status === 'live').length
-                          : networks.filter((n) => n.category === cat && n.status === 'live').length}
-                        )
-                      </button>
-                    ))}
+                    {networkCategories.map((cat) => {
+                      const catCount = networks.filter((n) => {
+                        if (networkStatusFilter === 'live' && n.status !== 'live') return false
+                        if (networkStatusFilter === 'playable' && n.status === 'offline') return false
+                        if (networkCountryFilter !== 'ALL') {
+                          const cc = (n.country || 'INTL').toUpperCase()
+                          if (networkCountryFilter === 'INTL') {
+                            if (['US', 'UK', 'CA', 'AU'].includes(cc)) return false
+                          } else if (cc !== networkCountryFilter) {
+                            return false
+                          }
+                        }
+                        return cat === 'All' ? true : n.category === cat
+                      }).length
+                      return (
+                        <button
+                          key={cat}
+                          onClick={() => {
+                            setNetworkCategoryFilter(cat)
+                            setNetworkBrandFilter(null)
+                          }}
+                          className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                            !networkBrandFilter && networkCategoryFilter === cat
+                              ? 'bg-rose-500 text-white'
+                              : 'border border-white/10 bg-[#151a2b] text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {cat} ({catCount.toLocaleString()})
+                        </button>
+                      )
+                    })}
                   </div>
                 </div>
               )}
@@ -1459,9 +1649,11 @@ export function VideoBrowserPanel({
                   ))}
                 </div>
               ) : (
+                <>
                 <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                  {filteredNetworks.map((net) => {
+                  {filteredNetworks.slice(0, visibleChannelLimit).map((net) => {
                     const isLive = net.status === 'live' && Boolean(net.video)
+                    const isReady = net.status === 'ready' && Boolean(net.video)
                     const isCheckingThis = resolvingNetId === net.id
                     const isQuestionable = net.source_tier === 'questionable'
                     const isRelay = net.source_tier === 'relay'
@@ -1484,7 +1676,7 @@ export function VideoBrowserPanel({
                             ? 'border-amber-400/50 bg-amber-500/8 hover:border-amber-300/70'
                             : isRelay
                               ? 'border-amber-500/25 bg-[#151a2b] hover:border-amber-400/50'
-                              : isLive
+                              : isLive || isReady
                                 ? 'border-white/10 bg-[#151a2b] hover:border-rose-400/45 hover:bg-[#1a2035]'
                                 : 'border-white/6 bg-[#101320] opacity-75 hover:opacity-100'
                         }`}
@@ -1519,18 +1711,31 @@ export function VideoBrowserPanel({
                                   ? 'bg-indigo-500/20 text-indigo-200'
                                   : isLive
                                     ? 'bg-emerald-500/15 text-emerald-300'
-                                    : 'bg-slate-700/60 text-slate-400'
+                                    : isReady
+                                      ? 'bg-sky-500/15 text-sky-300'
+                                      : 'bg-slate-700/60 text-slate-400'
                               }`}
                             >
-                              {isCheckingThis ? 'Verifying...' : isLive ? '● LIVE' : 'Offline'}
+                              {isCheckingThis
+                                ? 'Verifying...'
+                                : isLive
+                                  ? '● LIVE'
+                                  : isReady
+                                    ? '▶ Ready'
+                                    : 'Offline'}
                             </span>
                           </div>
                         </div>
                         <div className="mt-1.5 flex items-center justify-between gap-1.5 text-[10.5px] text-slate-400">
                           <span className="truncate">
-                            {net.video?.title || `${net.category} · Click to find live stream`}
+                            {net.video?.title || `${net.category} · Click to verify & play`}
                           </span>
                           <div className="flex shrink-0 items-center gap-1">
+                            {net.country && net.country !== 'INTL' && (
+                              <span className="rounded bg-white/8 px-1.5 py-0.5 text-[9.5px] font-semibold text-slate-300">
+                                {net.country}
+                              </span>
+                            )}
                             {net.is_hd && net.quality && (
                               <span className="rounded bg-sky-500/18 px-1.5 py-0.5 text-[9.5px] font-bold text-sky-300">
                                 {net.quality}
@@ -1553,6 +1758,25 @@ export function VideoBrowserPanel({
                     )
                   })}
                 </div>
+                {filteredNetworks.length > visibleChannelLimit && (
+                  <div className="mt-3 flex items-center justify-center gap-2">
+                    <button
+                      onClick={() => setVisibleChannelLimit((n) => n + 80)}
+                      className="rounded-lg border border-white/12 bg-[#161b2d] px-4 py-1.5 text-xs font-semibold text-slate-200 transition hover:border-rose-400/50 hover:bg-[#1e2540]"
+                    >
+                      Show More Channels ({visibleChannelLimit} of {filteredNetworks.length.toLocaleString()})
+                    </button>
+                    {filteredNetworks.length <= 400 && (
+                      <button
+                        onClick={() => setVisibleChannelLimit(filteredNetworks.length)}
+                        className="rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/10"
+                      >
+                        Show All {filteredNetworks.length}
+                      </button>
+                    )}
+                  </div>
+                )}
+                </>
               )}
 
               <div className="mt-3 rounded-lg border border-white/8 bg-[#0c0f18] px-3 py-2 text-[10.5px] leading-relaxed text-slate-400">
