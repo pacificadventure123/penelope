@@ -25,6 +25,7 @@ import {
   Upload,
   Wand2,
   Wrench,
+  X,
 } from 'lucide-react'
 import { api } from '../api'
 import type {
@@ -127,6 +128,21 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
     setReloadNonce(Date.now())
   }
 
+  const clearWorkspace = (keepPrompt = true) => {
+    setActiveProject(null)
+    setEditorCode('')
+    setParamDraft({})
+    setPartNames([])
+    setHiddenParts([])
+    setRefineMode(false)
+    setViewMode('3d')
+    setError(null)
+    if (!keepPrompt) {
+      setPrompt('')
+      setRawPromptBackup(null)
+    }
+  }
+
   const loadWorkspace = async () => {
     try {
       const [tpls, projs, ks, mats] = await Promise.all([
@@ -209,16 +225,24 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
   const handleGenerate = async (overridePrompt?: string, forceRefine?: boolean) => {
     const q = (overridePrompt ?? prompt).trim()
     if (!q) return
+    const isRefine =
+      (forceRefine ?? refineMode) && Boolean(activeProject && editorCode.trim())
+    const refineCode = isRefine ? editorCode : ''
+    const refineProjectId = isRefine ? activeProject?.id || null : null
+
+    if (!isRefine) {
+      // Clear the previous model off screen immediately so new designs never overlap old geometry
+      clearWorkspace(true)
+    }
+
     setGenerating(true)
     setError(null)
     setNotice(null)
     try {
-      const isRefine =
-        (forceRefine ?? refineMode) && Boolean(activeProject && editorCode.trim())
       const built = await api.generateCadFromPrompt({
         prompt: q,
-        existing_code: isRefine ? editorCode : '',
-        project_id: isRefine ? activeProject?.id || null : null,
+        existing_code: refineCode,
+        project_id: refineProjectId,
         model_key: selectedModel,
         design_mode: designMode,
         quality,
@@ -504,7 +528,14 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                   rows={prompt.length > 110 ? 3 : 1}
                   value={prompt}
                   disabled={generating || enhancing}
-                  onChange={(e) => setPrompt(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    setPrompt(nextVal)
+                    // When typing a brand-new prompt with Refine OFF, clear the old model off the viewport
+                    if (!refineMode && activeProject && nextVal.trim().length > 0) {
+                      clearWorkspace(true)
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault()
@@ -547,17 +578,57 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                 {enhancing ? 'Enhancing...' : 'Enhance'}
               </button>
 
+              <div className="flex items-center rounded-lg border border-white/10 bg-[#0b0f1b] p-0.5 text-xs">
+                <button
+                  type="button"
+                  disabled={generating || enhancing}
+                  onClick={() => {
+                    if (activeProject) {
+                      clearWorkspace(true)
+                      setNotice('Viewport cleared — ready for a brand-new CAD design.')
+                    } else {
+                      setRefineMode(false)
+                    }
+                  }}
+                  title="Start a brand-new model (clears the current screen)"
+                  className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
+                    !refineMode
+                      ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/40'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  New Model
+                </button>
+                {activeProject && (
+                  <button
+                    type="button"
+                    disabled={generating || enhancing}
+                    onClick={() => setRefineMode(true)}
+                    title="Modify the currently displayed model in place"
+                    className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
+                      refineMode
+                        ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/50'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    Refine Model
+                  </button>
+                )}
+              </div>
+
               {activeProject && (
                 <button
                   type="button"
-                  onClick={() => setRefineMode((v) => !v)}
-                  className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
-                    refineMode
-                      ? 'border-amber-400/50 bg-amber-500/18 text-amber-200'
-                      : 'border-white/10 bg-[#151b2d] text-slate-300 hover:text-white'
-                  }`}
+                  disabled={generating || enhancing}
+                  onClick={() => {
+                    clearWorkspace(false)
+                    setNotice('Cleared active model from viewport (still available in Saved library).')
+                  }}
+                  title="Clear current model from the viewport without deleting it from Saved"
+                  className="flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/12 px-2.5 py-2 text-xs font-semibold text-rose-200 transition hover:bg-rose-500/22 disabled:opacity-45"
                 >
-                  {refineMode ? 'Refining Active' : 'New Model'}
+                  <X className="h-3.5 w-3.5" />
+                  Clear Model
                 </button>
               )}
 
@@ -768,6 +839,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                   {/* Active Canvas */}
                   {viewMode === '3d' && activeProject.stats.has_3d ? (
                     <CadViewport3D
+                      key={activeProject.id}
                       stlUrl={`/api/cad/projects/${encodeURIComponent(activeProject.id)}/export/stl`}
                       glbUrl={
                         activeProject.exports.includes('glb')
@@ -782,7 +854,18 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                         if (detected.length > 0) setPartNames(detected)
                       }}
                     />
-                  ) : viewMode === 'sketch' ? (
+                  ) : generating ? (
+                <div className="flex min-h-[475px] flex-col items-center justify-center gap-3 rounded-xl border border-cyan-500/20 bg-[#070b14] text-center">
+                  <Box className="h-10 w-10 animate-spin text-cyan-400" />
+                  <h3 className="text-sm font-bold text-slate-100">
+                    Designing Your New 3D CAD Model Locally...
+                  </h3>
+                  <p className="max-w-md text-xs text-slate-400">
+                    Compiling parametric OpenCASCADE B-Rep + watertight STL/GLB/STEP geometry on
+                    your local GPU. Previous model cleared so the new design renders cleanly.
+                  </p>
+                </div>
+              ) : viewMode === 'sketch' ? (
                     <CadSketcher2D onExtrude={handleSketchExtrude} busy={rebuilding} />
                   ) : viewMode === 'blueprint' ? (
                     <div className="overflow-hidden rounded-xl border border-cyan-500/25 bg-[#09111f] p-2">
@@ -919,6 +1002,17 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                     })()}
                   </div>
                 </>
+              ) : generating ? (
+                <div className="flex min-h-[475px] flex-col items-center justify-center gap-3 rounded-xl border border-cyan-500/20 bg-[#070b14] text-center">
+                  <Box className="h-10 w-10 animate-spin text-cyan-400" />
+                  <h3 className="text-sm font-bold text-slate-100">
+                    Designing Your New 3D CAD Model Locally...
+                  </h3>
+                  <p className="max-w-md text-xs text-slate-400">
+                    Compiling parametric OpenCASCADE B-Rep + watertight STL/GLB/STEP geometry on
+                    your local GPU. Previous model cleared so the new design renders cleanly.
+                  </p>
+                </div>
               ) : viewMode === 'sketch' ? (
                 <CadSketcher2D onExtrude={handleSketchExtrude} busy={rebuilding} />
               ) : (

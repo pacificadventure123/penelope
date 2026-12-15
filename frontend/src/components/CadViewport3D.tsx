@@ -601,6 +601,15 @@ export function CadViewport3D({
 
       if (onPartsDetected) onPartsDetected(detectedParts)
 
+      if (bboxHelperRef.current) {
+        scene.remove(bboxHelperRef.current)
+        bboxHelperRef.current = null
+      }
+      if (rootGroupRef.current) {
+        scene.remove(rootGroupRef.current)
+        rootGroupRef.current = null
+      }
+
       const bbHelper = new THREE.Box3Helper(groundedBox, new THREE.Color('#38bdf8'))
       bbHelper.visible = showBBox
       scene.add(bbHelper)
