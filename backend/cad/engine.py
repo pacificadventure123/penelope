@@ -1982,18 +1982,19 @@ class CADStudioEngine:
         url = assert_loopback_url(base_url) + "/chat/completions"
         tok = self.lmstudio.begin_activity("Designing CAD model", model_identifier, kind="cad")
         try:
+            req_body: dict[str, Any] = {
+                "model": model_identifier,
+                "messages": messages,
+                "temperature": 0.22,
+                "max_tokens": 3600,
+                "stream": False,
+            }
+            if "gemma" in model_identifier.lower():
+                req_body["reasoning_effort"] = "none"
+            else:
+                req_body["reasoning_effort"] = "low"
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0)) as client:
-                resp = await client.post(
-                    url,
-                    json={
-                        "model": model_identifier,
-                        "messages": messages,
-                        "temperature": 0.22,
-                        "max_tokens": 3800,
-                        "reasoning_effort": "low",
-                        "stream": False,
-                    },
-                )
+                resp = await client.post(url, json=req_body)
                 if resp.status_code != 200:
                     raise RuntimeError(f"LM Studio returned HTTP {resp.status_code}: {resp.text[:300]}")
                 data = resp.json()
@@ -2192,25 +2193,28 @@ class CADStudioEngine:
                 if not issues or q_score >= 96.0 or attempt == max_attempts - 1:
                     break
 
-                # Feed concrete geometric critic feedback back to local LM Studio for refinement
+                # Feed concrete geometric critic feedback back to local LM Studio (keep sliding 4-msg window!)
                 auto_healed = True
                 bullet_issues = "\n".join(f"- {iss}" for iss in issues)
-                messages.append({"role": "assistant", "content": f"```python\n{code}\n```"})
-                messages.append(
+                repair_messages = [
+                    messages[0],
+                    messages[1],
+                    {"role": "assistant", "content": f"```python\n{code}\n```"},
                     {
                         "role": "user",
                         "content": (
                             f"Geometric inspection scored your CAD build {q_score:.0f}/100 and found these defects:\n"
                             f"{bullet_issues}\n\n"
                             "Fix EVERY defect above so the model is 1 single watertight connected solid with accurate proportions, "
-                            "smooth curvature, and full semantic PBR materials. Return ONLY the complete improved Python script."
+                            "smooth curvature, thin base plate (8-14mm, NOT a solid brick), and full semantic PBR materials. "
+                            "Return ONLY the complete improved Python script."
                         ),
-                    }
-                )
+                    },
+                ]
                 reply = await self._call_local_cad_llm(
                     base_url=base_url,
                     model_identifier=identifier,
-                    messages=messages,
+                    messages=repair_messages,
                 )
                 code = _extract_python_code(reply)
             except (CADExecutionError, CADSecurityError) as err:
@@ -2219,21 +2223,23 @@ class CADStudioEngine:
                 if attempt == max_attempts - 1:
                     raise
                 auto_healed = True
-                messages.append({"role": "assistant", "content": f"```python\n{code}\n```"})
-                messages.append(
+                err_messages = [
+                    messages[0],
+                    messages[1],
+                    {"role": "assistant", "content": f"```python\n{code}\n```"},
                     {
                         "role": "user",
                         "content": (
                             f"Your CAD script failed with this error:\n{err}\n\n"
-                            "Fix the error (no imports, overlap joined parts, use cad.part() / cad.add_axle_pair()) "
+                            "Fix the error (no imports, assign immutable `.translate`/`.rotate` return values, overlap joined parts >=2.5mm) "
                             "and return ONLY the corrected complete Python script."
                         ),
-                    }
-                )
+                    },
+                ]
                 reply = await self._call_local_cad_llm(
                     base_url=base_url,
                     model_identifier=identifier,
-                    messages=messages,
+                    messages=err_messages,
                 )
                 code = _extract_python_code(reply)
 
@@ -2268,25 +2274,27 @@ class CADStudioEngine:
                     auto_healed = True
                     base_url, identifier = await self.lmstudio.ensure_chat_model(chosen, context_length=16384)
                     defects_list = "\n".join(f"- {d}" for d in (verdict.get("defects") or [])) or f"- {verdict.get('summary')}"
-                    messages.append({"role": "assistant", "content": f"```python\n{best_res.get('code', '')}\n```"})
-                    messages.append(
+                    vis_messages = [
+                        messages[0],
+                        messages[1],
+                        {"role": "assistant", "content": f"```python\n{best_res.get('code', '')}\n```"},
                         {
                             "role": "user",
                             "content": (
                                 f"VISUAL INSPECTION of your rendered 4-view 3D model scored {verdict['visual_score']}/100.\n"
                                 f"Verdict: {verdict['summary']}\n"
                                 f"Visual defects seen in the 3D render:\n{defects_list}\n"
-                                f"Required fixes: {verdict.get('fix_instructions') or 'Fix orientation, silhouette, and proportions.'}\n\n"
-                                "Remember: X=length, Y=width, Z=up (bottom at z=0). Wheels MUST be rotated .rotate(90,0,0) at the bottom. "
-                                "Use cad.sculpt_vehicle / cad.sculpt_train / cad.sculpt_aircraft when applicable. "
+                                f"Required fixes: {verdict.get('fix_instructions') or 'Fix orientation, silhouette, proportions, and missing subassemblies.'}\n\n"
+                                "Remember: X=length, Y=width, Z=up (bottom flat at z=0). Keep base plates thin (8-14mm), NEVER make a solid brick, "
+                                "assign all `.translate()`/`.rotate()` calls, and ensure 1 single watertight connected solid (`comps=1`). "
                                 "Return ONLY the corrected complete Python script."
                             ),
-                        }
-                    )
+                        },
+                    ]
                     repaired_raw = await self._call_local_cad_llm(
                         base_url=base_url,
                         model_identifier=identifier,
-                        messages=messages,
+                        messages=vis_messages,
                     )
                     repaired_code = _extract_python_code(repaired_raw)
                     try:
