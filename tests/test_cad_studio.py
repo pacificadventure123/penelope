@@ -215,3 +215,73 @@ def test_sculpt_train_and_aircraft_plus_4view_render_and_gen3d_guardrail() -> No
                 web_access_enabled=False,
             )
         )
+
+
+def test_multidomain_sculptors_all_watertight_single_component():
+    """All 14 new engineering sculpt styles across tools/motors/diesel/gas/rc must be 100% watertight & 1-component."""
+    from backend.cad.dsl import execute_cad_script
+
+    scripts = [
+        ("tool_wrench", "cad.sculpt_tool(style='wrench', length=160, size=14)"),
+        ("tool_drill", "cad.sculpt_tool(style='drill', length=170, height=140)"),
+        ("tool_hammer", "cad.sculpt_tool(style='hammer', length=180, size=75)"),
+        ("tool_screwdriver", "cad.sculpt_tool(style='screwdriver', length=175, size=13)"),
+        ("emotor_nema", "cad.sculpt_electric_motor(style='nema_stepper', diameter=42, length=48)"),
+        ("emotor_bldc", "cad.sculpt_electric_motor(style='bldc_outrunner', diameter=36, length=36)"),
+        ("emotor_ac", "cad.sculpt_electric_motor(style='ac_induction', diameter=72, length=130)"),
+        ("diesel_i6", "cad.sculpt_diesel_engine(style='inline6_turbo', length=155, width=76, height=96)"),
+        ("diesel_v8", "cad.sculpt_diesel_engine(style='v8_marine', length=150, width=96, height=96)"),
+        ("gas_v8_blower", "cad.sculpt_gas_engine(style='v8_blower', length=138, width=100, height=105)"),
+        ("gas_ohv", "cad.sculpt_gas_engine(style='ohv_single', length=125, width=95, height=100)"),
+        ("rc_buggy", "cad.sculpt_rc(style='buggy', length=200, width=120, height=66)"),
+        ("rc_crawler", "cad.sculpt_rc(style='crawler', length=205, width=114, height=82)"),
+        ("rc_drift", "cad.sculpt_rc(style='drift_car', length=195, width=94, height=52)"),
+    ]
+    for name, code in scripts:
+        art = execute_cad_script(code, defer_heavy_exports=True)
+        assert art.stats["watertight"] is True, f"{name} not watertight"
+        assert art.stats["connected_components"] == 1, f"{name} has {art.stats['connected_components']} components"
+        assert art.stats["triangles"] >= 300, f"{name} too few triangles ({art.stats['triangles']})"
+        assert art.stl_bytes and len(art.stl_bytes) > 84, f"{name} missing binary STL"
+        assert art.glb_bytes and art.glb_bytes[:4] == b"glTF", f"{name} missing PBR GLB"
+        assert art.dxf_bytes and b"ENTITIES" in art.dxf_bytes, f"{name} missing DXF"
+
+
+def test_fast_compiler_multidomain_and_lazy_step_export(tmp_path, monkeypatch):
+    """Fast compiler covers all 6 domains deterministically, falls back cleanly on novel prompts, and lazy STEP works."""
+    import asyncio
+    from backend.cad.fast_compiler import fast_compile_cad_script, fast_enhance_prompt
+    from backend.cad import engine as cad_engine
+    from backend.cad.engine import CADStudioEngine
+
+    samples = [
+        ("futuristic hypercar length 210mm", "vehicles"),
+        ("14mm combination wrench", "tools"),
+        ("NEMA 17 stepper motor 42mm", "electric_motors"),
+        ("inline 6 turbo diesel engine", "diesel"),
+        ("supercharged V8 muscle car gas engine", "gas"),
+        ("1/10 RC desert racing buggy", "rc"),
+    ]
+    for prompt, expected_domain in samples:
+        enh = fast_enhance_prompt(prompt)
+        assert enh is not None and len(enh["enhanced_prompt"]) >= 80
+        intent = fast_compile_cad_script(enh["enhanced_prompt"])
+        assert intent is not None and intent.domain == expected_domain
+        assert len(intent.code) > 40
+
+    # Novel/abstract mechanical prompts must return None so local LM Studio handles them
+    assert fast_compile_cad_script("custom articulated dragon figurine with runes") is None
+
+    # Verify write-behind project cache + lazy on-demand STEP/OBJ generation via real generate_from_prompt fast path
+    monkeypatch.setattr(cad_engine, "CAD_PROJECTS_DIR", tmp_path)
+    eng = CADStudioEngine(lmstudio=None)  # type: ignore[arg-type]
+    proj = asyncio.run(eng.generate_from_prompt(prompt="14mm combination wrench", design_mode="3d_solid"))
+    assert proj["stats"]["watertight"] is True
+    assert proj["stats"]["connected_components"] == 1
+    assert eng.get_project(proj["id"]) is not None
+    step_bytes, _, _ = eng.get_export_file(proj["id"], "step")
+    assert step_bytes and b"ISO-10303-21" in step_bytes[:200]
+    obj_bytes, _, _ = eng.get_export_file(proj["id"], "obj")
+    assert obj_bytes and len(obj_bytes) > 200
+    eng.delete_project(proj["id"])
+

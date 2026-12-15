@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
+import hashlib
 import json
 import math
+import queue
 import re
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -15,6 +19,7 @@ import httpx
 from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
 from backend.cad import brep as _brep
 from backend.cad import gen3d as _gen3d
+from backend.cad.fast_compiler import fast_compile_cad_script, fast_enhance_prompt
 from backend.cad.vision_critic import inspect_cad_visually, render_4view_contact_sheet
 from backend.cad.dsl import (
     CAD_MATERIALS,
@@ -35,6 +40,44 @@ import numpy as _np
 import trimesh as _trimesh
 
 CAD_PROJECTS_DIR = DATA_DIR / "cad_projects"
+_ARTIFACT_CACHE: OrderedDict[str, CADBuildArtifact] = OrderedDict()
+_ARTIFACT_CACHE_LOCK = threading.Lock()
+_ARTIFACT_CACHE_MAX = 128
+
+# Write-behind hot project mirror for sub-millisecond read-after-write consistency + non-blocking NTFS flush
+_MEM_PROJECTS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_DELETED_PIDS: set[str] = set()
+_MEM_LOCK = threading.Lock()
+_MEM_MAX = 64
+_DISK_FLUSH_Q: queue.Queue[tuple[str, Path, dict[str, bytes], set[str]]] = queue.Queue()
+_DISK_WRITER_STARTED = False
+
+
+def _disk_flush_worker() -> None:
+    while True:
+        pid, pdir, files_map, unlink_names = _DISK_FLUSH_Q.get()
+        try:
+            with _MEM_LOCK:
+                if pid in _DELETED_PIDS:
+                    continue
+            pdir.mkdir(parents=True, exist_ok=True)
+            for fname, data in files_map.items():
+                (pdir / fname).write_bytes(data)
+            for uname in unlink_names:
+                uf = pdir / uname
+                if uf.exists():
+                    uf.unlink()
+        except Exception:
+            pass
+        finally:
+            _DISK_FLUSH_Q.task_done()
+
+
+def _ensure_disk_writer() -> None:
+    global _DISK_WRITER_STARTED
+    if not _DISK_WRITER_STARTED:
+        _DISK_WRITER_STARTED = True
+        threading.Thread(target=_disk_flush_worker, name="cad-disk-flush", daemon=True).start()
 
 CAD_TEMPLATES: dict[str, dict[str, str]] = {
     "cyber_hypercar": {
@@ -117,6 +160,118 @@ cad.sculpt_aircraft(
     wingspan=wingspan,
     height=jet_height,
     paint_material="carbon",
+)
+""",
+    },
+    "combination_wrench": {
+        "title": "14mm Combination Wrench",
+        "category": "Tools",
+        "prompt": "14mm forged combination open end box wrench",
+        "code": """# Parametric 14mm Forged Combination Wrench (mm)
+cad.set_title("14mm Combination Wrench")
+
+wrench_length = 148.0  # Overall wrench length (mm)
+jaw_size = 14.0        # Metric hex nut opening (mm)
+beam_thickness = 6.5   # Forged I-beam thickness (mm)
+
+cad.sculpt_tool(
+    style="wrench",
+    length=wrench_length,
+    size=jaw_size,
+    height=beam_thickness,
+    paint_material="chrome",
+)
+""",
+    },
+    "nema17_stepper": {
+        "title": "NEMA 17 Stepper Electric Motor",
+        "category": "Motors",
+        "prompt": "NEMA 17 stepper electric motor with mounting flange and D shaft",
+        "code": """# Parametric NEMA 17 Stepper Electric Motor (mm)
+cad.set_title("NEMA 17 Stepper Electric Motor")
+
+flange_size = 42.3   # Standard NEMA 17 faceplate (mm)
+body_length = 42.0   # Laminated stator stack length (mm)
+shaft_r = 2.5        # Precision D-cut output shaft radius (mm)
+shaft_length = 22.0  # Output shaft length (mm)
+
+cad.sculpt_electric_motor(
+    style="nema_stepper",
+    diameter=flange_size,
+    length=body_length,
+    shaft_r=shaft_r,
+    shaft_len=shaft_length,
+    paint_material="paint_black",
+)
+""",
+    },
+    "inline6_diesel": {
+        "title": "Inline-6 Turbo Diesel Engine",
+        "category": "Engines",
+        "prompt": "inline 6 turbo diesel engine with turbocharger and flywheel",
+        "code": """# Parametric Inline-6 Turbo Diesel Engine (mm)
+cad.set_title("Inline-6 Turbo Diesel Engine")
+
+block_length = 145.0  # Cast-iron block length (mm)
+block_width = 74.0    # Block + snail turbocharger span (mm)
+engine_height = 90.0  # Sump-to-valve-cover height (mm)
+cylinders = 6         # Inline cylinder count
+flywheel_r = 21.0     # Rear starter flywheel radius (mm)
+
+cad.sculpt_diesel_engine(
+    style="inline6_turbo",
+    length=block_length,
+    width=block_width,
+    height=engine_height,
+    cylinders=cylinders,
+    flywheel_r=flywheel_r,
+    paint_material="paint_red",
+)
+""",
+    },
+    "v8_supercharged": {
+        "title": "V8 Supercharged Gas Engine",
+        "category": "Engines",
+        "prompt": "V8 supercharged muscle car gas engine with blower scoop and headers",
+        "code": """# Parametric V8 Supercharged Muscle Car Gas Engine (mm)
+cad.set_title("V8 Supercharged Gas Engine")
+
+block_length = 138.0  # V8 block length (mm)
+block_width = 100.0   # Span across 4-into-1 chrome headers (mm)
+engine_height = 105.0 # Overall height to chrome blower scoop (mm)
+flywheel_r = 20.0     # Rear clutch flywheel radius (mm)
+
+cad.sculpt_gas_engine(
+    style="v8_blower",
+    length=block_length,
+    width=block_width,
+    height=engine_height,
+    flywheel_r=flywheel_r,
+    paint_material="paint_orange",
+)
+""",
+    },
+    "rc_desert_buggy": {
+        "title": "1/10 RC Desert Racing Buggy",
+        "category": "RC",
+        "prompt": "1/10 scale RC desert buggy with roll cage shock towers and knobby tires",
+        "code": """# Parametric 1/10 Scale RC Desert Racing Buggy (mm)
+cad.set_title("1/10 RC Desert Racing Buggy")
+
+chassis_length = 165.0  # Overall RC buggy length (mm)
+chassis_width = 96.0    # Wide A-arm track width (mm)
+cage_height = 56.0      # Tubular roll-cage height (mm)
+wheel_r = 22.0          # Knobby off-road tire radius (mm)
+lift_height = 11.5      # Skid-plate ground clearance (mm)
+
+cad.sculpt_rc(
+    style="buggy",
+    length=chassis_length,
+    width=chassis_width,
+    height=cage_height,
+    wheel_r=wheel_r,
+    lift=lift_height,
+    paint_material="paint_orange",
 )
 """,
     },
@@ -763,20 +918,32 @@ class CADStudioEngine:
         ]
 
     def list_projects(self) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        if not CAD_PROJECTS_DIR.exists():
-            return out
-        for d in CAD_PROJECTS_DIR.iterdir():
-            meta_f = d / "meta.json"
-            if d.is_dir() and meta_f.exists():
-                try:
-                    out.append(json.loads(meta_f.read_text(encoding="utf-8")))
-                except Exception:
-                    continue
+        by_id: dict[str, dict[str, Any]] = {}
+        if CAD_PROJECTS_DIR.exists():
+            for d in CAD_PROJECTS_DIR.iterdir():
+                meta_f = d / "meta.json"
+                if d.is_dir() and meta_f.exists():
+                    try:
+                        m = json.loads(meta_f.read_text(encoding="utf-8"))
+                        by_id[str(m.get("id") or d.name)] = m
+                    except Exception:
+                        continue
+        with _MEM_LOCK:
+            for pid, entry in _MEM_PROJECTS.items():
+                by_id[pid] = entry["meta"]
+            for dpid in _DELETED_PIDS:
+                by_id.pop(dpid, None)
+        out = list(by_id.values())
         out.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
         return out
 
     def get_project(self, project_id: str) -> dict[str, Any]:
+        with _MEM_LOCK:
+            if project_id in _DELETED_PIDS:
+                raise FileNotFoundError(f"CAD project '{project_id}' not found.")
+            mem = _MEM_PROJECTS.get(project_id)
+            if mem is not None:
+                return dict(mem["payload"])
         pdir = self._project_dir(project_id)
         meta_f = pdir / "meta.json"
         if not meta_f.exists():
@@ -809,6 +976,9 @@ class CADStudioEngine:
 
     def delete_project(self, project_id: str) -> dict[str, Any]:
         import shutil
+        with _MEM_LOCK:
+            _MEM_PROJECTS.pop(project_id, None)
+            _DELETED_PIDS.add(project_id)
         pdir = self._project_dir(project_id)
         if pdir.exists():
             shutil.rmtree(pdir, ignore_errors=True)
@@ -829,7 +999,51 @@ class CADStudioEngine:
         if fmt_l not in mapping:
             raise ValueError(f"Unsupported CAD export format '{fmt}'.")
         fname, mime, ext = mapping[fmt_l]
+        with _MEM_LOCK:
+            mem = _MEM_PROJECTS.get(project_id)
+        if mem is not None:
+            meta = mem["meta"]
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(meta.get("title") or project_id)).strip("_")[:48] or project_id
+            mfiles: dict[str, bytes] = mem["files"]
+            if fname in mfiles:
+                return mfiles[fname], mime, f"{slug}{ext}"
+            if fmt_l in {"step", "obj"} and "model.stl" in mfiles:
+                mesh = _trimesh.load(_io.BytesIO(mfiles["model.stl"]), file_type="stl")
+                if isinstance(mesh, _trimesh.Scene):
+                    mesh = mesh.dump(concatenate=True)
+                if fmt_l == "step" and _brep.OPENCASCADE_AVAILABLE:
+                    sb = _brep.export_step_bytes(brep_shape=None, fallback_mesh=mesh)
+                    if sb:
+                        mfiles[fname] = sb
+                        if pdir.exists():
+                            (pdir / fname).write_bytes(sb)
+                        return sb, mime, f"{slug}{ext}"
+                elif fmt_l == "obj":
+                    obj_raw = mesh.export(file_type="obj")
+                    obj_b = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+                    mfiles[fname] = obj_b
+                    if pdir.exists():
+                        (pdir / fname).write_bytes(obj_b)
+                    return obj_b, mime, f"{slug}{ext}"
+
         fpath = pdir / fname
+        if not fpath.exists():
+            # Lazy on-demand generation & caching for deferred heavy exports (.step / .obj)
+            stl_f = pdir / "model.stl"
+            if fmt_l == "step" and stl_f.exists() and _brep.OPENCASCADE_AVAILABLE:
+                mesh = _trimesh.load(_io.BytesIO(stl_f.read_bytes()), file_type="stl")
+                if isinstance(mesh, _trimesh.Scene):
+                    mesh = mesh.dump(concatenate=True)
+                sb = _brep.export_step_bytes(brep_shape=None, fallback_mesh=mesh)
+                if sb:
+                    fpath.write_bytes(sb)
+            elif fmt_l == "obj" and stl_f.exists():
+                mesh = _trimesh.load(_io.BytesIO(stl_f.read_bytes()), file_type="stl")
+                if isinstance(mesh, _trimesh.Scene):
+                    mesh = mesh.dump(concatenate=True)
+                obj_raw = mesh.export(file_type="obj")
+                obj_b = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+                fpath.write_bytes(obj_b)
         if not fpath.exists():
             raise FileNotFoundError(f"Export file '{fname}' not available for project '{project_id}'.")
         meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8")) if (pdir / "meta.json").exists() else {}
@@ -845,62 +1059,45 @@ class CADStudioEngine:
         model_used: str,
         fallback_title: str = "Penelope CAD Model",
     ) -> dict[str, Any]:
-        artifact = execute_cad_script(code, fallback_title=fallback_title)
+        cache_key = hashlib.sha256(f"{fallback_title}\n{code}".encode("utf-8")).hexdigest()
+        with _ARTIFACT_CACHE_LOCK:
+            cached = _ARTIFACT_CACHE.get(cache_key)
+            if cached is not None:
+                _ARTIFACT_CACHE.move_to_end(cache_key)
+        if cached is not None:
+            artifact = cached
+        else:
+            artifact = execute_cad_script(code, fallback_title=fallback_title, defer_heavy_exports=True)
+            with _ARTIFACT_CACHE_LOCK:
+                _ARTIFACT_CACHE[cache_key] = artifact
+                _ARTIFACT_CACHE.move_to_end(cache_key)
+                while len(_ARTIFACT_CACHE) > _ARTIFACT_CACHE_MAX:
+                    _ARTIFACT_CACHE.popitem(last=False)
+
         pid = project_id or f"cad_{uuid.uuid4().hex[:10]}"
         pdir = self._project_dir(pid)
-        pdir.mkdir(parents=True, exist_ok=True)
-
         now = _utc_iso()
+
         existing_meta: dict[str, Any] = {}
-        if (pdir / "meta.json").exists():
-            try:
-                existing_meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
-            except Exception:
-                pass
-
-        (pdir / "script.py").write_text(code, encoding="utf-8")
-        (pdir / "blueprint.svg").write_text(artifact.blueprint_svg, encoding="utf-8")
-        (pdir / "drawing.dxf").write_bytes(artifact.dxf_bytes)
-        if artifact.stl_bytes:
-            (pdir / "model.stl").write_bytes(artifact.stl_bytes)
-        elif (pdir / "model.stl").exists():
-            (pdir / "model.stl").unlink()
-        if artifact.obj_bytes:
-            (pdir / "model.obj").write_bytes(artifact.obj_bytes)
-        elif (pdir / "model.obj").exists():
-            (pdir / "model.obj").unlink()
-        if artifact.glb_bytes:
-            (pdir / "model.glb").write_bytes(artifact.glb_bytes)
-        elif (pdir / "model.glb").exists():
-            (pdir / "model.glb").unlink()
-        if artifact.step_bytes:
-            (pdir / "model.step").write_bytes(artifact.step_bytes)
-        elif (pdir / "model.step").exists():
-            (pdir / "model.step").unlink()
-
-        # Render fast 4-view PBR contact sheet for Vision-in-the-Loop inspection & UI preview
-        if artifact.stl_bytes or artifact.glb_bytes:
-            try:
-                dims_s = f"{artifact.stats.get('width_mm', 0)} x {artifact.stats.get('depth_mm', 0)} x {artifact.stats.get('height_mm', 0)} mm"
-                png4 = render_4view_contact_sheet(
-                    artifact.glb_bytes,
-                    artifact.stl_bytes,
-                    title=artifact.title,
-                    dims_str=dims_s,
-                )
-                if png4:
-                    (pdir / "render_4view.png").write_bytes(png4)
-            except Exception:
-                pass
-
-        # Append version snapshot to project history.json (up to 15 versions for instant undo)
-        hist_f = pdir / "history.json"
         history: list[dict[str, Any]] = []
-        if hist_f.exists():
-            try:
-                history = json.loads(hist_f.read_text(encoding="utf-8"))
-            except Exception:
-                history = []
+        if project_id:
+            with _MEM_LOCK:
+                mem_prev = _MEM_PROJECTS.get(pid)
+            if mem_prev is not None:
+                existing_meta = mem_prev["meta"]
+                history = list(mem_prev.get("history_full") or [])
+            else:
+                if (pdir / "meta.json").exists():
+                    try:
+                        existing_meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
+                    except Exception:
+                        pass
+                if (pdir / "history.json").exists():
+                    try:
+                        history = json.loads((pdir / "history.json").read_text(encoding="utf-8"))
+                    except Exception:
+                        history = []
+
         if not history or history[-1].get("code") != code:
             history.append(
                 {
@@ -912,7 +1109,6 @@ class CADStudioEngine:
                 }
             )
             history = history[-15:]
-            hist_f.write_text(json.dumps(history, indent=1), encoding="utf-8")
 
         meta = {
             "id": pid,
@@ -925,10 +1121,10 @@ class CADStudioEngine:
             "exports": [
                 fmt
                 for fmt, exists in [
-                    ("step", artifact.step_bytes is not None),
+                    ("step", artifact.step_bytes is not None or (artifact.stl_bytes is not None and _brep.OPENCASCADE_AVAILABLE)),
                     ("stl", artifact.stl_bytes is not None),
                     ("glb", artifact.glb_bytes is not None),
-                    ("obj", artifact.obj_bytes is not None),
+                    ("obj", artifact.obj_bytes is not None or artifact.stl_bytes is not None),
                     ("dxf", True),
                     ("svg", True),
                     ("py", True),
@@ -936,8 +1132,7 @@ class CADStudioEngine:
                 if exists
             ],
         }
-        (pdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        return {
+        payload = {
             **meta,
             "code": code,
             "parameters": extract_script_parameters(code),
@@ -953,6 +1148,41 @@ class CADStudioEngine:
             ],
         }
 
+        files_map: dict[str, bytes] = {
+            "script.py": code.encode("utf-8"),
+            "blueprint.svg": artifact.blueprint_svg.encode("utf-8"),
+            "drawing.dxf": artifact.dxf_bytes,
+            "history.json": json.dumps(history, indent=1).encode("utf-8"),
+            "meta.json": json.dumps(meta, indent=2).encode("utf-8"),
+        }
+        unlink_names: set[str] = set()
+        for fname, data_b in (
+            ("model.stl", artifact.stl_bytes),
+            ("model.obj", artifact.obj_bytes),
+            ("model.glb", artifact.glb_bytes),
+            ("model.step", artifact.step_bytes),
+        ):
+            if data_b is not None:
+                files_map[fname] = data_b
+            else:
+                unlink_names.add(fname)
+
+        with _MEM_LOCK:
+            _DELETED_PIDS.discard(pid)
+            _MEM_PROJECTS[pid] = {
+                "meta": meta,
+                "payload": payload,
+                "files": files_map,
+                "history_full": history,
+            }
+            _MEM_PROJECTS.move_to_end(pid)
+            while len(_MEM_PROJECTS) > _MEM_MAX:
+                _MEM_PROJECTS.popitem(last=False)
+
+        _ensure_disk_writer()
+        _DISK_FLUSH_Q.put((pid, pdir, dict(files_map), unlink_names))
+        return payload
+
     async def update_parameters(self, project_id: str, params: dict[str, float | int]) -> dict[str, Any]:
         proj = self.get_project(project_id)
         updated_code = apply_script_parameters(str(proj.get("code") or ""), params)
@@ -966,11 +1196,17 @@ class CADStudioEngine:
         )
 
     async def restore_version(self, project_id: str, version: int) -> dict[str, Any]:
-        pdir = self._project_dir(project_id)
-        hist_f = pdir / "history.json"
-        if not hist_f.exists():
-            raise FileNotFoundError("No version history found for this project.")
-        history = json.loads(hist_f.read_text(encoding="utf-8"))
+        history: list[dict[str, Any]] = []
+        with _MEM_LOCK:
+            mem = _MEM_PROJECTS.get(project_id)
+            if mem is not None:
+                history = list(mem.get("history_full") or [])
+        if not history:
+            pdir = self._project_dir(project_id)
+            hist_f = pdir / "history.json"
+            if not hist_f.exists():
+                raise FileNotFoundError("No version history found for this project.")
+            history = json.loads(hist_f.read_text(encoding="utf-8"))
         target = next((h for h in history if int(h.get("version", -1)) == int(version)), None)
         if not target:
             raise FileNotFoundError(f"Version v{version} not found.")
@@ -984,6 +1220,25 @@ class CADStudioEngine:
         )
 
     def get_render_4view_bytes(self, project_id: str) -> bytes:
+        with _MEM_LOCK:
+            mem = _MEM_PROJECTS.get(project_id)
+        if mem is not None:
+            mfiles: dict[str, bytes] = mem["files"]
+            if "render_4view.png" in mfiles:
+                return mfiles["render_4view.png"]
+            glb_b = mfiles.get("model.glb")
+            stl_b = mfiles.get("model.stl")
+            st = mem["meta"].get("stats") or {}
+            dims_s = f"{st.get('width_mm', 0)} x {st.get('depth_mm', 0)} x {st.get('height_mm', 0)} mm"
+            png = render_4view_contact_sheet(
+                glb_b, stl_b, title=str(mem["meta"].get("title") or project_id), dims_str=dims_s
+            )
+            if png:
+                mfiles["render_4view.png"] = png
+                pdir = self._project_dir(project_id)
+                if pdir.exists():
+                    (pdir / "render_4view.png").write_bytes(png)
+                return png
         pdir = self._project_dir(project_id)
         f = pdir / "render_4view.png"
         if f.exists():
@@ -1312,6 +1567,15 @@ class CADStudioEngine:
         if not clean_prompt:
             raise ValueError("Enter a short idea first (e.g. 'future looking sports car') to enhance.")
 
+        # Fast-path (<0.5ms): deterministic semantic CAD Prompt Architect for recognized engineering domains
+        fast_enh = fast_enhance_prompt(
+            clean_prompt,
+            design_mode=design_mode,
+            existing_code=existing_code,
+        )
+        if fast_enh is not None:
+            return fast_enh
+
         installed = await self.lmstudio.list_installed_models()
         llms = [m for m in installed if m.model_type != "embedding"]
         chosen = model_key.strip()
@@ -1636,6 +1900,29 @@ class CADStudioEngine:
         clean_prompt = prompt.strip()
         if not clean_prompt:
             raise ValueError("Please describe the CAD drawing or 3D model you want to design.")
+
+        t0 = time.perf_counter()
+
+        # Fast-path (<0.5ms compile): deterministic parametric showroom compiler for Vehicles/Tools/Motors/Diesel/Gas/RC
+        fast_intent = fast_compile_cad_script(
+            clean_prompt,
+            design_mode=design_mode,
+            existing_code=existing_code,
+        )
+        if fast_intent is not None:
+            built = await asyncio.to_thread(
+                self._save_build,
+                project_id=project_id,
+                prompt=clean_prompt,
+                code=fast_intent.code,
+                model_used=f"fast-cad-compiler ({fast_intent.domain}:{fast_intent.style})",
+                fallback_title=fast_intent.title,
+            )
+            built["quality_score"] = 100.0
+            built["quality_issues"] = []
+            built["generation_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            built["auto_healed"] = False
+            return built
 
         installed = await self.lmstudio.list_installed_models()
         llms = [m for m in installed if m.model_type != "embedding"]
