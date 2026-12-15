@@ -13,6 +13,7 @@ import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { VideoBrowserPanel, type VideoBrowseCategory } from './components/VideoBrowserPanel'
 import type {
+  AIActivityStatus,
   Attachment,
   ChatMessage,
   Citation,
@@ -47,6 +48,7 @@ export default function App() {
   }
 
   const [status, setStatus] = useState<SystemStatus | null>(null)
+  const [aiActivity, setAiActivity] = useState<AIActivityStatus | null>(null)
   const [routeMode, setRouteMode] = useState('auto')
   const [conversations, setConversations] = useState<Conversation[]>([])
   const [searchQuery, setSearchQuery] = useState('')
@@ -68,10 +70,41 @@ export default function App() {
     try {
       const s = await api.getStatus()
       setStatus(s)
+      if (s.ai_activity) setAiActivity(s.ai_activity)
     } catch {
       // Backend might still be starting
     }
   }, [])
+
+  // Ultra-fast RAM-backed polling (1s) so TopBar AI Activity indicator updates live across every tab
+  useEffect(() => {
+    let alive = true
+    const poll = async () => {
+      try {
+        const act = await api.getAiActivity()
+        if (alive) setAiActivity(act)
+      } catch {
+        // ignore transient errors
+      }
+    }
+    poll()
+    const id = window.setInterval(poll, 1000)
+    return () => {
+      alive = false
+      window.clearInterval(id)
+    }
+  }, [])
+
+  // Reflect active AI working status in the browser tab title too
+  useEffect(() => {
+    const active = Boolean(aiActivity?.active || isStreaming)
+    if (active) {
+      const lbl = aiActivity?.label || 'AI Working'
+      document.title = `⚡ ${lbl} · Penelope`
+    } else {
+      document.title = 'Penelope — Local AI Assistant'
+    }
+  }, [aiActivity?.active, aiActivity?.label, isStreaming])
 
   const refreshConversations = useCallback(async (q = '') => {
     try {
@@ -336,6 +369,8 @@ export default function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar
           status={status}
+          aiActivity={aiActivity}
+          isChatStreaming={isStreaming}
           routeMode={routeMode}
           canGoBack={navIndex > 0}
           canGoForward={navIndex < navHistory.length - 1}

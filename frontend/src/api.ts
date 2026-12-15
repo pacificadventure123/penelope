@@ -1,4 +1,5 @@
 import type {
+  AIActivityStatus,
   Attachment,
   AuditEntry,
   BrowserPageResponse,
@@ -40,6 +41,8 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getStatus: () => jsonFetch<SystemStatus>('/api/status'),
+
+  getAiActivity: () => jsonFetch<AIActivityStatus>('/api/ai-activity'),
 
   setWebToggle: (enabled: boolean) =>
     jsonFetch<{ web_access_enabled: boolean }>('/api/web-toggle', {

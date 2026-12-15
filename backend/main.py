@@ -334,6 +334,12 @@ def _estimate_vram_gb(loaded: list[dict[str, Any]]) -> float:
 # ---------- Status, Models, & Settings ----------
 
 
+@app.get("/api/ai-activity")
+async def get_ai_activity() -> dict[str, Any]:
+    """Ultra-fast (<1 ms) live indicator of whether any local LM Studio model is actively working."""
+    return lmstudio.get_ai_activity()
+
+
 @app.get("/api/status")
 async def get_status() -> dict[str, Any]:
     server = {"running": False, "port": 1235, "base_url": "http://127.0.0.1:1235/v1"}
@@ -373,6 +379,7 @@ async def get_status() -> dict[str, Any]:
             "memories": mem_count,
         },
         "google": google_auth.status(),
+        "ai_activity": lmstudio.get_ai_activity(),
     }
 
 

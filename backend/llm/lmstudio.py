@@ -5,8 +5,10 @@ import json
 import shutil
 import subprocess
 import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Iterator
 
 import httpx
 
@@ -56,6 +58,85 @@ class LMStudioClient:
         self._swap_lock = asyncio.Lock()
         self._lms_bin = shutil.which("lms") or "lms"
         self._cached_port: int = 1235
+        self._activities: dict[str, dict[str, Any]] = {}
+        self._last_finished: dict[str, Any] | None = None
+
+    def begin_activity(
+        self,
+        label: str,
+        model_key: str = "",
+        *,
+        kind: str = "inference",
+    ) -> str:
+        token = f"act_{uuid.uuid4().hex[:8]}"
+        self._activities[token] = {
+            "id": token,
+            "kind": kind,
+            "label": label,
+            "model_key": model_key,
+            "started_at": time.time(),
+            "started_mono": time.monotonic(),
+        }
+        return token
+
+    def end_activity(self, token: str | None) -> None:
+        if not token:
+            return
+        item = self._activities.pop(token, None)
+        if item:
+            elapsed_ms = round((time.monotonic() - float(item["started_mono"])) * 1000)
+            self._last_finished = {
+                "label": item["label"],
+                "model_key": item["model_key"],
+                "kind": item["kind"],
+                "elapsed_ms": elapsed_ms,
+                "finished_at": time.time(),
+            }
+
+    @contextmanager
+    def track_activity(
+        self,
+        label: str,
+        model_key: str = "",
+        *,
+        kind: str = "inference",
+    ) -> Iterator[None]:
+        token = self.begin_activity(label, model_key, kind=kind)
+        try:
+            yield
+        finally:
+            self.end_activity(token)
+
+    def get_ai_activity(self) -> dict[str, Any]:
+        now_mono = time.monotonic()
+        tasks: list[dict[str, Any]] = []
+        for item in self._activities.values():
+            tasks.append(
+                {
+                    "id": item["id"],
+                    "kind": item["kind"],
+                    "label": item["label"],
+                    "model_key": item["model_key"],
+                    "started_at": item["started_at"],
+                    "elapsed_ms": round((now_mono - float(item["started_mono"])) * 1000),
+                }
+            )
+        tasks.sort(key=lambda t: t["started_at"])
+        primary = tasks[-1] if tasks else None
+        recent_done = None
+        if not primary and self._last_finished:
+            if (time.time() - float(self._last_finished.get("finished_at") or 0)) <= 4.5:
+                recent_done = self._last_finished
+        return {
+            "active": len(tasks) > 0,
+            "count": len(tasks),
+            "label": primary["label"] if primary else "",
+            "model_key": primary["model_key"] if primary else "",
+            "kind": primary["kind"] if primary else "",
+            "elapsed_ms": primary["elapsed_ms"] if primary else 0,
+            "tasks": tasks,
+            "recent_done": recent_done,
+        }
 
     async def _run_lms(self, *args: str, timeout: float = 180.0) -> str:
         """Execute an `lms` CLI subcommand asynchronously without blocking the event loop."""
@@ -212,26 +293,30 @@ class LMStudioClient:
             if status_callback:
                 await status_callback(f"Loading {model_key} onto RX 7800 XT...")
 
-            # Cap context length gracefully to the model's max if known
-            installed = await self.list_installed_models()
-            max_ctx = next(
-                (i.max_context_length for i in installed if i.model_key == model_key),
-                context_length,
-            )
-            effective_ctx = max(4096, min(int(context_length), int(max_ctx)))
+            load_tok = self.begin_activity(f"Loading {model_key}", model_key, kind="loading")
+            try:
+                # Cap context length gracefully to the model's max if known
+                installed = await self.list_installed_models()
+                max_ctx = next(
+                    (i.max_context_length for i in installed if i.model_key == model_key),
+                    context_length,
+                )
+                effective_ctx = max(4096, min(int(context_length), int(max_ctx)))
 
-            await self._run_lms(
-                "load",
-                model_key,
-                "--gpu",
-                "max",
-                "-c",
-                str(effective_ctx),
-                "--identifier",
-                model_key,
-                "-y",
-                timeout=180.0,
-            )
+                await self._run_lms(
+                    "load",
+                    model_key,
+                    "--gpu",
+                    "max",
+                    "-c",
+                    str(effective_ctx),
+                    "--identifier",
+                    model_key,
+                    "-y",
+                    timeout=180.0,
+                )
+            finally:
+                self.end_activity(load_tok)
             return base_url, model_key
 
     async def ensure_embedding_model(self, model_key: str) -> tuple[str, str]:
@@ -280,21 +365,25 @@ class LMStudioClient:
         vectors: list[list[float]] = []
         # Batch modestly so Nomic 2048-token context stays fast and safe
         batch_size = 16
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            for start in range(0, len(texts), batch_size):
-                batch = [t[:6000] if t.strip() else " " for t in texts[start : start + batch_size]]
-                resp = await client.post(
-                    url,
-                    json={"model": identifier, "input": batch},
-                )
-                if resp.status_code != 200:
-                    raise LMStudioError(
-                        f"Local embedding request failed ({resp.status_code}): {resp.text[:300]}"
+        tok = self.begin_activity("Indexing embeddings", identifier, kind="embedding")
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                for start in range(0, len(texts), batch_size):
+                    batch = [t[:6000] if t.strip() else " " for t in texts[start : start + batch_size]]
+                    resp = await client.post(
+                        url,
+                        json={"model": identifier, "input": batch},
                     )
-                payload = resp.json()
-                data = sorted(payload.get("data", []), key=lambda x: x.get("index", 0))
-                for item in data:
-                    vectors.append(item["embedding"])
+                    if resp.status_code != 200:
+                        raise LMStudioError(
+                            f"Local embedding request failed ({resp.status_code}): {resp.text[:300]}"
+                        )
+                    payload = resp.json()
+                    data = sorted(payload.get("data", []), key=lambda x: x.get("index", 0))
+                    for item in data:
+                        vectors.append(item["embedding"])
+        finally:
+            self.end_activity(tok)
         return vectors
 
     async def chat_stream(
@@ -337,126 +426,130 @@ class LMStudioClient:
         in_think_tag = False
         pending_buf = ""
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=15.0)) as client:
-            async with client.stream("POST", url, json=body) as resp:
-                if resp.status_code != 200:
-                    err_body = (await resp.aread()).decode("utf-8", errors="replace")
-                    raise LMStudioError(
-                        f"LM Studio returned HTTP {resp.status_code}: {err_body[:400]}"
-                    )
-
-                async for line in resp.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if data_str == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data_str)
-                    except json.JSONDecodeError:
-                        continue
-
-                    choices = chunk.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = choices[0].get("delta") or {}
-
-                    # 1. Explicit reasoning_content (used by gpt-oss / qwen / deepseek templates)
-                    rc = delta.get("reasoning_content") or delta.get("reasoning")
-                    if rc:
-                        token_chunks += 1
-                        full_reasoning.append(rc)
-                        yield {"type": "reasoning", "text": rc}
-
-                    # 2. Regular content (also splitting inline <think>...</think> if present)
-                    text = delta.get("content")
-                    if text:
-                        token_chunks += 1
-                        pending_buf += text
-                        while pending_buf:
-                            if not in_think_tag:
-                                start_idx = pending_buf.find("<think>")
-                                if start_idx != -1:
-                                    before = pending_buf[:start_idx]
-                                    if before:
-                                        full_content.append(before)
-                                        yield {"type": "token", "text": before}
-                                    pending_buf = pending_buf[start_idx + 7 :]
-                                    in_think_tag = True
-                                else:
-                                    # Keep trailing partial "<think" safely buffered
-                                    safe_cut = len(pending_buf)
-                                    for prefix_len in range(min(6, len(pending_buf)), 0, -1):
-                                        if "<think>".startswith(pending_buf[-prefix_len:]):
-                                            safe_cut = len(pending_buf) - prefix_len
-                                            break
-                                    emit = pending_buf[:safe_cut]
-                                    if emit:
-                                        full_content.append(emit)
-                                        yield {"type": "token", "text": emit}
-                                    pending_buf = pending_buf[safe_cut:]
-                                    break
-                            else:
-                                end_idx = pending_buf.find("</think>")
-                                if end_idx != -1:
-                                    thought = pending_buf[:end_idx]
-                                    if thought:
-                                        full_reasoning.append(thought)
-                                        yield {"type": "reasoning", "text": thought}
-                                    pending_buf = pending_buf[end_idx + 8 :]
-                                    in_think_tag = False
-                                else:
-                                    safe_cut = len(pending_buf)
-                                    for prefix_len in range(min(7, len(pending_buf)), 0, -1):
-                                        if "</think>".startswith(pending_buf[-prefix_len:]):
-                                            safe_cut = len(pending_buf) - prefix_len
-                                            break
-                                    emit = pending_buf[:safe_cut]
-                                    if emit:
-                                        full_reasoning.append(emit)
-                                        yield {"type": "reasoning", "text": emit}
-                                    pending_buf = pending_buf[safe_cut:]
-                                    break
-
-                    # 3. Streaming tool_calls
-                    for tc in delta.get("tool_calls") or []:
-                        idx = int(tc.get("index", 0))
-                        entry = tool_calls_map.setdefault(
-                            idx,
-                            {
-                                "id": tc.get("id") or f"call_{idx}",
-                                "type": "function",
-                                "function": {"name": "", "arguments": ""},
-                            },
+        act_tok = self.begin_activity("Generating response", model_identifier, kind="chat")
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(300.0, connect=15.0)) as client:
+                async with client.stream("POST", url, json=body) as resp:
+                    if resp.status_code != 200:
+                        err_body = (await resp.aread()).decode("utf-8", errors="replace")
+                        raise LMStudioError(
+                            f"LM Studio returned HTTP {resp.status_code}: {err_body[:400]}"
                         )
-                        if tc.get("id"):
-                            entry["id"] = tc["id"]
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            entry["function"]["name"] += fn["name"]
-                        if fn.get("arguments"):
-                            entry["function"]["arguments"] += fn["arguments"]
 
-        # Flush any remaining buffered characters
-        if pending_buf:
-            if in_think_tag:
-                full_reasoning.append(pending_buf)
-                yield {"type": "reasoning", "text": pending_buf}
-            else:
-                full_content.append(pending_buf)
-                yield {"type": "token", "text": pending_buf}
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
 
-        elapsed = max(time.perf_counter() - started_at, 0.01)
-        tps = round(token_chunks / elapsed, 1) if token_chunks else 0.0
-        tool_calls = [tool_calls_map[k] for k in sorted(tool_calls_map.keys())]
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
 
-        yield {
-            "type": "done",
-            "content": "".join(full_content).strip(),
-            "reasoning": "".join(full_reasoning).strip(),
-            "tool_calls": tool_calls,
-            "tokens_per_sec": tps,
-        }
+                        # 1. Explicit reasoning_content (used by gpt-oss / qwen / deepseek templates)
+                        rc = delta.get("reasoning_content") or delta.get("reasoning")
+                        if rc:
+                            token_chunks += 1
+                            full_reasoning.append(rc)
+                            yield {"type": "reasoning", "text": rc}
+
+                        # 2. Regular content (also splitting inline <think>...</think> if present)
+                        text = delta.get("content")
+                        if text:
+                            token_chunks += 1
+                            pending_buf += text
+                            while pending_buf:
+                                if not in_think_tag:
+                                    start_idx = pending_buf.find("<think>")
+                                    if start_idx != -1:
+                                        before = pending_buf[:start_idx]
+                                        if before:
+                                            full_content.append(before)
+                                            yield {"type": "token", "text": before}
+                                        pending_buf = pending_buf[start_idx + 7 :]
+                                        in_think_tag = True
+                                    else:
+                                        # Keep trailing partial "<think" safely buffered
+                                        safe_cut = len(pending_buf)
+                                        for prefix_len in range(min(6, len(pending_buf)), 0, -1):
+                                            if "<think>".startswith(pending_buf[-prefix_len:]):
+                                                safe_cut = len(pending_buf) - prefix_len
+                                                break
+                                        emit = pending_buf[:safe_cut]
+                                        if emit:
+                                            full_content.append(emit)
+                                            yield {"type": "token", "text": emit}
+                                        pending_buf = pending_buf[safe_cut:]
+                                        break
+                                else:
+                                    end_idx = pending_buf.find("</think>")
+                                    if end_idx != -1:
+                                        thought = pending_buf[:end_idx]
+                                        if thought:
+                                            full_reasoning.append(thought)
+                                            yield {"type": "reasoning", "text": thought}
+                                        pending_buf = pending_buf[end_idx + 8 :]
+                                        in_think_tag = False
+                                    else:
+                                        safe_cut = len(pending_buf)
+                                        for prefix_len in range(min(7, len(pending_buf)), 0, -1):
+                                            if "</think>".startswith(pending_buf[-prefix_len:]):
+                                                safe_cut = len(pending_buf) - prefix_len
+                                                break
+                                        emit = pending_buf[:safe_cut]
+                                        if emit:
+                                            full_reasoning.append(emit)
+                                            yield {"type": "reasoning", "text": emit}
+                                        pending_buf = pending_buf[safe_cut:]
+                                        break
+
+                        # 3. Streaming tool_calls
+                        for tc in delta.get("tool_calls") or []:
+                            idx = int(tc.get("index", 0))
+                            entry = tool_calls_map.setdefault(
+                                idx,
+                                {
+                                    "id": tc.get("id") or f"call_{idx}",
+                                    "type": "function",
+                                    "function": {"name": "", "arguments": ""},
+                                },
+                            )
+                            if tc.get("id"):
+                                entry["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                entry["function"]["name"] += fn["name"]
+                            if fn.get("arguments"):
+                                entry["function"]["arguments"] += fn["arguments"]
+
+            # Flush any remaining buffered characters
+            if pending_buf:
+                if in_think_tag:
+                    full_reasoning.append(pending_buf)
+                    yield {"type": "reasoning", "text": pending_buf}
+                else:
+                    full_content.append(pending_buf)
+                    yield {"type": "token", "text": pending_buf}
+
+            elapsed = max(time.perf_counter() - started_at, 0.01)
+            tps = round(token_chunks / elapsed, 1) if token_chunks else 0.0
+            tool_calls = [tool_calls_map[k] for k in sorted(tool_calls_map.keys())]
+
+            yield {
+                "type": "done",
+                "content": "".join(full_content).strip(),
+                "reasoning": "".join(full_reasoning).strip(),
+                "tool_calls": tool_calls,
+                "tokens_per_sec": tps,
+            }
+        finally:
+            self.end_activity(act_tok)
 
     async def chat_once(
         self,
@@ -466,22 +559,27 @@ class LMStudioClient:
         messages: list[dict[str, Any]],
         temperature: float = 0.2,
         max_tokens: int = 512,
+        activity_label: str = "Analyzing locally",
     ) -> str:
-        """Non-streaming helper for lightweight local utility tasks (memory extraction, titles)."""
+        """Non-streaming helper for lightweight local utility tasks (memory extraction, titles, summaries)."""
         url = assert_loopback_url(base_url) + "/chat/completions"
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            resp = await client.post(
-                url,
-                json={
-                    "model": model_identifier,
-                    "messages": messages,
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "stream": False,
-                },
-            )
-            if resp.status_code != 200:
-                raise LMStudioError(f"Local chat_once failed ({resp.status_code})")
-            data = resp.json()
-            msg = (data.get("choices") or [{}])[0].get("message") or {}
-            return (msg.get("content") or "").strip()
+        tok = self.begin_activity(activity_label, model_identifier, kind="utility")
+        try:
+            async with httpx.AsyncClient(timeout=90.0) as client:
+                resp = await client.post(
+                    url,
+                    json={
+                        "model": model_identifier,
+                        "messages": messages,
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                        "stream": False,
+                    },
+                )
+                if resp.status_code != 200:
+                    raise LMStudioError(f"Local chat_once failed ({resp.status_code})")
+                data = resp.json()
+                msg = (data.get("choices") or [{}])[0].get("message") or {}
+                return (msg.get("content") or "").strip()
+        finally:
+            self.end_activity(tok)

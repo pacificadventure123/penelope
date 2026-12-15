@@ -1,19 +1,24 @@
 import {
+  Activity,
   ArrowLeft,
   ArrowRight,
+  CheckCircle2,
   Cpu,
   Globe,
   GlobeLock,
   Home,
+  Loader2,
   Mail,
   RefreshCw,
   Sparkles,
   Trash,
 } from 'lucide-react'
-import type { SystemStatus } from '../types'
+import type { AIActivityStatus, SystemStatus } from '../types'
 
 interface TopBarProps {
   status: SystemStatus | null
+  aiActivity: AIActivityStatus | null
+  isChatStreaming: boolean
   routeMode: string
   canGoBack: boolean
   canGoForward: boolean
@@ -29,8 +34,23 @@ interface TopBarProps {
   busyVram: boolean
 }
 
+function formatElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000))
+  const mins = Math.floor(totalSec / 60)
+  const secs = totalSec % 60
+  return mins > 0 ? `${mins}:${String(secs).padStart(2, '0')}` : `${secs}s`
+}
+
+function shortModelName(modelKey: string): string {
+  if (!modelKey) return ''
+  const parts = modelKey.split('/')
+  return parts[parts.length - 1]
+}
+
 export function TopBar({
   status,
+  aiActivity,
+  isChatStreaming,
   routeMode,
   canGoBack,
   canGoForward,
@@ -52,10 +72,21 @@ export function TopBar({
   const vramPct = Math.min(100, Math.round((vramUsed / vramBudget) * 100))
   const webOn = Boolean(status?.web_access_enabled)
 
+  const isWorking = Boolean(aiActivity?.active || isChatStreaming)
+  const workingLabel = aiActivity?.active
+    ? aiActivity.label || 'AI Working'
+    : isChatStreaming
+      ? 'Generating response'
+      : ''
+  const workingModel = shortModelName(
+    aiActivity?.model_key || (loadedLLMs[0]?.model_key ?? ''),
+  )
+  const recentDone = !isWorking ? aiActivity?.recent_done || null : null
+
   return (
     <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/8 bg-[#0e111b]/95 px-4 backdrop-blur">
       {/* Left: Global Back / Forward / Home + Model Router */}
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="flex items-center gap-0.5 rounded-xl border border-white/10 bg-[#141826] p-0.5">
           <button
             disabled={!canGoBack}
@@ -96,7 +127,7 @@ export function TopBar({
         <select
           value={routeMode}
           onChange={(e) => onRouteModeChange(e.target.value)}
-          className="max-w-[205px] shrink-0 truncate rounded-lg border border-white/10 bg-[#151929] px-2.5 py-1.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-400/50"
+          className="min-w-[115px] max-w-[185px] shrink truncate rounded-lg border border-white/10 bg-[#151929] px-2.5 py-1.5 text-xs font-medium text-slate-100 outline-none focus:border-indigo-400/50"
         >
           <option value="auto">Auto (Smart Local Switch)</option>
           <option value="fast">Fast · Qwen 3.5 9B</option>
@@ -110,12 +141,93 @@ export function TopBar({
           ))}
         </select>
 
-        {loadedLLMs.length > 0 && (
-          <span className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-indigo-500/12 px-2.5 py-1 text-[11px] text-indigo-300 ring-1 ring-indigo-400/20 2xl:inline-flex">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Loaded: {loadedLLMs[0].model_key}
-          </span>
-        )}
+        {/* Live Global AI Activity Notification Indicator */}
+        <div className="group relative flex min-w-0 shrink items-center">
+          {isWorking ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex min-w-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-400/45 bg-gradient-to-r from-indigo-500/25 via-sky-500/22 to-cyan-500/20 px-2.5 py-1 text-[11px] font-semibold text-cyan-100 shadow-md shadow-sky-500/20 ring-1 ring-cyan-400/30"
+            >
+              <span className="relative flex h-2.5 w-2.5 shrink-0">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-cyan-400 opacity-80" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-cyan-300" />
+              </span>
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-cyan-300" />
+              <span className="max-w-[115px] truncate xl:max-w-[170px]">{workingLabel}</span>
+              {workingModel && (
+                <span className="hidden rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-200 xl:inline">
+                  {workingModel}
+                </span>
+              )}
+              {aiActivity && aiActivity.elapsed_ms > 0 && (
+                <span className="font-mono text-[10px] text-cyan-200/90">
+                  {formatElapsed(aiActivity.elapsed_ms)}
+                </span>
+              )}
+              {aiActivity && aiActivity.count > 1 && (
+                <span className="rounded-full bg-cyan-400/25 px-1.5 py-0.2 text-[9.5px] font-bold text-cyan-100">
+                  +{aiActivity.count - 1}
+                </span>
+              )}
+            </div>
+          ) : recentDone ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+              <span>AI Done</span>
+              <span className="font-mono text-[10px] text-emerald-300/90">
+                {(recentDone.elapsed_ms / 1000).toFixed(1)}s
+              </span>
+            </div>
+          ) : (
+            <div
+              title={
+                loadedLLMs.length > 0
+                  ? `Local AI Idle · Loaded in VRAM: ${loadedLLMs[0].model_key}`
+                  : 'Local AI Ready on AMD RX 7800 XT (no model actively running)'
+              }
+              className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 bg-[#141826] px-2.5 py-1 text-[11px] font-medium text-slate-400"
+            >
+              <span className="h-2 w-2 rounded-full bg-emerald-400/80" />
+              <Activity className="h-3 w-3 text-slate-500" />
+              <span className="hidden xl:inline">AI Ready</span>
+            </div>
+          )}
+
+          {/* Hover Details Popover when AI is Working */}
+          {isWorking && aiActivity && aiActivity.tasks.length > 0 && (
+            <div className="pointer-events-none invisible absolute left-0 top-full z-50 mt-2 w-72 rounded-xl border border-cyan-400/30 bg-[#0d1324]/98 p-3 text-xs opacity-0 shadow-2xl transition-all group-hover:visible group-hover:opacity-100">
+              <div className="mb-1.5 flex items-center justify-between text-[10.5px] font-bold uppercase tracking-wider text-cyan-300">
+                <span>Active Local AI Jobs ({aiActivity.tasks.length})</span>
+                <span className="text-emerald-300">RX 7800 XT</span>
+              </div>
+              <div className="space-y-1.5">
+                {aiActivity.tasks.map((t) => (
+                  <div
+                    key={t.id}
+                    className="rounded-lg border border-white/8 bg-[#121a30] px-2.5 py-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-medium text-slate-100">
+                      <span className="truncate">{t.label}</span>
+                      <span className="shrink-0 font-mono text-[10px] text-cyan-300">
+                        {formatElapsed(t.elapsed_ms)}
+                      </span>
+                    </div>
+                    {t.model_key && (
+                      <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+                        {t.model_key}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Right: VRAM Meter, Free VRAM, & Offline/Web Toggle */}

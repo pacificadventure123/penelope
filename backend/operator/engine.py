@@ -303,22 +303,30 @@ class DesktopOperatorEngine:
                 self._state["status_message"] = (
                     f"Step {step_num}/{max_steps}: Thinking locally ({self._state['model_key']})..."
                 )
-                if brain == "ui_tars":
-                    plan = await plan_uitars_step(
-                        base_url=base_url,
-                        model_identifier=identifier,
-                        goal=goal,
-                        snapshot=snap,
-                        history=self._state["steps"],
-                    )
-                else:
-                    plan = await plan_hybrid_step(
-                        base_url=base_url,
-                        model_identifier=identifier,
-                        goal=goal,
-                        snapshot=snap,
-                        history=self._state["steps"],
-                    )
+                act_tok = self.lmstudio.begin_activity(
+                    f"Pilot step {step_num}/{max_steps}",
+                    self._state["model_key"],
+                    kind="pilot",
+                )
+                try:
+                    if brain == "ui_tars":
+                        plan = await plan_uitars_step(
+                            base_url=base_url,
+                            model_identifier=identifier,
+                            goal=goal,
+                            snapshot=snap,
+                            history=self._state["steps"],
+                        )
+                    else:
+                        plan = await plan_hybrid_step(
+                            base_url=base_url,
+                            model_identifier=identifier,
+                            goal=goal,
+                            snapshot=snap,
+                            history=self._state["steps"],
+                        )
+                finally:
+                    self.lmstudio.end_activity(act_tok)
 
                 if self._cancel_requested:
                     break

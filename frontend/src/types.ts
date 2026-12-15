@@ -34,6 +34,32 @@ export interface GoogleStatus {
   services: string[]
 }
 
+export interface AIActivityTask {
+  id: string
+  kind: string
+  label: string
+  model_key: string
+  started_at: number
+  elapsed_ms: number
+}
+
+export interface AIActivityStatus {
+  active: boolean
+  count: number
+  label: string
+  model_key: string
+  kind: string
+  elapsed_ms: number
+  tasks: AIActivityTask[]
+  recent_done: {
+    label: string
+    model_key: string
+    kind: string
+    elapsed_ms: number
+    finished_at: number
+  } | null
+}
+
 export interface SystemStatus {
   app_name: string
   version: string
@@ -57,6 +83,7 @@ export interface SystemStatus {
     memories: number
   }
   google?: GoogleStatus
+  ai_activity?: AIActivityStatus
 }
 
 export interface Settings {

@@ -369,24 +369,28 @@ class CADStudioEngine:
         messages: list[dict[str, str]],
     ) -> str:
         url = assert_loopback_url(base_url) + "/chat/completions"
-        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0)) as client:
-            resp = await client.post(
-                url,
-                json={
-                    "model": model_identifier,
-                    "messages": messages,
-                    "temperature": 0.25,
-                    "max_tokens": 2200,
-                    "stream": False,
-                },
-            )
-            if resp.status_code != 200:
-                raise RuntimeError(f"LM Studio returned HTTP {resp.status_code}: {resp.text[:300]}")
-            data = resp.json()
-            choices = data.get("choices") or []
-            if not choices:
-                raise RuntimeError("LM Studio returned empty response.")
-            return str((choices[0].get("message") or {}).get("content") or "").strip()
+        tok = self.lmstudio.begin_activity("Designing CAD model", model_identifier, kind="cad")
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0)) as client:
+                resp = await client.post(
+                    url,
+                    json={
+                        "model": model_identifier,
+                        "messages": messages,
+                        "temperature": 0.25,
+                        "max_tokens": 2200,
+                        "stream": False,
+                    },
+                )
+                if resp.status_code != 200:
+                    raise RuntimeError(f"LM Studio returned HTTP {resp.status_code}: {resp.text[:300]}")
+                data = resp.json()
+                choices = data.get("choices") or []
+                if not choices:
+                    raise RuntimeError("LM Studio returned empty response.")
+                return str((choices[0].get("message") or {}).get("content") or "").strip()
+        finally:
+            self.lmstudio.end_activity(tok)
 
     async def generate_from_prompt(
         self,
