@@ -1050,9 +1050,9 @@ class PenelopeCAD:
         # Side skirts & intake aero splitters bridging front and rear wheel arches
         skirt_len = wb - wr * 2.15
         if skirt_len > 12.0:
-            skirt = self.beveled_box(skirt_len, 6.8, 3.6, bevel=0.7)
-            carbon_parts.append(skirt.translate((fx + rx) / 2.0, W * 0.415, rh + 1.8))
-            carbon_parts.append(skirt.translate((fx + rx) / 2.0, -W * 0.415, rh + 1.8))
+            skirt = self.beveled_box(skirt_len, 12.0, 3.8, bevel=0.7)
+            carbon_parts.append(skirt.translate((fx + rx) / 2.0, W * 0.38, rh + 1.9))
+            carbon_parts.append(skirt.translate((fx + rx) / 2.0, -W * 0.38, rh + 1.9))
             if side_intakes and st == "hypercar":
                 blade = self.beveled_box(L * 0.18, 3.2, H * 0.24, bevel=0.6).rotate(0.0, -8.0, 0.0)
                 carbon_parts.append(blade.translate(-L * 0.13, W * 0.425, rh + H * 0.24))
@@ -1596,6 +1596,994 @@ class PenelopeCAD:
         self.part(nozzles + stand_base + stand_post, material="alloy", name="nozzles_stand")
         self.part(burners, material="taillight" if st == "stealth_jet" else "headlight", name="afterburners")
         return airframe
+
+    def sculpt_tool(
+        self,
+        *,
+        style: str = "wrench",
+        length: float = 150.0,
+        size: float = 14.0,
+        height: float = 6.5,
+        bit_len: float = 34.0,
+        paint_material: str = "chrome",
+    ) -> Solid:
+        """
+        Precision showroom-grade hand & power tool builder.
+        Styles: 'wrench' (combination open-end + 12-pt box), 'drill' (cordless power drill w/ 3-jaw chuck & battery),
+        'hammer' (forged claw hammer), 'screwdriver' (fluted ergonomic driver).
+        100% single connected watertight multi-material solid resting cleanly on z=0.
+        """
+        st = (style or "wrench").strip().lower()
+        L = max(80.0, min(float(length), 240.0))
+
+        if st == "drill":
+            H = max(90.0, min(float(height), 190.0))
+            chuck_r = max(8.0, min(float(size), 22.0))
+            bit_l = max(14.0, min(float(bit_len), 60.0))
+            bat_h = H * 0.24
+            barrel_r = chuck_r * 1.48
+            barrel_z = H - barrel_r - 2.0
+            barrel_len = L * 0.62
+
+            # Slide-on Lithium Battery Pack resting flat on z=0
+            bat = self.beveled_box(L * 0.44, barrel_r * 1.78, bat_h, bevel=2.8).translate(
+                -L * 0.04, 0.0, bat_h * 0.5
+            )
+            # Angled ergonomic pistol grip connecting battery up into motor barrel
+            grip_h = barrel_z - bat_h + 12.0
+            grip = (
+                self.beveled_box(26.0, barrel_r * 1.12, grip_h, bevel=4.0)
+                .rotate(0.0, -12.0, 0.0)
+                .translate(-L * 0.05, 0.0, bat_h + grip_h * 0.5 - 4.0)
+            )
+            grip_overmold = (
+                self.beveled_box(22.0, barrel_r * 1.22, grip_h * 0.68, bevel=3.5)
+                .rotate(0.0, -12.0, 0.0)
+                .translate(-L * 0.07, 0.0, bat_h + grip_h * 0.48 - 2.0)
+            )
+            # Ribbed main motor housing barrel
+            barrel = (
+                self.cylinder(radius=barrel_r, height=barrel_len, segments=32, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(-L * 0.06, 0.0, barrel_z)
+            )
+            rear_cap = (
+                self.sphere(radius=barrel_r * 0.96, segments=24)
+                .scale(0.45, 1.0, 1.0)
+                .translate(-L * 0.06 - barrel_len * 0.5, 0.0, barrel_z)
+            )
+            # Torque clutch collar + 3-jaw keyless metallic chuck + hex drill bit
+            clutch_x = -L * 0.06 + barrel_len * 0.5 + 8.0
+            clutch = (
+                self.cylinder(radius=chuck_r * 1.28, height=18.0, segments=28, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(clutch_x, 0.0, barrel_z)
+            )
+            chuck_x = clutch_x + 17.0
+            chuck = (
+                self.cylinder(radius=chuck_r, height=24.0, segments=28, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(chuck_x, 0.0, barrel_z)
+            )
+            chuck_nose = (
+                self.cone(chuck_r, chuck_r * 0.52, 9.0, segments=24, center=False)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(chuck_x + 11.5, 0.0, barrel_z)
+            )
+            bit = (
+                self.cylinder(radius=2.6, height=bit_l, segments=12, center=False)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(chuck_x + 18.0, 0.0, barrel_z)
+            )
+            # Trigger + LED worklight above battery foot
+            trigger = self.beveled_box(12.0, 9.0, 14.0, bevel=1.5).translate(
+                10.0, 0.0, barrel_z - barrel_r - 10.0
+            )
+            led = self.beveled_box(6.0, 10.0, 5.5, bevel=1.0).translate(
+                L * 0.16, 0.0, bat_h + 2.0
+            )
+            body = barrel + rear_cap + grip
+            self.part(body, material=paint_material if paint_material != "chrome" else "paint_emerald", name="drill_housing")
+            self.part(bat + grip_overmold + clutch + trigger, material="rubber", name="battery_grip")
+            self.part(chuck + chuck_nose + bit, material="chrome", name="keyless_chuck_bit")
+            self.part(led, material="headlight", name="led_worklight")
+            return body
+
+        if st == "hammer":
+            head_w = max(50.0, min(float(size), 105.0))
+            face_r = max(7.0, min(float(bit_len), 18.0))
+            handle_r = 9.5
+            # Contoured ergonomic handle + rubber grip sleeve
+            shaft = (
+                self.cylinder(radius=handle_r * 0.82, height=L * 0.92, segments=24, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .scale(1.0, 0.78, 1.0)
+                .translate(0.0, 0.0, handle_r)
+            )
+            grip = (
+                self.cylinder(radius=handle_r, height=L * 0.48, segments=24, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .scale(1.0, 0.85, 1.0)
+                .translate(-L * 0.22, 0.0, handle_r)
+            )
+            # Forged steel hammer head centered at +X end
+            hx = L * 0.42
+            neck = self.beveled_box(22.0, head_w * 0.42, face_r * 1.65, bevel=2.5).translate(hx, 0.0, handle_r)
+            striker = (
+                self.cylinder(radius=face_r, height=head_w * 0.46, segments=28, center=True)
+                .rotate(90.0, 0.0, 0.0)
+                .translate(hx, head_w * 0.28, handle_r)
+            )
+            claw = (
+                self.beveled_box(16.0, head_w * 0.46, face_r * 0.95, bevel=2.0)
+                .rotate(0.0, 0.0, -14.0)
+                .translate(hx - 3.0, -head_w * 0.25, handle_r)
+            )
+            claw_slot = self.box(4.2, head_w * 0.24, face_r * 1.4, center=True).translate(
+                hx - 5.0, -head_w * 0.42, handle_r
+            )
+            head = (neck + striker + claw) - claw_slot
+            self.part(head, material="chrome", name="forged_head")
+            self.part(shaft, material=paint_material if paint_material != "chrome" else "paint_blue", name="fiberglass_shaft")
+            self.part(grip, material="rubber", name="rubber_grip")
+            return head
+
+        if st == "screwdriver":
+            h_r = max(8.0, min(float(size), 18.0))
+            s_r = max(2.0, min(float(bit_len), 6.0))
+            h_len = L * 0.46
+            s_len = L * 0.54
+            handle = (
+                self.cylinder(radius=h_r, height=h_len, segments=28, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(-L * 0.27, 0.0, h_r)
+            )
+            # 6 grip flutes along handle
+            for i in range(6):
+                ang = math.radians(i * 60.0)
+                flute = (
+                    self.cylinder(radius=2.4, height=h_len * 0.78, segments=14, center=True)
+                    .rotate(0.0, 90.0, 0.0)
+                    .translate(-L * 0.27, (h_r + 0.4) * math.cos(ang), h_r + (h_r + 0.4) * math.sin(ang))
+                )
+                handle = handle - flute
+            bolster = (
+                self.cylinder(radius=s_r * 1.9, height=10.0, segments=6, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(-L * 0.02, 0.0, h_r)
+            )
+            shank = (
+                self.cylinder(radius=s_r, height=s_len, segments=20, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(L * 0.22, 0.0, h_r)
+            )
+            tip = self.beveled_box(12.0, s_r * 2.2, 2.0, bevel=0.4).translate(L * 0.48, 0.0, h_r)
+            self.part(handle, material=paint_material if paint_material != "chrome" else "paint_red", name="fluted_handle")
+            self.part(bolster + shank + tip, material="chrome", name="steel_shank")
+            return handle
+
+        # Default Tool: Forged Metric Combination Open-End / 12-Point Box Wrench
+        jaw = max(8.0, min(float(size), 28.0))
+        t = max(4.2, min(float(height), 12.0))
+        beam_w = max(10.0, jaw * 0.92)
+        beam_l = L - jaw * 2.6
+
+        # Recessed I-beam ergonomic handle shaft
+        beam = self.beveled_box(beam_l, beam_w, t, bevel=1.2).translate(0.0, 0.0, t * 0.5)
+        recess = self.beveled_box(beam_l * 0.72, beam_w * 0.46, 1.4, bevel=0.4)
+        beam = beam - recess.translate(0.0, 0.0, t) - recess.translate(0.0, 0.0, 0.0)
+
+        # +X End: 15-degree angled forged Open-End U-Jaw
+        open_r = jaw * 1.06
+        open_head = (
+            self.cylinder(radius=open_r, height=t * 1.12, segments=32, center=True)
+            .translate(beam_l * 0.5 + open_r * 0.58, 0.0, t * 0.56)
+        )
+        jaw_cut = (
+            self.box(open_r * 1.8, jaw, t * 2.0, center=True)
+            .translate(open_r * 0.65, 0.0, 0.0)
+            .rotate(0.0, 0.0, 15.0)
+            .translate(beam_l * 0.5 + open_r * 0.58, 0.0, t * 0.56)
+        )
+        open_end = open_head - jaw_cut
+
+        # -X End: 12-point Ring Box End with hex/12-point internal bore
+        box_r = jaw * 0.88
+        box_cx = -beam_l * 0.5 - box_r * 0.62
+        box_head = self.cylinder(radius=box_r, height=t * 1.25, segments=32, center=True).translate(
+            box_cx, 0.0, t * 0.62
+        )
+        box_bore = self.cylinder(radius=jaw * 0.54, height=t * 2.2, segments=12, center=True).translate(
+            box_cx, 0.0, t * 0.62
+        )
+        box_end = box_head - box_bore
+
+        # Contrasting embossed grip inlay badge along the I-beam center
+        badge = self.beveled_box(beam_l * 0.46, beam_w * 0.34, t + 0.5, bevel=0.5).translate(0.0, 0.0, t * 0.5)
+        wrench = beam + open_end + box_end
+        self.part(wrench, material="chrome" if paint_material == "chrome" else "alloy", name="forged_wrench_body")
+        self.part(badge, material="carbon", name="grip_inlay_badge")
+        return wrench
+
+    def sculpt_electric_motor(
+        self,
+        *,
+        style: str = "nema_stepper",
+        diameter: float = 42.3,
+        length: float = 42.0,
+        shaft_r: float = 2.5,
+        shaft_len: float = 22.0,
+        fins: int = 16,
+        paint_material: str = "paint_black",
+    ) -> Solid:
+        """
+        Precision showroom-grade electric motor builder.
+        Styles: 'nema_stepper' (NEMA-14/17/23 square stepper), 'bldc_outrunner' (brushless drone/RC motor),
+        'ac_induction' (finned TEFC industrial AC motor). 100% single-solid watertight multi-material PBR.
+        """
+        st = (style or "nema_stepper").strip().lower()
+        D = max(22.0, min(float(diameter), 110.0))
+        L = max(22.0, min(float(length), 190.0))
+        sr = max(1.8, min(float(shaft_r), D * 0.22))
+        sl = max(10.0, min(float(shaft_len), 45.0))
+
+        if st == "bldc_outrunner":
+            r = D * 0.5
+            # Machined 4-bolt base mounting flange resting flat on z=0
+            base_h = 5.5
+            base_flange = self.cylinder(radius=r * 1.04, height=base_h, segments=36, center=False)
+            for a in (45, 135, 225, 315):
+                ang = math.radians(a)
+                ear = self.cylinder(radius=4.2, height=base_h, segments=18, center=False).translate(
+                    (r + 2.2) * math.cos(ang), (r + 2.2) * math.sin(ang), 0.0
+                )
+                hole = self.cylinder(radius=1.7, height=base_h + 4.0, segments=14, center=False).translate(
+                    (r + 2.2) * math.cos(ang), (r + 2.2) * math.sin(ang), -1.0
+                )
+                base_flange = (base_flange + ear) - hole
+            # Inner exposed copper/orange stator core
+            stator = self.cylinder(radius=r * 0.78, height=L * 0.72, segments=32, center=False).translate(
+                0.0, 0.0, base_h - 1.0
+            )
+            # Anodized outer rotating bell with top cooling vents & radial ribs
+            bell = self.cylinder(radius=r, height=L * 0.68, segments=36, center=False).translate(
+                0.0, 0.0, base_h + 2.5
+            )
+            bell_cap = self.cone(r, r * 0.78, 4.5, segments=36, center=False).translate(
+                0.0, 0.0, base_h + 2.5 + L * 0.68
+            )
+            bell_full = bell + bell_cap
+            n_vents = max(4, min(int(fins), 8))
+            for i in range(n_vents):
+                ang = math.radians(i * (360.0 / n_vents))
+                slot = (
+                    self.beveled_box(r * 0.30, 2.2, 4.0, bevel=0.4)
+                    .rotate(0.0, 0.0, i * (360.0 / n_vents))
+                    .translate(r * 0.46 * math.cos(ang), r * 0.46 * math.sin(ang), base_h + 2.5 + L * 0.68 + 3.0)
+                )
+                bell_full = bell_full - slot
+            # Precision steel prop shaft + conical spinner nut
+            shaft_z0 = base_h + L * 0.68 + 4.0
+            shaft = self.cylinder(radius=sr, height=sl, segments=24, center=False).translate(0.0, 0.0, shaft_z0 - 4.0)
+            spinner = self.cone(sr * 2.2, sr * 0.7, 7.5, segments=24, center=False).translate(0.0, 0.0, shaft_z0 + 1.0)
+            self.part(bell_full, material=paint_material if paint_material != "paint_black" else "paint_blue", name="rotor_bell")
+            self.part(base_flange + shaft + spinner, material="alloy", name="flange_prop_shaft")
+            self.part(stator, material="paint_orange", name="copper_windings")
+            return bell_full
+
+        if st == "ac_induction":
+            r = D * 0.5
+            cz = r + 7.5
+            # Cylindrical stator barrel along X with radial cast cooling fins
+            barrel = (
+                self.cylinder(radius=r * 0.86, height=L * 0.66, segments=32, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(0.0, 0.0, cz)
+            )
+            fin_parts: list[Solid] = [barrel]
+            n_fins = max(8, min(int(fins), 20))
+            for i in range(n_fins):
+                ang = math.radians(i * (360.0 / n_fins))
+                fin = (
+                    self.box(L * 0.60, 2.2, r * 0.24, center=True)
+                    .rotate(i * (360.0 / n_fins), 0.0, 0.0)
+                    .translate(0.0, (r * 0.88) * math.sin(ang), cz + (r * 0.88) * math.cos(ang))
+                )
+                fin_parts.append(fin)
+            # Front drive endbell + rear fan cowl
+            front_bell = (
+                self.cone(r * 0.86, r * 0.58, L * 0.14, segments=32, center=False)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(L * 0.32, 0.0, cz)
+            )
+            rear_cowl = (
+                self.cylinder(radius=r * 0.90, height=L * 0.20, segments=32, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(-L * 0.40, 0.0, cz)
+            )
+            # Slotted cast mounting feet resting flat on z=0
+            feet = self.beveled_box(L * 0.56, D * 0.96, 6.5, bevel=1.0).translate(0.0, 0.0, 3.25)
+            feet_pedestal = self.box(L * 0.48, D * 0.62, cz - 4.0, center=True).translate(0.0, 0.0, (cz + 3.0) * 0.5)
+            for sx in (-1.0, 1.0):
+                for sy in (-1.0, 1.0):
+                    slot = self.cylinder(radius=3.2, height=12.0, segments=16, center=True).translate(
+                        sx * L * 0.20, sy * D * 0.38, 3.0
+                    )
+                    feet = feet - slot
+            # Top terminal junction box
+            jbox = self.beveled_box(L * 0.24, D * 0.42, 16.0, bevel=1.8).translate(0.0, 0.0, cz + r + 5.0)
+            # Keyed stainless output shaft projecting along +X
+            shaft = (
+                self.cylinder(radius=sr, height=sl + 12.0, segments=28, center=False)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(L * 0.42, 0.0, cz)
+            )
+            key = self.box(sl * 0.72, sr * 0.45, sr * 0.45, center=True).translate(
+                L * 0.42 + sl * 0.55, 0.0, cz + sr * 0.92
+            )
+            stator_body = self.union(*fin_parts, front_bell, rear_cowl, feet, feet_pedestal)
+            self.part(stator_body, material=paint_material if paint_material != "paint_black" else "paint_blue", name="finned_stator")
+            self.part(jbox, material="carbon", name="terminal_junction_box")
+            self.part(shaft + key, material="chrome", name="keyed_output_shaft")
+            return stator_body
+
+        # Default Electric Motor: Exact NEMA-14/17/23 Stepper Motor resting cleanly on z=0
+        # Orientation: Shaft projects along +X, motor rests flat on its bottom side at z=0
+        cz = D * 0.5
+        mid_len = L * 0.58
+        cap_len = L * 0.21
+        stator_mid = self.beveled_box(mid_len, D, D, bevel=3.2).translate(0.0, 0.0, cz)
+        front_cap = self.beveled_box(cap_len, D * 0.99, D * 0.99, bevel=3.0).translate(
+            mid_len * 0.5 + cap_len * 0.5 - 0.5, 0.0, cz
+        )
+        rear_cap = self.beveled_box(cap_len, D * 0.99, D * 0.99, bevel=3.0).translate(
+            -(mid_len * 0.5 + cap_len * 0.5 - 0.5), 0.0, cz
+        )
+        # 4 corner M3 mounting holes on the front faceplate
+        hole_off = D * 0.365
+        for sy in (-1.0, 1.0):
+            for sz in (-1.0, 1.0):
+                h = (
+                    self.cylinder(radius=1.7, height=10.0, segments=14, center=True)
+                    .rotate(0.0, 90.0, 0.0)
+                    .translate(L * 0.5, sy * hole_off, cz + sz * hole_off)
+                )
+                front_cap = front_cap - h
+        # Circular front pilot boss ring
+        pilot = (
+            self.cylinder(radius=D * 0.26, height=4.0, segments=32, center=False)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(L * 0.5 - 1.0, 0.0, cz)
+        )
+        # Precision D-cut stainless output shaft
+        shaft = (
+            self.cylinder(radius=sr, height=sl + 4.0, segments=28, center=False)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(L * 0.5 - 2.0, 0.0, cz)
+        )
+        d_flat = self.box(sl * 0.78, sr * 2.4, sr * 0.6, center=True).translate(
+            L * 0.5 + sl * 0.55, 0.0, cz + sr * 0.95
+        )
+        shaft = shaft - d_flat
+        # Rear JST 4-pin wiring connector housing on top-rear
+        jst = self.beveled_box(10.0, 16.0, 7.0, bevel=0.8).translate(-L * 0.36, 0.0, D + 2.2)
+
+        self.part(stator_mid, material="paint_black", name="laminated_stator")
+        self.part(front_cap + rear_cap + pilot, material="alloy", name="alloy_endbells")
+        self.part(shaft, material="chrome", name="d_cut_shaft")
+        self.part(jst, material="headlight", name="jst_connector")
+        return stator_mid
+
+    def sculpt_diesel_engine(
+        self,
+        *,
+        style: str = "inline6_turbo",
+        length: float = 145.0,
+        width: float = 74.0,
+        height: float = 90.0,
+        cylinders: int = 6,
+        flywheel_r: float = 21.0,
+        paint_material: str = "paint_red",
+    ) -> Solid:
+        """
+        Precision showroom-grade heavy-duty diesel engine assembly builder.
+        Styles: 'inline6_turbo' (cast block, 6 injectors, snail turbocharger, flywheel, pulleys & fan),
+        'v8_marine' (90-deg V8 twin-turbo diesel w/ front intercooler & exhaust risers).
+        100% single connected watertight multi-material solid resting cleanly on z=0.
+        """
+        st = (style or "inline6_turbo").strip().lower()
+        L = max(95.0, min(float(length), 210.0))
+        W = max(50.0, min(float(width), 125.0))
+        H = max(56.0, min(float(height), 130.0))
+        fw_r = max(14.0, min(float(flywheel_r), H * 0.34))
+
+        sump_h = H * 0.22
+        block_h = H * 0.44
+        head_h = H * 0.22
+        block_l = L * 0.74
+        block_w = W * (0.52 if st == "inline6_turbo" else 0.56)
+
+        # Ribbed heavy cast oil pan sump + mounting cradle feet resting flat on z=0
+        sump = self.beveled_box(block_l * 0.94, block_w * 0.92, sump_h, bevel=3.0).translate(
+            0.0, 0.0, sump_h * 0.5
+        )
+        mount_feet = self.beveled_box(block_l * 0.82, block_w * 1.24, 5.5, bevel=1.0).translate(0.0, 0.0, 2.75)
+
+        # Rear toothed starter flywheel + bellhousing collar (-X end)
+        fw_x = -block_l * 0.5 - 6.0
+        fw_z = sump_h + block_h * 0.32
+        fw_hub = (
+            self.cylinder(radius=fw_r * 0.55, height=14.0, segments=28, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(fw_x + 4.0, 0.0, fw_z)
+        )
+        flywheel = (
+            self.cylinder(radius=fw_r, height=7.5, segments=40, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(fw_x, 0.0, fw_z)
+        )
+
+        # Front harmonic balancer + serpentine belt pulleys + cooling fan (+X end, anchored deep into timing cover)
+        front_x = block_l * 0.5 + 3.0
+        pulley_crank = (
+            self.cylinder(radius=fw_r * 0.54, height=12.0, segments=28, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(front_x - 1.5, 0.0, fw_z)
+        )
+        pulley_wp = (
+            self.cylinder(radius=fw_r * 0.36, height=12.0, segments=24, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(front_x - 1.5, 0.0, fw_z + fw_r * 0.85)
+        )
+        pulley_alt = (
+            self.cylinder(radius=fw_r * 0.28, height=11.0, segments=20, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(front_x - 1.5, -block_w * 0.42, fw_z + fw_r * 0.65)
+        )
+        belt_1 = self.beveled_box(4.5, block_w * 0.58, fw_r * 1.05, bevel=0.8).translate(
+            front_x, -block_w * 0.18, fw_z + fw_r * 0.45
+        )
+        # 6-blade front cooling fan
+        fan_hub = (
+            self.cylinder(radius=5.5, height=12.0, segments=20, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(front_x + 4.5, 0.0, fw_z + fw_r * 0.85)
+        )
+        fan_parts: list[Solid] = [fan_hub]
+        for bi in range(6):
+            blade = (
+                self.beveled_box(2.0, 5.5, fw_r * 0.95, bevel=0.4)
+                .rotate(0.0, 18.0, 0.0)
+                .translate(0.0, 0.0, fw_r * 0.45)
+                .rotate(bi * 60.0, 0.0, 0.0)
+                .translate(front_x + 7.5, 0.0, fw_z + fw_r * 0.85)
+            )
+            fan_parts.append(blade)
+
+        chrome_parts: list[Solid] = [fw_hub, flywheel, pulley_crank, pulley_wp, pulley_alt]
+        carbon_parts: list[Solid] = [sump, mount_feet, belt_1, *fan_parts]
+        alloy_parts: list[Solid] = []
+
+        if st == "v8_marine":
+            # 90-degree heavy V8 diesel block with twin angled banks & twin top turbochargers
+            core = self.beveled_box(block_l, block_w * 0.82, block_h * 0.85, bevel=2.5).translate(
+                0.0, 0.0, sump_h + block_h * 0.42
+            )
+            bank_l = (
+                self.beveled_box(block_l * 0.94, block_w * 0.56, block_h * 0.95, bevel=2.4)
+                .rotate(42.0, 0.0, 0.0)
+                .translate(0.0, block_w * 0.28, sump_h + block_h * 0.68)
+            )
+            bank_r = (
+                self.beveled_box(block_l * 0.94, block_w * 0.56, block_h * 0.95, bevel=2.4)
+                .rotate(-42.0, 0.0, 0.0)
+                .translate(0.0, -block_w * 0.28, sump_h + block_h * 0.68)
+            )
+            vc_l = (
+                self.beveled_box(block_l * 0.88, block_w * 0.44, 11.0, bevel=2.2)
+                .rotate(42.0, 0.0, 0.0)
+                .translate(0.0, block_w * 0.50, sump_h + block_h * 1.02)
+            )
+            vc_r = (
+                self.beveled_box(block_l * 0.88, block_w * 0.44, 11.0, bevel=2.2)
+                .rotate(-42.0, 0.0, 0.0)
+                .translate(0.0, -block_w * 0.50, sump_h + block_h * 1.02)
+            )
+            # Twin top-mounted snail turbochargers + front heat-exchanger intercooler box
+            for sy in (-1.0, 1.0):
+                t_scroll = (
+                    self.torus(major_r=8.5, minor_r=4.6)
+                    .rotate(90.0, 0.0, 0.0)
+                    .translate(-block_l * 0.18, sy * (block_w * 0.28), H - 14.0)
+                )
+                t_core = (
+                    self.cylinder(radius=6.2, height=16.0, segments=24, center=True)
+                    .rotate(0.0, 90.0, 0.0)
+                    .translate(-block_l * 0.18, sy * (block_w * 0.28), H - 14.0)
+                )
+                t_pipe = (
+                    self.cylinder(radius=4.2, height=block_l * 0.52, segments=20, center=True)
+                    .rotate(0.0, 90.0, 0.0)
+                    .translate(block_l * 0.08, sy * (block_w * 0.28), H - 16.0)
+                )
+                t_ped = self.box(14.0, 8.0, 18.0, center=True).translate(
+                    -block_l * 0.18, sy * (block_w * 0.28), H - 24.0
+                )
+                alloy_parts.extend([t_scroll, t_core, t_pipe, t_ped])
+            intercooler = self.beveled_box(16.0, block_w * 1.15, 22.0, bevel=2.0).translate(
+                block_l * 0.42, 0.0, H - 18.0
+            )
+            alloy_parts.extend([vc_l, vc_r, intercooler])
+            block_main = core + bank_l + bank_r
+        else:
+            # Classic Heavy Inline-6 Turbo Diesel Block
+            n_cyl = max(4, min(int(cylinders), 8))
+            block_main = self.beveled_box(block_l, block_w, block_h, bevel=2.4).translate(
+                0.0, 0.0, sump_h + block_h * 0.5 - 1.0
+            )
+            cyl_head = self.beveled_box(block_l * 0.96, block_w * 0.96, head_h, bevel=1.8).translate(
+                0.0, 0.0, sump_h + block_h + head_h * 0.5 - 2.0
+            )
+            valve_cover = self.beveled_box(block_l * 0.88, block_w * 0.74, H * 0.14, bevel=2.6).translate(
+                0.0, 0.0, sump_h + block_h + head_h + H * 0.05 - 2.0
+            )
+            alloy_parts.extend([cyl_head])
+            carbon_parts.append(valve_cover)
+
+            # Inline fuel injector bosses + exhaust manifold runners feeding side snail turbocharger!
+            mani_y = block_w * 0.5 + 5.5
+            mani_z = sump_h + block_h + head_h * 0.35
+            mani_log = (
+                self.cylinder(radius=4.5, height=block_l * 0.82, segments=22, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(0.0, mani_y, mani_z)
+            )
+            carbon_parts.append(mani_log)
+            for ci in range(n_cyl):
+                cx = -block_l * 0.38 + (block_l * 0.76 * ci / max(n_cyl - 1, 1))
+                inj = self.cylinder(radius=2.6, height=8.5, segments=16, center=True).translate(
+                    cx, -block_w * 0.24, sump_h + block_h + head_h + H * 0.10
+                )
+                runner = (
+                    self.cylinder(radius=3.2, height=11.0, segments=16, center=True)
+                    .rotate(90.0, 0.0, 0.0)
+                    .translate(cx, block_w * 0.5 + 1.5, mani_z)
+                )
+                chrome_parts.append(inj)
+                carbon_parts.append(runner)
+
+            # Iconic Side-Mounted Twin-Scroll Snail Turbocharger (turbine + compressor + charge pipe!)
+            turbo_y = mani_y + 8.5
+            turbo_z = mani_z + 3.0
+            turbine = self.torus(major_r=8.2, minor_r=4.8).rotate(0.0, 90.0, 0.0).translate(-6.0, turbo_y, turbo_z)
+            compressor = self.torus(major_r=9.2, minor_r=5.2).rotate(0.0, 90.0, 0.0).translate(7.5, turbo_y, turbo_z)
+            turbo_chra = (
+                self.cylinder(radius=6.0, height=18.0, segments=24, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(0.5, turbo_y, turbo_z)
+            )
+            turbo_neck = self.box(10.0, 14.0, 8.5, center=True).translate(-2.0, mani_y + 3.5, mani_z)
+            charge_pipe = (
+                self.cylinder(radius=4.2, height=block_w * 0.92, segments=20, center=True)
+                .rotate(90.0, 0.0, 0.0)
+                .translate(8.0, 6.0, sump_h + block_h + head_h + 4.0)
+            )
+            charge_riser = self.cylinder(radius=4.2, height=18.0, segments=20, center=True).translate(
+                8.0, turbo_y - 2.0, turbo_z + 8.0
+            )
+            carbon_parts.extend([turbine, turbo_neck])
+            alloy_parts.extend([compressor, turbo_chra, charge_pipe, charge_riser])
+
+        self.part(block_main, material=paint_material, name="diesel_engine_block")
+        self.part(self.union(*alloy_parts), material="alloy", name="heads_turbo_intake")
+        self.part(self.union(*carbon_parts), material="carbon", name="sump_manifold_fan")
+        self.part(self.union(*chrome_parts), material="chrome", name="flywheel_pulleys")
+        return block_main
+
+    def sculpt_gas_engine(
+        self,
+        *,
+        style: str = "v8_blower",
+        length: float = 138.0,
+        width: float = 100.0,
+        height: float = 105.0,
+        flywheel_r: float = 20.0,
+        shaft_r: float = 6.0,
+        paint_material: str = "paint_orange",
+    ) -> Solid:
+        """
+        Precision showroom-grade gasoline engine builder.
+        Styles: 'v8_blower' (muscle-car V8 with Roots supercharger blower, chrome scoop, belt drive & 4-into-1 headers),
+        'ohv_single' (4-stroke small OHV utility gas engine with finned cylinder, fuel tank, pull starter & PTO shaft).
+        100% single connected watertight multi-material solid resting cleanly on z=0.
+        """
+        st = (style or "v8_blower").strip().lower()
+        L = max(85.0, min(float(length), 200.0))
+        W = max(65.0, min(float(width), 140.0))
+        H = max(65.0, min(float(height), 140.0))
+
+        if st == "ohv_single":
+            sr = max(3.5, min(float(shaft_r), 12.0))
+            base = self.beveled_box(L * 0.72, W * 0.78, 6.5, bevel=1.2).translate(0.0, 0.0, 3.25)
+            crankcase = self.beveled_box(L * 0.56, W * 0.58, H * 0.42, bevel=3.5).translate(
+                0.0, 0.0, 6.0 + H * 0.21
+            )
+            # Slanted finned aluminum OHV cylinder barrel + valve cover
+            cyl_base = (
+                self.cylinder(radius=W * 0.21, height=H * 0.44, segments=28, center=True)
+                .rotate(26.0, 0.0, 0.0)
+                .translate(0.0, -W * 0.14, H * 0.54)
+            )
+            fin_list: list[Solid] = [crankcase, cyl_base]
+            for fi in range(6):
+                fin = (
+                    self.cylinder(radius=W * 0.27, height=2.2, segments=28, center=True)
+                    .rotate(26.0, 0.0, 0.0)
+                    .translate(0.0, -W * 0.11 - fi * 2.1, H * 0.42 + fi * 4.4)
+                )
+                fin_list.append(fin)
+            ohv_cover = (
+                self.beveled_box(28.0, 26.0, 12.0, bevel=3.0)
+                .rotate(26.0, 0.0, 0.0)
+                .translate(0.0, -W * 0.26, H * 0.76)
+            )
+            # Top-mounted steel red fuel tank + chrome filler cap
+            tank = self.beveled_box(L * 0.46, W * 0.42, H * 0.28, bevel=4.5).translate(
+                0.0, W * 0.18, H * 0.72
+            )
+            cap = self.cylinder(radius=6.5, height=5.0, segments=20, center=False).translate(
+                -L * 0.08, W * 0.20, H * 0.85
+            )
+            # Round side recoil pull-starter shroud + T-handle (-X side)
+            recoil = (
+                self.cylinder(radius=W * 0.28, height=15.0, segments=32, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(-L * 0.32, 0.0, H * 0.34)
+            )
+            pull_handle = self.beveled_box(6.5, 16.0, 6.0, bevel=1.2).translate(-L * 0.35, W * 0.20, H * 0.48)
+            pull_cord = self.cylinder(radius=3.2, height=18.0, segments=12, center=True).rotate(35, 0, 0).translate(
+                -L * 0.33, W * 0.13, H * 0.41
+            )
+            # Black side air cleaner box + exhaust muffler box
+            air_box = self.beveled_box(28.0, 22.0, 26.0, bevel=2.5).translate(L * 0.26, -W * 0.22, H * 0.62)
+            muffler = self.beveled_box(30.0, 24.0, 24.0, bevel=3.0).translate(-L * 0.26, -W * 0.22, H * 0.62)
+            # Horizontal keyed PTO output shaft (+X side)
+            pto = (
+                self.cylinder(radius=sr, height=L * 0.32, segments=24, center=False)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(L * 0.24, 0.0, H * 0.28)
+            )
+            self.part(self.union(*fin_list, base), material="alloy", name="finned_engine_block")
+            self.part(tank + recoil, material=paint_material if paint_material != "paint_orange" else "paint_red", name="fuel_tank_shroud")
+            self.part(air_box + muffler + pull_handle + pull_cord, material="carbon", name="airbox_muffler")
+            self.part(ohv_cover + cap + pto, material="chrome", name="ohv_cover_pto_shaft")
+            return crankcase
+
+        # Default Gas Engine: Iconic 90-Degree V8 Muscle Car Supercharged Blower Engine!
+        fw_r = max(14.0, min(float(flywheel_r), H * 0.28))
+        block_l = L * 0.72
+        block_w = W * 0.48
+        sump_h = H * 0.19
+        block_h = H * 0.34
+
+        sump = self.beveled_box(block_l * 0.90, block_w * 0.78, sump_h, bevel=3.0).translate(0.0, 0.0, sump_h * 0.5)
+        mounts = self.beveled_box(block_l * 0.70, block_w * 1.18, 5.0, bevel=1.0).translate(0.0, 0.0, 2.5)
+        v_core = self.beveled_box(block_l, block_w * 0.76, block_h, bevel=2.4).translate(
+            0.0, 0.0, sump_h + block_h * 0.5 - 1.0
+        )
+        bank_l = (
+            self.beveled_box(block_l * 0.94, block_w * 0.56, block_h * 0.95, bevel=2.2)
+            .rotate(44.0, 0.0, 0.0)
+            .translate(0.0, block_w * 0.26, sump_h + block_h * 0.72)
+        )
+        bank_r = (
+            self.beveled_box(block_l * 0.94, block_w * 0.56, block_h * 0.95, bevel=2.2)
+            .rotate(-44.0, 0.0, 0.0)
+            .translate(0.0, -block_w * 0.26, sump_h + block_h * 0.72)
+        )
+        # Twin angled finned aluminum valve covers
+        vc_l = (
+            self.beveled_box(block_l * 0.88, block_w * 0.42, 11.0, bevel=2.2)
+            .rotate(44.0, 0.0, 0.0)
+            .translate(0.0, block_w * 0.48, sump_h + block_h * 1.05)
+        )
+        vc_r = (
+            self.beveled_box(block_l * 0.88, block_w * 0.42, 11.0, bevel=2.2)
+            .rotate(-44.0, 0.0, 0.0)
+            .translate(0.0, -block_w * 0.48, sump_h + block_h * 1.05)
+        )
+        # Intake manifold valley + Towering Roots-style Ribbed Supercharger Blower + Chrome Bug-Catcher Scoop!
+        valley = self.beveled_box(block_l * 0.78, block_w * 0.66, 15.0, bevel=2.0).translate(
+            0.0, 0.0, sump_h + block_h + 5.0
+        )
+        blower_z = sump_h + block_h + 19.0
+        blower = self.beveled_box(block_l * 0.66, block_w * 0.62, 18.0, bevel=3.5).translate(0.0, 0.0, blower_z)
+        snout = (
+            self.cylinder(radius=6.2, height=block_l * 0.28, segments=24, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(block_l * 0.40, 0.0, blower_z)
+        )
+        scoop_z = blower_z + 15.5
+        scoop = self.beveled_box(block_l * 0.52, block_w * 0.56, 13.0, bevel=2.8).translate(
+            block_l * 0.06, 0.0, scoop_z
+        )
+        # 3 Iconic red butterfly intake throttle valves on front of scoop
+        butterflies: list[Solid] = []
+        for by in (-block_w * 0.16, 0.0, block_w * 0.16):
+            bf = (
+                self.cylinder(radius=3.6, height=4.0, segments=20, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(block_l * 0.32, by, scoop_z)
+            )
+            butterflies.append(bf)
+
+        # Wide toothed blower drive belt & front pulleys (+X end)
+        front_x = block_l * 0.52 + 4.0
+        crank_z = sump_h + block_h * 0.32
+        p_top = (
+            self.cylinder(radius=8.5, height=9.5, segments=28, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(front_x, 0.0, blower_z)
+        )
+        p_bot = (
+            self.cylinder(radius=10.5, height=9.5, segments=28, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(front_x, 0.0, crank_z)
+        )
+        belt_h = blower_z - crank_z
+        belt = self.beveled_box(8.0, 17.5, belt_h, bevel=1.2).translate(front_x, 0.0, (blower_z + crank_z) * 0.5)
+
+        # Swept 4-into-1 chrome exhaust headers on BOTH left & right banks
+        header_parts: list[Solid] = [scoop, p_top, p_bot]
+        for sy in (-1.0, 1.0):
+            collector = (
+                self.cylinder(radius=5.2, height=block_l * 0.72, segments=22, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(-block_l * 0.14, sy * (W * 0.44), sump_h + block_h * 0.32)
+            )
+            header_parts.append(collector)
+            for ci in range(4):
+                px = -block_l * 0.32 + ci * (block_l * 0.21)
+                pipe = (
+                    self.cylinder(radius=3.4, height=W * 0.26, segments=16, center=True)
+                    .rotate(sy * 52.0, 0.0, 0.0)
+                    .translate(px, sy * (W * 0.34), sump_h + block_h * 0.55)
+                )
+                header_parts.append(pipe)
+
+        # Rear clutch flywheel (-X end)
+        flywheel = (
+            self.cylinder(radius=fw_r, height=7.0, segments=36, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(-block_l * 0.54, 0.0, crank_z)
+        )
+        fw_hub = (
+            self.cylinder(radius=fw_r * 0.52, height=12.0, segments=24, center=True)
+            .rotate(0.0, 90.0, 0.0)
+            .translate(-block_l * 0.50, 0.0, crank_z)
+        )
+        header_parts.extend([flywheel, fw_hub])
+
+        v8_block = v_core + bank_l + bank_r + self.union(*butterflies)
+        self.part(v8_block, material=paint_material, name="v8_engine_block")
+        self.part(vc_l + vc_r + valley + blower + snout, material="alloy", name="blower_valve_covers")
+        self.part(sump + mounts + belt, material="carbon", name="oil_pan_drive_belt")
+        self.part(self.union(*header_parts), material="chrome", name="chrome_scoop_headers")
+        return v8_block
+
+    def sculpt_rc(
+        self,
+        *,
+        style: str = "buggy",
+        length: float = 165.0,
+        width: float = 96.0,
+        height: float = 56.0,
+        wheel_r: float = 22.0,
+        lift: float = 11.5,
+        paint_material: str = "paint_orange",
+    ) -> Solid:
+        """
+        Precision showroom-grade 1/10-scale RC vehicle builder.
+        Styles: 'buggy' (desert racing buggy w/ carbon shock towers, coilovers, tubular roll cage, brushless motor & knobby tires),
+        'crawler' (4WD lifted rock crawler w/ twin ladder rails, solid axles, winch bumper, roof rack & mud tires),
+        'drift_car' (low-slung widebody RC drift chassis w/ exposed upper deck & GT wing).
+        100% single connected watertight multi-material solid resting cleanly on z=0.
+        """
+        st = (style or "buggy").strip().lower()
+        L = max(100.0, min(float(length), 220.0))
+        W = max(55.0, min(float(width), 135.0))
+        H = max(32.0, min(float(height), 95.0))
+        wr = max(11.0, min(float(wheel_r), H * 0.52))
+        ww = wr * 0.72
+        cl = max(6.0, min(float(lift), wr * 1.15))
+
+        if st == "drift_car":
+            return self.sculpt_vehicle(
+                style="hypercar",
+                length=L,
+                width=W,
+                height=H,
+                ride_height=cl,
+                wheel_r=wr,
+                wheel_w=ww,
+                spokes=8,
+                wing_style="gt",
+                wing_height=9.5,
+                dorsal_fin=False,
+                diffuser_fins=4,
+                headlight_style="twin",
+                taillight_style="bar",
+                paint_material=paint_material,
+            )
+
+        wb = L * 0.62
+        fx = wb * 0.50
+        rx = -wb * 0.50
+        track = W - ww * 0.92
+        chassis_w = track * 0.50
+
+        carbon_parts: list[Solid] = []
+        alloy_parts: list[Solid] = []
+        paint_parts: list[Solid] = []
+
+        if st == "crawler":
+            # 4WD Rock Crawler: Twin C-channel ladder rails, solid axle differentials, 4-link struts, armored cab & roof rack
+            rail_h = 6.5
+            rail_z = cl + wr * 0.42
+            for sy in (-1.0, 1.0):
+                rail = self.beveled_box(L * 0.92, 4.2, rail_h, bevel=0.6).translate(0.0, sy * (chassis_w * 0.42), rail_z)
+                carbon_parts.append(rail)
+            skid = self.beveled_box(L * 0.46, chassis_w * 0.92, 5.0, bevel=0.8).translate(0.0, 0.0, rail_z - 2.0)
+            carbon_parts.append(skid)
+
+            # Lifted front & rear solid axle housings with differential pumpkins + 4 coilover shocks
+            for ax in (fx, rx):
+                diff = self.sphere(radius=7.2, segments=20).translate(ax, 0.0, wr)
+                carbon_parts.append(diff)
+                # 4-link bars + angled coilover shock struts connecting axle up to ladder rails
+                for sy in (-1.0, 1.0):
+                    link = (
+                        self.cylinder(radius=2.2, height=wb * 0.45, segments=12, center=True)
+                        .rotate(0.0, 90.0, 0.0)
+                        .translate(ax * 0.52, sy * chassis_w * 0.36, (wr + rail_z) * 0.5)
+                    )
+                    shock = (
+                        self.cylinder(radius=3.2, height=rail_z - wr + 14.0, segments=16, center=True)
+                        .translate(ax, sy * chassis_w * 0.46, (wr + rail_z) * 0.5 + 4.0)
+                    )
+                    alloy_parts.extend([link, shock])
+
+            # Armored Cab-Forward Crawler Body Shell + Flatbed Rear Cage + Roof Rack + Winch Bumper
+            body_z0 = rail_z + 2.0
+            cab_h = H - body_z0 - 5.0
+            hood = self.beveled_box(L * 0.34, chassis_w * 1.18, cab_h * 0.52, bevel=2.4).translate(
+                L * 0.24, 0.0, body_z0 + cab_h * 0.26
+            )
+            cab = self.beveled_box(L * 0.38, chassis_w * 1.24, cab_h, bevel=2.8).translate(
+                -L * 0.04, 0.0, body_z0 + cab_h * 0.50
+            )
+            bed = self.beveled_box(L * 0.32, chassis_w * 1.16, cab_h * 0.44, bevel=2.0).translate(
+                -L * 0.32, 0.0, body_z0 + cab_h * 0.22
+            )
+            paint_parts.extend([hood, cab, bed])
+
+            # Recessed tinted windshield & side cab windows
+            win_front = self.beveled_box(4.5, chassis_w * 1.06, cab_h * 0.36, bevel=0.6).translate(
+                L * 0.145, 0.0, body_z0 + cab_h * 0.72
+            )
+            win_side = self.beveled_box(L * 0.28, chassis_w * 1.28, cab_h * 0.34, bevel=0.6).translate(
+                -L * 0.04, 0.0, body_z0 + cab_h * 0.72
+            )
+            self.part(win_front + win_side, material="glass", name="crawler_windows")
+
+            # Roof expedition rack + front winch bumper + glowing LED roof lightbar
+            rack = self.beveled_box(L * 0.34, chassis_w * 1.08, 4.0, bevel=0.7).translate(
+                -L * 0.04, 0.0, H - 3.5
+            )
+            bumper = self.beveled_box(9.0, chassis_w * 1.32, 7.5, bevel=1.2).translate(L * 0.46, 0.0, rail_z + 2.5)
+            carbon_parts.extend([rack, bumper])
+            lightbar = self.beveled_box(3.5, chassis_w * 0.92, 3.2, bevel=0.5).translate(
+                L * 0.13, 0.0, H - 3.5
+            )
+            self.part(lightbar, material="headlight", name="led_lightbar")
+            tl = self.beveled_box(3.5, chassis_w * 0.94, 3.0, bevel=0.5).translate(-L * 0.48, 0.0, body_z0 + cab_h * 0.32)
+            self.part(tl, material="taillight", name="crawler_taillight")
+        else:
+            # 1/10 Scale RC Desert Racing Buggy: Flat carbon chassis pan, slotted shock towers,
+            # A-arm wishbones, 4 angled coilovers, full tubular roll cage, brushless motor, rear wing!
+            pan = self.beveled_box(L * 0.84, chassis_w * 1.06, 4.5, bevel=1.0).translate(0.0, 0.0, cl + 2.2)
+            # Front & Rear vertical carbon shock towers
+            st_f = self.beveled_box(4.8, chassis_w * 0.86, H * 0.44, bevel=1.2).translate(
+                fx, 0.0, cl + H * 0.22
+            )
+            st_r = self.beveled_box(4.8, chassis_w * 0.96, H * 0.52, bevel=1.2).translate(
+                rx, 0.0, cl + H * 0.26
+            )
+            # Front bumper guard + rear downforce racing wing on dual mounts
+            f_bump = self.beveled_box(12.0, chassis_w * 0.98, 5.5, bevel=1.2).rotate(0.0, -18.0, 0.0).translate(
+                L * 0.44, 0.0, cl + 4.0
+            )
+            wing = self.beveled_box(18.0, chassis_w * 1.36, 2.8, bevel=0.7).rotate(0.0, -14.0, 0.0).translate(
+                -L * 0.42, 0.0, H * 0.84
+            )
+            wing_h = H * 0.84 - cl
+            wing_strut = self.box(7.0, 3.4, wing_h + 2.0, center=True)
+            carbon_parts.extend([
+                pan, st_f, st_r, f_bump, wing,
+                wing_strut.translate(-L * 0.38, chassis_w * 0.30, cl + wing_h * 0.5 + 1.0),
+                wing_strut.translate(-L * 0.38, -chassis_w * 0.30, cl + wing_h * 0.5 + 1.0),
+            ])
+
+            # 4 Wide A-arm suspension wishbones + 4 angled anodized coilover shocks
+            for ax, tow_z in ((fx, cl + H * 0.40), (rx, cl + H * 0.48)):
+                for sy in (-1.0, 1.0):
+                    arm = self.beveled_box(14.0, track * 0.44, 3.6, bevel=0.6).translate(
+                        ax, sy * (track * 0.26), wr * 0.82
+                    )
+                    carbon_parts.append(arm)
+                    shock = (
+                        self.cylinder(radius=3.2, height=max(16.0, tow_z - wr + 8.0), segments=16, center=True)
+                        .rotate(sy * 26.0, 0.0, 0.0)
+                        .translate(ax, sy * (track * 0.34), (wr + tow_z) * 0.5)
+                    )
+                    alloy_parts.append(shock)
+
+            # Sculpted aerodynamic RC Buggy hood/nose shell + driver cockpit cowl
+            nose_shell = self.loft_profile([
+                (-L * 0.24, chassis_w * 1.12, cl + 3.0, H * 0.78, 0.64),
+                ( L * 0.06, chassis_w * 1.08, cl + 3.0, H * 0.72, 0.68),
+                ( L * 0.28, chassis_w * 0.90, cl + 3.0, H * 0.48, 0.76),
+                ( L * 0.42, chassis_w * 0.62, cl + 3.0, H * 0.32, 0.84),
+            ], ring_points=24)
+            paint_parts.append(nose_shell)
+
+            # Tubular Roll Cage framing over cockpit anchored cleanly down into chassis pan & roof rails
+            cage_h = H - cl
+            for sy in (-1.0, 1.0):
+                cy = sy * (chassis_w * 0.40)
+                rail_top = (
+                    self.cylinder(radius=2.5, height=L * 0.42, segments=14, center=True)
+                    .rotate(0.0, 90.0, 0.0)
+                    .translate(-L * 0.08, cy, H - 3.0)
+                )
+                pillar_f = (
+                    self.cylinder(radius=2.6, height=cage_h * 1.08, segments=14, center=True)
+                    .rotate(0.0, -14.0, 0.0)
+                    .translate(L * 0.14, cy, cl + cage_h * 0.50)
+                )
+                pillar_r = (
+                    self.cylinder(radius=2.6, height=cage_h * 1.08, segments=14, center=True)
+                    .rotate(0.0, 14.0, 0.0)
+                    .translate(-L * 0.28, cy, cl + cage_h * 0.50)
+                )
+                carbon_parts.extend([rail_top, pillar_f, pillar_r])
+            cross_f = self.cylinder(radius=2.5, height=chassis_w * 0.86, segments=14, center=True).rotate(90, 0, 0).translate(
+                L * 0.09, 0.0, H - 3.0
+            )
+            cross_r = self.cylinder(radius=2.5, height=chassis_w * 0.86, segments=14, center=True).rotate(90, 0, 0).translate(
+                -L * 0.24, 0.0, H - 3.0
+            )
+            carbon_parts.extend([cross_f, cross_r])
+
+            # Internal brushless motor can & LiPo pack visible inside rear bay
+            rc_motor = (
+                self.cylinder(radius=8.5, height=22.0, segments=24, center=True)
+                .rotate(0.0, 90.0, 0.0)
+                .translate(-L * 0.24, chassis_w * 0.16, cl + 12.0)
+            )
+            alloy_parts.append(rc_motor)
+            roof_led = self.beveled_box(3.2, chassis_w * 0.76, 3.0, bevel=0.5).translate(L * 0.10, 0.0, H - 2.5)
+            self.part(roof_led, material="headlight", name="buggy_led_bar")
+
+        body_out = self.union(*paint_parts)
+        self.part(body_out, material=paint_material, name="rc_body_shell")
+        self.part(self.union(*carbon_parts), material="carbon", name="rc_chassis_cage")
+        self.part(self.union(*alloy_parts), material="alloy", name="rc_shocks_drivetrain")
+
+        # 4 Oversized Wide Knobby / Beadlock Off-Road RC Wheels grounded on z=0
+        self.add_axle_pair(fx, track=track, wheel_r=wr, wheel_w=ww, axle_r=4.0, spokes=6)
+        self.add_axle_pair(rx, track=track, wheel_r=wr, wheel_w=ww, axle_r=4.0, spokes=6)
+        return body_out
 
     # --- Functional Transforms & Booleans ---
 

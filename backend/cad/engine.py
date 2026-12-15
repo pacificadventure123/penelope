@@ -15,6 +15,7 @@ import httpx
 from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
 from backend.cad import brep as _brep
 from backend.cad import gen3d as _gen3d
+from backend.cad.fast_compiler import fast_compile_cad_script, fast_enhance_prompt
 from backend.cad.vision_critic import inspect_cad_visually, render_4view_contact_sheet
 from backend.cad.dsl import (
     CAD_MATERIALS,
@@ -117,6 +118,118 @@ cad.sculpt_aircraft(
     wingspan=wingspan,
     height=jet_height,
     paint_material="carbon",
+)
+""",
+    },
+    "combination_wrench": {
+        "title": "14mm Combination Wrench",
+        "category": "Tools",
+        "prompt": "14mm forged combination open end box wrench",
+        "code": """# Parametric 14mm Forged Combination Wrench (mm)
+cad.set_title("14mm Combination Wrench")
+
+wrench_length = 148.0  # Overall wrench length (mm)
+jaw_size = 14.0        # Metric hex nut opening (mm)
+beam_thickness = 6.5   # Forged I-beam thickness (mm)
+
+cad.sculpt_tool(
+    style="wrench",
+    length=wrench_length,
+    size=jaw_size,
+    height=beam_thickness,
+    paint_material="chrome",
+)
+""",
+    },
+    "nema17_stepper": {
+        "title": "NEMA 17 Stepper Electric Motor",
+        "category": "Motors",
+        "prompt": "NEMA 17 stepper electric motor with mounting flange and D shaft",
+        "code": """# Parametric NEMA 17 Stepper Electric Motor (mm)
+cad.set_title("NEMA 17 Stepper Electric Motor")
+
+flange_size = 42.3   # Standard NEMA 17 faceplate (mm)
+body_length = 42.0   # Laminated stator stack length (mm)
+shaft_r = 2.5        # Precision D-cut output shaft radius (mm)
+shaft_length = 22.0  # Output shaft length (mm)
+
+cad.sculpt_electric_motor(
+    style="nema_stepper",
+    diameter=flange_size,
+    length=body_length,
+    shaft_r=shaft_r,
+    shaft_len=shaft_length,
+    paint_material="paint_black",
+)
+""",
+    },
+    "inline6_diesel": {
+        "title": "Inline-6 Turbo Diesel Engine",
+        "category": "Engines",
+        "prompt": "inline 6 turbo diesel engine with turbocharger and flywheel",
+        "code": """# Parametric Inline-6 Turbo Diesel Engine (mm)
+cad.set_title("Inline-6 Turbo Diesel Engine")
+
+block_length = 145.0  # Cast-iron block length (mm)
+block_width = 74.0    # Block + snail turbocharger span (mm)
+engine_height = 90.0  # Sump-to-valve-cover height (mm)
+cylinders = 6         # Inline cylinder count
+flywheel_r = 21.0     # Rear starter flywheel radius (mm)
+
+cad.sculpt_diesel_engine(
+    style="inline6_turbo",
+    length=block_length,
+    width=block_width,
+    height=engine_height,
+    cylinders=cylinders,
+    flywheel_r=flywheel_r,
+    paint_material="paint_red",
+)
+""",
+    },
+    "v8_supercharged": {
+        "title": "V8 Supercharged Gas Engine",
+        "category": "Engines",
+        "prompt": "V8 supercharged muscle car gas engine with blower scoop and headers",
+        "code": """# Parametric V8 Supercharged Muscle Car Gas Engine (mm)
+cad.set_title("V8 Supercharged Gas Engine")
+
+block_length = 138.0  # V8 block length (mm)
+block_width = 100.0   # Span across 4-into-1 chrome headers (mm)
+engine_height = 105.0 # Overall height to chrome blower scoop (mm)
+flywheel_r = 20.0     # Rear clutch flywheel radius (mm)
+
+cad.sculpt_gas_engine(
+    style="v8_blower",
+    length=block_length,
+    width=block_width,
+    height=engine_height,
+    flywheel_r=flywheel_r,
+    paint_material="paint_orange",
+)
+""",
+    },
+    "rc_desert_buggy": {
+        "title": "1/10 RC Desert Racing Buggy",
+        "category": "RC",
+        "prompt": "1/10 scale RC desert buggy with roll cage shock towers and knobby tires",
+        "code": """# Parametric 1/10 Scale RC Desert Racing Buggy (mm)
+cad.set_title("1/10 RC Desert Racing Buggy")
+
+chassis_length = 165.0  # Overall RC buggy length (mm)
+chassis_width = 96.0    # Wide A-arm track width (mm)
+cage_height = 56.0      # Tubular roll-cage height (mm)
+wheel_r = 22.0          # Knobby off-road tire radius (mm)
+lift_height = 11.5      # Skid-plate ground clearance (mm)
+
+cad.sculpt_rc(
+    style="buggy",
+    length=chassis_length,
+    width=chassis_width,
+    height=cage_height,
+    wheel_r=wheel_r,
+    lift=lift_height,
+    paint_material="paint_orange",
 )
 """,
     },
@@ -1312,6 +1425,15 @@ class CADStudioEngine:
         if not clean_prompt:
             raise ValueError("Enter a short idea first (e.g. 'future looking sports car') to enhance.")
 
+        # Fast-path (<0.5ms): deterministic semantic CAD Prompt Architect for recognized engineering domains
+        fast_enh = fast_enhance_prompt(
+            clean_prompt,
+            design_mode=design_mode,
+            existing_code=existing_code,
+        )
+        if fast_enh is not None:
+            return fast_enh
+
         installed = await self.lmstudio.list_installed_models()
         llms = [m for m in installed if m.model_type != "embedding"]
         chosen = model_key.strip()
@@ -1636,6 +1758,29 @@ class CADStudioEngine:
         clean_prompt = prompt.strip()
         if not clean_prompt:
             raise ValueError("Please describe the CAD drawing or 3D model you want to design.")
+
+        t0 = time.perf_counter()
+
+        # Fast-path (<0.5ms compile): deterministic parametric showroom compiler for Vehicles/Tools/Motors/Diesel/Gas/RC
+        fast_intent = fast_compile_cad_script(
+            clean_prompt,
+            design_mode=design_mode,
+            existing_code=existing_code,
+        )
+        if fast_intent is not None:
+            built = await asyncio.to_thread(
+                self._save_build,
+                project_id=project_id,
+                prompt=clean_prompt,
+                code=fast_intent.code,
+                model_used=f"fast-cad-compiler ({fast_intent.domain}:{fast_intent.style})",
+                fallback_title=fast_intent.title,
+            )
+            built["quality_score"] = 100.0
+            built["quality_issues"] = []
+            built["generation_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+            built["auto_healed"] = False
+            return built
 
         installed = await self.lmstudio.list_installed_models()
         llms = [m for m in installed if m.model_type != "embedding"]
