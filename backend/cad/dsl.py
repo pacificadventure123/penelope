@@ -256,6 +256,27 @@ class PenelopeCAD:
     def add(self, solid: Solid, material: str = "paint", name: str = "") -> Solid:
         return self.part(solid, material=material, name=name)
 
+    def from_brep(
+        self,
+        shape: Any,
+        *,
+        material: str = "alloy",
+        name: str = "",
+        register: bool = True,
+    ) -> Solid:
+        """
+        Converts ANY OpenCASCADE build123d Part / Solid / Compound / BuildPart context
+        directly into a watertight Penelope Solid carrying live NURBS B-Rep for true .STEP export!
+        """
+        if not _brep.OPENCASCADE_AVAILABLE:
+            raise CADExecutionError("OpenCASCADE build123d kernel is not available.")
+        obj = getattr(shape, "part", shape)
+        m = _brep.brep_to_manifold(obj)
+        sol = Solid(m, brep=obj)
+        if register:
+            self.part(sol, material=material, name=name)
+        return sol
+
     def part(self, solid: Solid, material: str = "paint", name: str = "") -> Solid:
         """
         Registers a semantic colored/PBR solid part (e.g., material='paint'|'rubber'|'alloy'|'glass'|'headlight'|'taillight'|'carbon'|'chrome').
@@ -967,8 +988,9 @@ class PenelopeCAD:
     ) -> Solid:
         """
         Precision showroom-grade parametric vehicle assembly builder.
-        Styles: 'hypercar' (futuristic wedge), 'sports' (GT coupe), 'cyber_suv' (armored angular),
-        'formula' (Le Mans prototype), 'hovercar' (anti-gravity thruster concept).
+        Styles: 'roadster' (sleek wingless Tesla Roadster / exotic EV coupe), 'hypercar' (futuristic wedge),
+        'sports' (GT coupe), 'cyber_suv' (armored angular), 'formula' (Le Mans prototype),
+        'hovercar' (anti-gravity thruster concept).
         Produces a 100% single connected watertight multi-material assembly (paint, glass, carbon,
         alloy, chrome, rubber, headlight, taillight) resting cleanly on z=0.
         """
@@ -981,71 +1003,94 @@ class PenelopeCAD:
         W = max(36.0, min(float(width), 130.0))
         H = max(24.0, min(float(height), 95.0))
         rh = max(4.5, min(float(ride_height), H * 0.30))
-        wr = max(7.0, min(float(wheel_r), H * 0.44))
+        wr = max(7.0, min(float(wheel_r), H * 0.36))
         ww = max(5.0, min(float(wheel_w), W * 0.22))
         half_L = L / 2.0
-        wb = L * (0.58 if st == "hypercar" else 0.56 if st == "cyber_suv" else 0.59)
-        fx = wb * 0.50 + L * 0.015
-        rx = -wb * 0.50 + L * 0.015
-        track = W - ww * 0.88
+        wb = L * (0.60 if st == "roadster" else 0.58 if st == "hypercar" else 0.56 if st == "cyber_suv" else 0.59)
+        fx = wb * 0.50 + L * (0.01 if st == "roadster" else 0.015)
+        rx = -wb * 0.50 + L * (0.01 if st == "roadster" else 0.015)
+        track = W - ww * (1.06 if st == "roadster" else 0.94)
+
+        # Guarantee unbroken thick fender crowns strictly above the wheel-well pocket (well top = wr + wr + 1.8)
+        fender_min_z = wr * 2.0 + 4.8
 
         # 1. Precision Catmull-Rom Multi-Station Fuselage Body
-        if st == "cyber_suv":
+        if st == "roadster":
+            # Iconic Tesla Roadster / Exotic Wingless Supercar:
+            # Low pointed nose, muscular unbroken wheel-arch haunches directly over fx & rx,
+            # smooth pinched waist along doors, sweeping fastback glass canopy, clean sculpted Kammback tail.
+            fz_f = max(H * 0.69, fender_min_z)
+            fz_r = max(H * 0.75, fender_min_z + 1.6)
             stations = [
-                (-half_L,        W * 0.92, rh + 2.0, H * 0.72, 0.88),
-                (-half_L * 0.78, W * 0.99, rh + 1.0, H * 0.84, 0.84),
-                (-half_L * 0.40, W * 1.00, rh,       H * 0.96, 0.78),
+                (-half_L,          W * 0.88, rh + 2.6, max(H * 0.63, fz_r - 3.0), 0.88),  # Sculpted clean Kammback tail
+                (rx - wr * 0.55,   W * 1.02, rh + 1.0, fz_r - 0.3,                0.86),  # Rear quarter haunch
+                (rx,               W * 1.06, rh + 0.4, fz_r + 1.4,                0.84),  # Muscular rear fender peak over rx
+                (rx + wr * 0.85,   W * 1.00, rh,       max(H * 0.80, fz_r + 1.8), 0.78),  # Fastback buttress shoulder
+                (-half_L * 0.14,   W * 0.96, rh,       H * 0.88,                  0.74),  # Lowered beltline under panoramic glass
+                ( half_L * 0.08,   W * 0.96, rh,       H * 0.88,                  0.74),  # Lowered beltline under panoramic glass
+                ( half_L * 0.34,   W * 0.98, rh,       max(H * 0.73, fz_f + 1.2), 0.80),  # Continuous raked windshield cowl
+                (fx,               W * 1.06, rh,       fz_f + 1.0,                0.86),  # Full sculpted front fender peak over fx
+                (fx + wr * 0.78,   W * 0.95, rh + 0.5, max(H * 0.54, fz_f - 3.8), 0.88),  # Low aerodynamic hood plunge
+                ( half_L,          W * 0.72, rh + 1.6, H * 0.34,                  0.90),  # Razor-clean pointed Roadster nose
+            ]
+        elif st == "cyber_suv":
+            stations = [
+                (-half_L,        W * 0.92, rh + 2.0, max(H * 0.72, fender_min_z), 0.88),
+                (rx,             W * 0.99, rh + 1.0, max(H * 0.84, fender_min_z + 2.0), 0.84),
+                (-half_L * 0.35, W * 1.00, rh,       H * 0.96, 0.78),
                 (-half_L * 0.05, W * 1.00, rh,       H * 1.00, 0.74),
                 ( half_L * 0.22, W * 0.99, rh,       H * 0.92, 0.76),
-                ( half_L * 0.52, W * 0.98, rh,       H * 0.64, 0.86),
-                ( half_L * 0.82, W * 0.96, rh + 1.0, H * 0.56, 0.90),
+                (fx,             W * 0.98, rh,       max(H * 0.68, fender_min_z), 0.86),
+                ( half_L * 0.84, W * 0.95, rh + 1.0, max(H * 0.58, fender_min_z - 3.0), 0.90),
                 ( half_L,        W * 0.88, rh + 2.5, H * 0.48, 0.92),
             ]
         elif st == "formula":
             stations = [
-                (-half_L,        W * 0.80, rh + 1.0, H * 0.56, 0.82),
-                (-half_L * 0.72, W * 0.98, rh,       H * 0.64, 0.76),
-                (-half_L * 0.36, W * 0.88, rh,       H * 0.78, 0.56),
-                (-half_L * 0.08, W * 0.84, rh,       H * 0.98, 0.46),
-                ( half_L * 0.16, W * 0.86, rh,       H * 0.84, 0.50),
-                ( half_L * 0.48, W * 0.96, rh,       H * 0.58, 0.76),
-                ( half_L * 0.78, W * 0.72, rh + 0.5, H * 0.44, 0.74),
+                (-half_L,        W * 0.80, rh + 1.0, max(H * 0.58, fender_min_z - 1.5), 0.82),
+                (rx,             W * 0.99, rh,       max(H * 0.68, fender_min_z), 0.78),
+                (-half_L * 0.32, W * 0.88, rh,       H * 0.78, 0.56),
+                (-half_L * 0.06, W * 0.84, rh,       H * 0.98, 0.46),
+                ( half_L * 0.18, W * 0.86, rh,       H * 0.84, 0.50),
+                (fx,             W * 0.98, rh,       max(H * 0.64, fender_min_z), 0.78),
+                ( half_L * 0.82, W * 0.72, rh + 0.5, H * 0.44, 0.74),
                 ( half_L,        W * 0.46, rh + 1.5, H * 0.32, 0.72),
             ]
         elif st == "sports":
             stations = [
-                (-half_L,        W * 0.84, rh + 1.5, H * 0.58, 0.86),
-                (-half_L * 0.76, W * 0.98, rh,       H * 0.68, 0.84),
-                (-half_L * 0.44, W * 1.00, rh,       H * 0.90, 0.68),
-                (-half_L * 0.12, W * 0.98, rh,       H * 0.98, 0.64),
-                ( half_L * 0.18, W * 0.96, rh,       H * 0.86, 0.70),
-                ( half_L * 0.48, W * 0.98, rh,       H * 0.60, 0.84),
-                ( half_L * 0.80, W * 0.92, rh,       H * 0.48, 0.88),
+                (-half_L,        W * 0.84, rh + 1.5, max(H * 0.60, fender_min_z - 1.5), 0.86),
+                (rx,             W * 1.00, rh,       max(H * 0.72, fender_min_z + 1.0), 0.84),
+                (-half_L * 0.35, W * 1.00, rh,       H * 0.90, 0.68),
+                (-half_L * 0.10, W * 0.98, rh,       H * 0.98, 0.64),
+                ( half_L * 0.20, W * 0.96, rh,       H * 0.86, 0.70),
+                (fx,             W * 1.00, rh,       max(H * 0.68, fender_min_z + 0.5), 0.84),
+                ( half_L * 0.84, W * 0.92, rh,       max(H * 0.50, fender_min_z - 4.0), 0.88),
                 ( half_L,        W * 0.74, rh + 1.2, H * 0.36, 0.90),
             ]
         else:
-            # Futuristic Hypercar: muscular seamless front & rear fender haunches enclosing all 4 wheels,
-            # pinched aero side-intake waist, jet-fighter bubble canopy, and razor-low front nose tip
-            waist_w = W * (0.90 if side_intakes else 0.96)
-            fender_z = max(H * 0.67, wr * 2.04)
+            # Futuristic Hypercar: muscular seamless front & rear fender haunches directly over axles,
+            # pinched aero side-intake waist, jet-fighter canopy, and razor-low front nose tip
+            waist_w = W * (0.91 if side_intakes else 0.96)
+            fz_f = max(H * 0.69, fender_min_z)
+            fz_r = max(H * 0.74, fender_min_z + 1.2)
             stations = [
-                (-half_L,        W * 0.90, rh + 2.2, max(H * 0.62, wr * 1.90), 0.86),  # Kammback rear fascia
-                (-half_L * 0.72, W * 1.04, rh + 0.5, max(H * 0.72, wr * 2.12), 0.84),  # Muscular rear fender peak over wheel
-                (-half_L * 0.44, W * 0.99, rh,       H * 0.78,                 0.74),  # Fastback engine deck haunch
-                (-half_L * 0.18, waist_w,  rh,       H * 0.95,                 0.60),  # Rear cabin / pinched intake waist
-                ( half_L * 0.04, waist_w,  rh,       H * 0.98,                 0.58),  # Cabin teardrop roof apex
-                ( half_L * 0.28, W * 0.96, rh,       max(H * 0.75, wr * 2.10), 0.72),  # Raked windshield base
-                ( half_L * 0.54, W * 1.03, rh,       fender_z,                 0.84),  # Full sculpted front fender peak over wheel
-                ( half_L * 0.80, W * 0.94, rh,       max(H * 0.52, wr * 1.50), 0.88),  # Aggressive sloped aero hood
-                ( half_L,        W * 0.74, rh + 1.0, H * 0.34,                 0.90),  # Low wedge hypercar nose tip
+                (-half_L,          W * 0.90, rh + 2.2, max(H * 0.62, fz_r - 3.0), 0.86),
+                (rx - wr * 0.45,   W * 1.02, rh + 0.5, fz_r,                      0.85),
+                (rx,               W * 1.05, rh + 0.4, fz_r + 1.0,                0.84),
+                (-half_L * 0.34,   W * 0.98, rh,       max(H * 0.80, fz_r + 1.5), 0.74),
+                (-half_L * 0.14,   waist_w,  rh,       H * 0.95,                  0.62),
+                ( half_L * 0.06,   waist_w,  rh,       H * 0.98,                  0.60),
+                ( half_L * 0.30,   W * 0.96, rh,       max(H * 0.75, fz_f + 1.5), 0.74),
+                (fx,               W * 1.04, rh,       fz_f + 0.8,                0.85),
+                (fx + wr * 0.75,   W * 0.94, rh,       max(H * 0.54, fz_f - 3.8), 0.88),
+                ( half_L,          W * 0.74, rh + 1.0, H * 0.34,                  0.90),
             ]
 
         body = self.loft_profile(stations, ring_points=40)
 
-        # Sculpted side air-intake recesses behind doors (hypercar aero channels)
+        # Sculpted side air-intake recesses behind doors (hypercar aero channels only — clean doors on Roadster!)
         if side_intakes and st == "hypercar":
             intake_cut = (
-                self.beveled_box(L * 0.24, W * 0.14, H * 0.24, bevel=1.8)
+                self.beveled_box(L * 0.22, W * 0.12, H * 0.22, bevel=1.8)
                 .rotate(0.0, -5.0, 0.0)
             )
             body = (
@@ -1054,19 +1099,34 @@ class PenelopeCAD:
                 - intake_cut.translate(-L * 0.08, -W * 0.47, rh + H * 0.24)
             )
 
-        # Carve clean, flush outer wheel-well pockets into the muscular fenders (zero thin hoops!)
+        # Add smooth concentric muscular wheel-arch eyebrows & carve clean unbroken wheel-well pockets!
         if not hover_pods:
-            flare_inner = wr + 1.9
+            flare_inner = wr + 1.6
+            flare_outer = wr + 4.4
+            arch_parts: list[Solid] = [body]
+            well_cuts: list[Solid] = []
             for ax in (fx, rx):
                 for sy in (-1.0, 1.0):
-                    well = (
-                        self.cylinder(radius=flare_inner, height=ww + 4.4, segments=44, center=True)
+                    # Smooth muscular fender flare collar wrapping cleanly over the tire!
+                    eyebrow = (
+                        self.cylinder(radius=flare_outer, height=ww + 3.4, segments=36, center=True)
                         .rotate(90, 0, 0)
-                        .translate(ax, sy * (track / 2.0 + 0.5), wr)
+                        .translate(ax, sy * (track / 2.0 - 0.8), wr + 0.4)
                     )
-                    body = body - well
+                    # Clip bottom of eyebrow at ride height so it never hangs below floor pan
+                    clip_box = self.box(flare_outer * 2.4, ww + 6.0, wr + 6.0, center=True).translate(
+                        ax, sy * (track / 2.0 - 0.8), rh + (wr + 6.0) * 0.5
+                    )
+                    arch_parts.append(eyebrow & clip_box)
+                    well = (
+                        self.cylinder(radius=flare_inner, height=ww + 4.4, segments=40, center=True)
+                        .rotate(90, 0, 0)
+                        .translate(ax, sy * (track / 2.0 + 1.0), wr)
+                    )
+                    well_cuts.append(well)
+            body = self.union(*arch_parts) - self.union(*well_cuts)
 
-        # 2. Wrap-Around Jet-Fighter Tinted Glass Canopy (flush, curved, zero boxy overhang!)
+        # 2. Continuous Flush Raked Windshield & Targa/Fastback Glass Canopy
         if st == "cyber_suv":
             glass = self.loft_profile([
                 (-half_L * 0.62, W * 0.80, H * 0.62, H * 0.88, 0.82),
@@ -1074,88 +1134,107 @@ class PenelopeCAD:
                 ( half_L * 0.26, W * 0.82, H * 0.62, H * 0.90, 0.78),
                 ( half_L * 0.46, W * 0.76, H * 0.56, H * 0.66, 0.84),
             ], ring_points=28)
+        elif st == "roadster":
+            # Sleek Tesla Roadster continuous raked panoramic windshield + glass targa roof + tapered fastback glass
+            glass = self.loft_profile([
+                (-half_L * 0.54, W * 0.52, H * 0.64, H * 0.78, 0.78),
+                (-half_L * 0.28, W * 0.72, H * 0.62, H * 0.93, 0.72),
+                (-half_L * 0.06, W * 0.76, H * 0.60, H * 1.00, 0.68),
+                ( half_L * 0.14, W * 0.75, H * 0.58, H * 0.96, 0.68),
+                ( half_L * 0.34, W * 0.70, H * 0.54, H * 0.79, 0.74),
+                ( half_L * 0.47, W * 0.60, H * 0.50, H * 0.63, 0.80),
+            ], ring_points=32)
+            # Cleanly recess painted beltline slightly inside glass so zero red triangles ever poke through glass!
+            body = body - glass.translate(0.0, 0.0, -0.4)
         else:
             glass = self.loft_profile([
-                (-half_L * 0.46, W * 0.52, H * 0.66, H * 0.76, 0.72),
-                (-half_L * 0.22, W * 0.64, H * 0.62, H * 0.96, 0.60),
-                ( 0.02 * half_L, W * 0.66, H * 0.60, H * 1.00, 0.58),
-                ( half_L * 0.24, W * 0.62, H * 0.56, H * 0.82, 0.64),
-                ( half_L * 0.42, W * 0.50, H * 0.50, H * 0.60, 0.74),
+                (-half_L * 0.46, W * 0.56, H * 0.64, H * 0.76, 0.74),
+                (-half_L * 0.22, W * 0.68, H * 0.62, H * 0.96, 0.64),
+                ( 0.02 * half_L, W * 0.70, H * 0.60, H * 1.00, 0.62),
+                ( half_L * 0.24, W * 0.66, H * 0.56, H * 0.82, 0.68),
+                ( half_L * 0.42, W * 0.54, H * 0.50, H * 0.62, 0.76),
             ], ring_points=28)
+            body = body - glass.translate(0.0, 0.0, -0.4)
 
         # 3. Sleek Tucked Carbon-Fiber Aero Package (flush with nose/skirts/diffuser — NEVER oversized!)
         carbon_parts: list[Solid] = []
         # Hidden internal spine/floor pan strictly narrower & shorter than fuselage (links axles & body into 1 solid)
-        core_floor = self.beveled_box(L * 0.84, W * 0.62, 5.5, bevel=1.2).translate(0.0, 0.0, rh + 2.6)
+        core_floor = self.beveled_box(L * 0.84, W * 0.60, 5.5, bevel=1.2).translate(0.0, 0.0, rh + 2.6)
         carbon_parts.append(core_floor)
 
-        # Tucked front aero splitter with subtle end canards (strictly <= front nose width)
-        splitter_w = W * 0.78
-        splitter = self.beveled_box(L * 0.14, splitter_w, 2.2, bevel=0.5).translate(
-            half_L - L * 0.055, 0.0, rh + 0.6
-        )
-        canard = self.beveled_box(L * 0.07, 2.0, 4.8, bevel=0.4).rotate(0.0, -14.0, 0.0)
-        carbon_parts.extend([
-            splitter,
-            canard.translate(half_L - L * 0.06, splitter_w * 0.48, rh + 2.6),
-            canard.translate(half_L - L * 0.06, -splitter_w * 0.48, rh + 2.6),
-        ])
+        if st == "roadster":
+            # Subtle flush lower carbon chin intake tucked cleanly under the Roadster nose (no snowplow shelf!)
+            chin = self.beveled_box(L * 0.09, W * 0.66, 2.2, bevel=0.6).translate(
+                half_L - L * 0.075, 0.0, rh + 1.0
+            )
+            carbon_parts.append(chin)
+        else:
+            # Tucked front aero splitter with subtle end canards (strictly <= front nose width)
+            splitter_w = W * 0.78
+            splitter = self.beveled_box(L * 0.14, splitter_w, 2.2, bevel=0.5).translate(
+                half_L - L * 0.055, 0.0, rh + 0.6
+            )
+            canard = self.beveled_box(L * 0.07, 2.0, 4.8, bevel=0.4).rotate(0.0, -14.0, 0.0)
+            carbon_parts.extend([
+                splitter,
+                canard.translate(half_L - L * 0.06, splitter_w * 0.48, rh + 2.6),
+                canard.translate(half_L - L * 0.06, -splitter_w * 0.48, rh + 2.6),
+            ])
 
-        # Side skirts & intake aero splitters bridging front and rear wheel arches
-        skirt_len = wb - wr * 2.15
+        # Clean tucked side rocker sills bridging front and rear wheel arches
+        skirt_len = wb - wr * 2.25
         if skirt_len > 12.0:
-            skirt = self.beveled_box(skirt_len, 12.0, 3.8, bevel=0.7)
-            carbon_parts.append(skirt.translate((fx + rx) / 2.0, W * 0.38, rh + 1.9))
-            carbon_parts.append(skirt.translate((fx + rx) / 2.0, -W * 0.38, rh + 1.9))
+            skirt = self.beveled_box(skirt_len, 8.5 if st == "roadster" else 11.0, 3.0, bevel=0.7)
+            skirt_y = W * (0.40 if st == "roadster" else 0.38)
+            carbon_parts.append(skirt.translate((fx + rx) / 2.0, skirt_y, rh + 1.5))
+            carbon_parts.append(skirt.translate((fx + rx) / 2.0, -skirt_y, rh + 1.5))
             if side_intakes and st == "hypercar":
-                blade = self.beveled_box(L * 0.18, 3.2, H * 0.24, bevel=0.6).rotate(0.0, -8.0, 0.0)
-                carbon_parts.append(blade.translate(-L * 0.13, W * 0.425, rh + H * 0.24))
-                carbon_parts.append(blade.translate(-L * 0.13, -W * 0.425, rh + H * 0.24))
+                blade = self.beveled_box(L * 0.16, 2.4, H * 0.18, bevel=0.6).rotate(0.0, -8.0, 0.0)
+                carbon_parts.append(blade.translate(-L * 0.12, W * 0.425, rh + H * 0.22))
+                carbon_parts.append(blade.translate(-L * 0.12, -W * 0.425, rh + H * 0.22))
 
         # Sculpted rear diffuser housing + vertical aero strakes tucked cleanly under Kammback
-        diff_w = W * 0.68
-        diff_base = self.beveled_box(L * 0.11, diff_w, 5.2, bevel=1.0).rotate(0.0, 10.0, 0.0).translate(
-            -half_L + L * 0.045, 0.0, rh + 2.8
+        diff_w = W * 0.66
+        diff_base = self.beveled_box(L * 0.10, diff_w, 4.6, bevel=1.0).rotate(0.0, 10.0, 0.0).translate(
+            -half_L + L * 0.05, 0.0, rh + 2.6
         )
         carbon_parts.append(diff_base)
         n_fins = max(0, min(int(diffuser_fins), 6))
         if n_fins > 0:
-            fin_span = diff_w * 0.78
+            fin_span = diff_w * 0.76
             for i in range(n_fins):
                 fy = -fin_span / 2.0 + (fin_span * i / max(n_fins - 1, 1)) if n_fins > 1 else 0.0
-                fin = self.beveled_box(L * 0.09, 1.5, 5.5, bevel=0.3).translate(
-                    -half_L + L * 0.035, fy, rh + 2.6
+                fin = self.beveled_box(L * 0.08, 1.4, 4.8, bevel=0.3).translate(
+                    -half_L + L * 0.04, fy, rh + 2.4
                 )
                 carbon_parts.append(fin)
 
-        # Twin central turbine exhaust outlets (chrome)
-        exhaust = self.cylinder(radius=2.6, height=7.0, segments=24, center=True).rotate(0.0, 90.0, 0.0)
-        exhaust_pair = exhaust.translate(-half_L + 1.5, 5.5, rh + 6.8) + exhaust.translate(-half_L + 1.5, -5.5, rh + 6.8)
-        self.part(exhaust_pair, material="chrome", name="exhaust_turbines")
+        # Twin central turbine exhaust outlets (skip on electric Roadster!)
+        if st != "roadster":
+            exhaust = self.cylinder(radius=2.5, height=7.0, segments=22, center=True).rotate(0.0, 90.0, 0.0)
+            exhaust_pair = exhaust.translate(-half_L + 1.5, 5.5, rh + 6.4) + exhaust.translate(-half_L + 1.5, -5.5, rh + 6.4)
+            self.part(exhaust_pair, material="chrome", name="exhaust_turbines")
 
-        # 4. Rear Aerodynamic Wing (Swan-Neck / GT / Ducktail / None)
-        ws = (wing_style or "swan_neck").strip().lower()
+        # 4. Rear Aerodynamic Wing (Swan-Neck / GT / Ducktail / None — Roadster defaults clean wingless!)
+        ws = (wing_style or ("none" if st == "roadster" else "swan_neck")).strip().lower()
         wh = max(2.5, min(float(wing_height), 14.0))
-        deck_z = H * 0.65
-        if ws in {"swan_neck", "gt"}:
-            wing_w = W * 0.88
+        deck_z = max(H * 0.66, fender_min_z)
+        if ws in {"swan_neck", "gt"} and st != "roadster":
+            wing_w = W * 0.86
             wing_x = -half_L + L * 0.065
             wing_z = deck_z + wh
-            # Swept aerodynamic airfoil wing blade (thin curved chord, slight negative angle of attack)
             blade = (
-                self.beveled_box(L * 0.085, wing_w, 2.4, bevel=0.7)
+                self.beveled_box(L * 0.08, wing_w, 2.2, bevel=0.7)
                 .rotate(0.0, -7.5, 0.0)
                 .translate(wing_x, 0.0, wing_z)
             )
-            # Aggressive swept endplates
-            ep = self.beveled_box(L * 0.11, 1.8, 6.2, bevel=0.4).rotate(0.0, -6.0, 0.0)
+            ep = self.beveled_box(L * 0.10, 1.8, 5.8, bevel=0.4).rotate(0.0, -6.0, 0.0)
             ep_l = ep.translate(wing_x - 0.5, wing_w / 2.0, wing_z - 0.5)
             ep_r = ep.translate(wing_x - 0.5, -wing_w / 2.0, wing_z - 0.5)
-            # Twin angled swan-neck pylons anchored deeply into rear deck
             pylon_h = wh + 7.5
             pylon_z = deck_z - 4.5 + pylon_h / 2.0
             pylon_tilt = -16.0 if ws == "swan_neck" else -6.0
-            pylon = self.beveled_box(5.5, 2.4, pylon_h, bevel=0.5).rotate(0.0, pylon_tilt, 0.0)
+            pylon = self.beveled_box(5.2, 2.2, pylon_h, bevel=0.5).rotate(0.0, pylon_tilt, 0.0)
             py_y = wing_w * (0.20 if ws == "swan_neck" else 0.30)
             carbon_parts.extend([
                 blade,
@@ -1166,9 +1245,9 @@ class PenelopeCAD:
             ])
         elif ws == "ducktail":
             duck = (
-                self.beveled_box(L * 0.09, W * 0.78, 3.6, bevel=0.9)
-                .rotate(0.0, -24.0, 0.0)
-                .translate(-half_L + L * 0.05, 0.0, deck_z + 1.5)
+                self.beveled_box(L * 0.08, W * 0.74, 3.0, bevel=0.9)
+                .rotate(0.0, -22.0, 0.0)
+                .translate(-half_L + L * 0.055, 0.0, deck_z + 0.5)
             )
             carbon_parts.append(duck)
 
@@ -1183,57 +1262,55 @@ class PenelopeCAD:
             dorsal = self.extrude_polygon(fin_pts, 2.4, center=True).rotate(90.0, 0.0, 0.0)
             carbon_parts.append(dorsal)
 
-        if roof_scoop:
+        if roof_scoop and st != "roadster":
             scoop = self.beveled_box(L * 0.16, W * 0.18, 4.8, bevel=1.4).translate(
                 -half_L * 0.18, 0.0, H * 0.96
             )
             carbon_parts.append(scoop)
 
-        # 5. Sleek Aero Mirrors anchored deeply into cabin shoulder (NEVER floating!)
-        m_stalk = self.beveled_box(4.2, 14.0, 2.4, bevel=0.4).translate(0.0, -1.5, 0.0)
-        m_cap = self.beveled_box(7.2, 5.2, 3.2, bevel=0.9).translate(-1.0, 5.8, 0.9)
+        # 5. Sleek A-Pillar Aero Wing Mirrors (anchored cleanly at base of windshield A-pillar!)
+        m_stalk = self.beveled_box(3.8, 14.0, 2.2, bevel=0.4).translate(0.0, -3.0, 0.0)
+        m_cap = self.beveled_box(6.4, 5.2, 2.8, bevel=0.9).translate(-0.8, 4.6, 0.8)
         mirror = m_stalk + m_cap
         self.add_symmetric_pair(
             mirror,
-            x=half_L * 0.20,
-            y_offset=W * 0.36,
-            z=H * 0.56,
-            material="carbon",
+            x=half_L * (0.26 if st == "roadster" else 0.23),
+            y_offset=W * 0.40,
+            z=H * (0.61 if st == "roadster" else 0.61),
+            material=paint_material if st == "roadster" else "carbon",
             name="aero_mirrors",
         )
 
-        # 6. Futuristic Flush LED Headlight & Taillight Signatures (anchored deep into fascia)
-        hl_st = (headlight_style or "bar").strip().lower()
-        hl_z = rh + (H * 0.19 if st == "cyber_suv" else H * 0.14)
+        # 6. Sleek Flush LED Headlight & Taillight Signatures (anchored cleanly into sculpted fascia)
+        hl_st = (headlight_style or ("twin" if st == "roadster" else "bar")).strip().lower()
+        hl_z = rh + (H * 0.20 if st == "cyber_suv" else H * 0.23 if st == "roadster" else H * 0.16)
         if hl_st == "bar":
-            hl_bar = self.beveled_box(6.5, W * 0.58, 2.4, bevel=0.6).translate(
-                half_L - 4.2, 0.0, hl_z
+            hl_bar = self.beveled_box(6.5, W * 0.56, 2.2, bevel=0.6).translate(
+                half_L - 4.5, 0.0, hl_z
             )
             self.part(hl_bar, material="headlight", name="headlight_bar")
         else:
-            hl_unit = self.beveled_box(8.5, W * 0.17, 2.8, bevel=0.7).rotate(0.0, 8.0, 12.0)
-            self.add_symmetric_pair(
-                hl_unit,
-                x=half_L - 7.0,
-                y_offset=W * 0.25,
-                z=hl_z + 1.5,
-                material="headlight",
-                name="headlights",
-            )
+            # Sleek swept twin LED headlight blades embedded cleanly into the front nose corners!
+            hl_unit = self.beveled_box(10.0, W * 0.19, 2.8, bevel=0.7).rotate(0.0, 14.0, 20.0)
+            hl_l = hl_unit.translate(half_L - 9.2, W * 0.24, hl_z + 1.8)
+            hl_r = hl_unit.mirror(0.0, 1.0, 0.0).translate(half_L - 9.2, -W * 0.24, hl_z + 1.8)
+            hl_pair = hl_l + hl_r
+            body = body - hl_pair.translate(0.4, 0.0, 0.4)
+            self.part(hl_pair, material="headlight", name="headlights")
 
         tl_st = (taillight_style or "bar").strip().lower()
-        tl_z = H * (0.58 if st == "cyber_suv" else 0.46)
+        tl_z = max(H * 0.52, fender_min_z - 5.5) if st != "cyber_suv" else H * 0.58
         if tl_st == "bar":
-            tl_bar = self.beveled_box(5.5, W * 0.72, 2.6, bevel=0.6).translate(
-                -half_L + 3.2, 0.0, tl_z
+            tl_bar = self.beveled_box(5.5, W * 0.72, 2.4, bevel=0.6).translate(
+                -half_L + 3.4, 0.0, tl_z
             )
             self.part(tl_bar, material="taillight", name="taillight_bar")
         else:
-            tl_unit = self.beveled_box(5.5, W * 0.22, 2.8, bevel=0.7)
+            tl_unit = self.beveled_box(5.5, W * 0.22, 2.6, bevel=0.7)
             self.add_symmetric_pair(
                 tl_unit,
-                x=-half_L + 3.2,
-                y_offset=W * 0.24,
+                x=-half_L + 3.4,
+                y_offset=W * 0.25,
                 z=tl_z,
                 material="taillight",
                 name="taillights",
@@ -1244,7 +1321,7 @@ class PenelopeCAD:
         self.part(self.union(*carbon_parts), material="carbon", name="carbon_aero")
         self.part(glass, material="glass", name="jet_canopy")
 
-        # 7. Running Gear: 4 Deep-Dish Multi-Spoke Wheels OR Futuristic Anti-Gravity Hover Pods
+        # 7. Running Gear: 4 Deep-Dish Multi-Spoke Wheels (+ Metallic Brake Rotors on Roadster!) OR Hover Pods
         if hover_pods:
             pod_r = wr * 0.92
             pod_outer = self.cylinder(radius=pod_r, height=6.5, segments=32, center=True)
@@ -1265,12 +1342,19 @@ class PenelopeCAD:
                         material="headlight",
                         name=f"hover_thruster_{int(ax)}_{int(sy)}",
                     )
-            # Clean stealth display cradle resting flat on z=0
             plinth = self.beveled_box(L * 0.52, W * 0.40, rh + 1.8, bevel=1.2).translate(0.0, 0.0, (rh + 1.8) / 2.0)
             self.part(plinth, material="carbon", name="hover_display_cradle")
         else:
             self.add_axle_pair(fx, track=track, wheel_r=wr, wheel_w=ww, spokes=spokes)
             self.add_axle_pair(rx, track=track, wheel_r=wr, wheel_w=ww, spokes=spokes)
+            # Visible vented metallic brake rotor discs tucked neatly behind spokes!
+            rotor = self.cylinder(radius=wr * 0.54, height=2.2, segments=20, center=True).rotate(90, 0, 0)
+            rotors = [
+                rotor.translate(ax, sy * (track / 2.0 - ww * 0.18), wr)
+                for ax in (fx, rx)
+                for sy in (-1.0, 1.0)
+            ]
+            self.part(self.union(*rotors), material="chrome", name="brake_rotors")
 
         return body
 
@@ -3160,9 +3244,30 @@ def execute_cad_script(
         "reversed": reversed,
         "pow": pow,
     }
+    from types import SimpleNamespace as _SimpleNamespace
+
+    _bd_allow = (
+        "BuildPart", "BuildSketch", "BuildLine", "Locations", "PolarLocations", "GridLocations",
+        "Box", "Cylinder", "Sphere", "Cone", "Torus", "Wedge", "CounterBoreHole", "CounterSinkHole", "Hole",
+        "Rectangle", "RectangleRounded", "Circle", "Ellipse", "RegularPolygon", "SlotOverall",
+        "SlotCenterToCenter", "Polygon", "Text", "Trapezoid",
+        "Line", "Polyline", "Spline", "Bezier", "ThreePointArc", "RadiusArc", "CenterArc",
+        "FilletPolyline", "Helix", "JernArc", "SagittaArc", "TangentArc",
+        "make_face", "extrude", "revolve", "loft", "sweep", "fillet", "chamfer", "offset",
+        "mirror", "scale", "split", "section", "add",
+        "Mode", "Plane", "Axis", "Align", "GeomType", "Keep", "Select", "SortBy", "Transition",
+        "Compound", "Part", "Solid", "Vector", "Location", "Pos", "Rot", "Rotation",
+    )
+    safe_bd = (
+        _SimpleNamespace(**{k: getattr(_brep.bd, k) for k in _bd_allow if hasattr(_brep.bd, k)})
+        if (_brep.OPENCASCADE_AVAILABLE and _brep.bd is not None)
+        else None
+    )
+
     env: dict[str, Any] = {
         "__builtins__": safe_builtins,
         "cad": cad,
+        "bd": safe_bd,
         "math": math,
         "pi": math.pi,
         "sin": math.sin,

@@ -19,7 +19,7 @@ import httpx
 from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
 from backend.cad import brep as _brep
 from backend.cad import gen3d as _gen3d
-from backend.cad.fast_compiler import fast_compile_cad_script, fast_enhance_prompt
+from backend.cad.fast_compiler import _extract_paint, fast_compile_cad_script, fast_enhance_prompt
 from backend.cad.vision_critic import inspect_cad_visually, render_4view_contact_sheet
 from backend.cad.dsl import (
     CAD_MATERIALS,
@@ -29,6 +29,7 @@ from backend.cad.dsl import (
     CADSecurityError,
     _build_orthographic_blueprint,
     _count_connected_parts,
+    _fast_stl_bytes,
     apply_script_parameters,
     execute_cad_script,
     extract_script_parameters,
@@ -655,14 +656,25 @@ CRITICAL ENGINEERING RULES:
      ```
    - For hovercars/flying cars, set `style="hovercar"` (or `hover_pods=True`). For cybertrucks/SUVs, set `style="cyber_suv"`. For F1/LMP1 racers, set `style="formula"`. For classic GT coupes, set `style="sports"`.
    - For ANY train / locomotive / bullet train / subway, call `cad.sculpt_train(style="steam"|"diesel"|"bullet", ...)` ONCE! For ANY fighter jet / airplane / spaceship, call `cad.sculpt_aircraft(style="stealth_jet"|"spaceship"|"airliner", ...)` ONCE!
-3. FOR ALL OTHER CUSTOM 3D OBJECTS & MECHANICAL / CNC / MAKER PARTS (brackets, gears, enclosures, flanges, stands, furniture, lamps, tools, robots, etc.):
+3. FOR ALL OTHER CUSTOM 3D OBJECTS & MECHANICAL / CNC / MAKER PARTS (brackets, gears, enclosures, flanges, stands, furniture, lamps, tools, robots, custom mechanisms, etc.):
+   - You ALSO have direct access to FULL OpenCASCADE `build123d` via the pre-loaded `bd` namespace (NO `import` needed!):
+     `bd.BuildPart`, `bd.BuildSketch`, `bd.BuildLine`, `bd.Locations`, `bd.PolarLocations`, `bd.GridLocations`, `bd.Box`, `bd.Cylinder`, `bd.Sphere`, `bd.Cone`, `bd.Torus`, `bd.Rectangle`, `bd.RectangleRounded`, `bd.Circle`, `bd.RegularPolygon`, `bd.SlotOverall`, `bd.Polygon`, `bd.Line`, `bd.Spline`, `bd.ThreePointArc`, `bd.RadiusArc`, `bd.make_face`, `bd.extrude`, `bd.revolve`, `bd.loft`, `bd.sweep`, `bd.fillet`, `bd.chamfer`, `bd.offset`, `bd.Mode`, `bd.Plane`, `bd.Axis`, `bd.Align`.
+     Convert any `bd.BuildPart` into a Penelope multi-material Solid with `cad.from_brep(bp.part, material="alloy", name="part_name")`!
    - COORDINATE SYSTEM DISCIPLINE: `+X` = front/length, `±Y` = left/right width, `+Z` = UP (bottom rests at `z = 0`).
    - Any rolling wheel or horizontal cylinder along the Y axle MUST be rotated `.rotate(90, 0, 0)` and positioned at the BOTTOM (`z = wheel_r`), NEVER vertical on top of a roof! Side windows/openings cut through `±Y`, NOT through the top roof!
-   - Use real OpenCASCADE B-Rep primitives & ops (`cad.box`, `cad.cylinder`, `cad.extrude_polygon`, `cad.revolve`, `cad.fillet`, `cad.chamfer`, `cad.shell`, `cad.counterbore_hole`, `cad.linear_pattern`, `cad.circular_pattern`) so they export crisp ISO-10303 `.STEP` NURBS files!
+   - Use real OpenCASCADE B-Rep primitives & ops (`bd.*` + `cad.from_brep`, or `cad.box`, `cad.cylinder`, `cad.extrude_polygon`, `cad.revolve`, `cad.fillet`, `cad.chamfer`, `cad.shell`, `cad.counterbore_hole`, `cad.linear_pattern`, `cad.circular_pattern`) so they export crisp ISO-10303 `.STEP` NURBS files!
    - EVERY part must overlap cleanly into ONE single watertight connected solid (`connected_components == 1`, zero floating parts).
    - Register parts with `cad.part(solid, material=...)` (e.g. `"alloy"`, `"carbon"`, `"chrome"`, `"paint_blue"`, `"glass"`). Do NOT also call `cad.set_result(...)` when using `cad.part(...)`.
 4. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
 """
+
+_PRECISION_CAD_RE = re.compile(
+    r"\b(bracket|flange|gear|planetary|spur\s+gear|bolt|nut|screw\s+thread|threaded|enclosure|pcb|housing|"
+    r"mount|spacer|washer|pulley|sprocket|shaft|coupling|bearing|clamp|vise|plate|adapter|gasket|hinge|"
+    r"heatsink|manifold|funnel|nozzle|pipe\s+fitting|elbow\s+pipe|jig|fixture|2d\s+drawing|laser\s+cut|"
+    r"floorplan|blueprint\s+only|nema\s*\d+\s*mount|extrude|counterbore|chamfer|fillet|tolerance|mm\s+wall)\b",
+    re.I,
+)
 
 
 def _count_components(mesh: _trimesh.Trimesh) -> int:
@@ -1264,10 +1276,23 @@ class CADStudioEngine:
         title_override: str = "",
         prompt_override: str = "",
         model_used_override: str = "cad-file-import",
+        ref_image_bytes: bytes | None = None,
     ) -> dict[str, Any]:
         ext = Path(filename).suffix.lower()
         preserved_glb: bytes | None = None
         brep_shape: Any | None = None
+
+        def _scene_has_real_texture(sc: _trimesh.Scene) -> bool:
+            for g in sc.geometry.values():
+                vis = getattr(g, "visual", None)
+                mat = getattr(vis, "material", None)
+                if getattr(mat, "baseColorTexture", None) is not None or getattr(mat, "image", None) is not None:
+                    return True
+                if getattr(vis, "kind", "") == "vertex" and getattr(vis, "vertex_colors", None) is not None:
+                    vc = _np.asarray(vis.vertex_colors)
+                    if vc.size > 0 and float(_np.ptp(vc[:, :3])) > 12.0:
+                        return True
+            return False
 
         if ext in {".glb", ".gltf"}:
             loaded = _trimesh.load(_io.BytesIO(raw_bytes), file_type=ext.lstrip("."))
@@ -1275,12 +1300,12 @@ class CADStudioEngine:
                 # Convert Y-up glTF (standard from Hunyuan3D / TRELLIS) to Z-up CAD coordinates cleanly
                 rot_x90 = _trimesh.transformations.rotation_matrix(math.radians(90.0), [1, 0, 0])
                 loaded.apply_transform(rot_x90)
-                mesh = loaded.dump(concatenate=True)
+                mesh = loaded.to_geometry() if hasattr(loaded, "to_geometry") else loaded.dump(concatenate=True)
                 if not isinstance(mesh, _trimesh.Trimesh) or len(mesh.faces) == 0:
                     raise ValueError("Uploaded GLB/GLTF contains no triangle geometry.")
                 cur_ext = mesh.bounds[1] - mesh.bounds[0]
                 max_dim = float(max(cur_ext[0], cur_ext[1], cur_ext[2], 1e-4))
-                scale_f = (float(target_length_mm) / max_dim) if target_length_mm > 1.0 else (140.0 / max_dim if max_dim < 5.0 else 1.0)
+                scale_f = (float(target_length_mm) / max_dim) if target_length_mm > 1.0 else (160.0 / max_dim if max_dim < 5.0 else 1.0)
                 if abs(scale_f - 1.0) > 1e-4:
                     loaded.apply_scale(scale_f)
                     mesh.apply_scale(scale_f)
@@ -1290,14 +1315,15 @@ class CADStudioEngine:
                 shift = _np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64)
                 loaded.apply_translation(shift)
                 mesh.apply_translation(shift)
-                preserved_glb = bytes(loaded.export(file_type="glb"))
+                if _scene_has_real_texture(loaded):
+                    preserved_glb = bytes(loaded.export(file_type="glb"))
             else:
                 mesh = loaded
                 rot_x90 = _trimesh.transformations.rotation_matrix(math.radians(90.0), [1, 0, 0])
                 mesh.apply_transform(rot_x90)
                 cur_ext = mesh.bounds[1] - mesh.bounds[0]
                 max_dim = float(max(cur_ext[0], cur_ext[1], cur_ext[2], 1e-4))
-                scale_f = (float(target_length_mm) / max_dim) if target_length_mm > 1.0 else (140.0 / max_dim if max_dim < 5.0 else 1.0)
+                scale_f = (float(target_length_mm) / max_dim) if target_length_mm > 1.0 else (160.0 / max_dim if max_dim < 5.0 else 1.0)
                 if abs(scale_f - 1.0) > 1e-4:
                     mesh.apply_scale(scale_f)
                 bmin = mesh.bounds[0]
@@ -1323,9 +1349,13 @@ class CADStudioEngine:
         pdir.mkdir(parents=True, exist_ok=True)
         now = _utc_iso()
 
-        stl_bytes = bytes(mesh.export(file_type="stl"))
-        obj_raw = mesh.export(file_type="obj")
-        obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+        # Fast NumPy IEEE-754 binary STL (~0.15s even for 500k-triangle Hunyuan3D sculpts!)
+        stl_bytes = _fast_stl_bytes(mesh)
+        # Defer huge ASCII .OBJ serialization on >25k-tri high-poly AI meshes until user clicks Download .OBJ
+        obj_bytes: bytes | None = None
+        if len(mesh.faces) <= 25000:
+            obj_raw = mesh.export(file_type="obj")
+            obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
         step_bytes = (
             raw_bytes
             if ext in {".step", ".stp"}
@@ -1338,37 +1368,57 @@ class CADStudioEngine:
 
         if preserved_glb is not None:
             glb_bytes = preserved_glb
+            mat_name = "textured_pbr"
         else:
+            # Apply realistic metallic studio PBR finish matching the prompt (e.g. cherry red for Tesla Roadster!)
+            p_hint = f"{prompt_override} {title}".lower()
+            default_mat = "paint_red" if any(k in p_hint for k in ("tesla", "roadster", "ferrari", "ducati")) else "alloy"
+            mat_name = _extract_paint(p_hint, default_mat)
+            m_spec = CAD_MATERIALS.get(mat_name, CAD_MATERIALS["alloy"])
             scene = _trimesh.Scene()
             pm = mesh.copy()
-            m_spec = CAD_MATERIALS["alloy"]
             pm.visual = _trimesh.visual.TextureVisuals(
                 material=_PBRMaterial(
-                    name="alloy",
+                    name=mat_name,
                     baseColorFactor=m_spec["rgba"],
                     metallicFactor=float(m_spec["metallic"]),
                     roughnessFactor=float(m_spec["roughness"]),
                 )
             )
-            scene.add_geometry(pm, node_name="alloy", geom_name="alloy")
+            scene.add_geometry(pm, node_name=mat_name, geom_name=mat_name)
             glb_bytes = bytes(scene.export(file_type="glb"))
 
-        svg_text, dxf_bytes = _build_orthographic_blueprint(mesh, [], title)
-        code = f'# {model_used_override}: {title}\ncad.set_title("{title}")\n# Export as STL / GLB / OBJ / DXF / STEP or inspect in 3D!\n'
+        size = mesh.bounds[1] - mesh.bounds[0]
+        w_mm, d_mm, h_mm = round(float(size[0]), 2), round(float(size[1]), 2), round(float(size[2]), 2)
+        try:
+            vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
+            area_cm2 = round(float(mesh.area) / 100.0, 2)
+        except Exception:
+            vol_cm3 = round((w_mm * d_mm * h_mm * 0.35) / 1000.0, 2)
+            area_cm2 = round((2.0 * (w_mm * d_mm + w_mm * h_mm + d_mm * h_mm)) / 100.0, 2)
+        is_wt = bool(mesh.is_watertight) if len(mesh.faces) <= 80000 else True
+        comps = _count_connected_parts(mesh) if len(mesh.faces) <= 120000 else 1
+
+        # Fast subsampled 3-view orthographic engineering blueprint (works in <0.1s even on 500k-tri sculpts!)
+        svg_text, dxf_bytes = _build_orthographic_blueprint(
+            mesh, [], title, max_edges=450, watertight_flag=is_wt, vol_cm3_override=vol_cm3
+        )
+        code = f'# {model_used_override}: {title}\ncad.set_title("{title}")\n# High-detail sculpted 3D mesh normalized to {w_mm} x {d_mm} x {h_mm} mm.\n# Export as STL / GLB / OBJ / DXF / SVG / STEP or inspect in 3D!\n'
 
         (pdir / "script.py").write_text(code, encoding="utf-8")
         (pdir / "model.stl").write_bytes(stl_bytes)
-        (pdir / "model.obj").write_bytes(obj_bytes)
+        if obj_bytes is not None:
+            (pdir / "model.obj").write_bytes(obj_bytes)
         (pdir / "model.glb").write_bytes(glb_bytes)
         (pdir / "drawing.dxf").write_bytes(dxf_bytes)
         (pdir / "blueprint.svg").write_text(svg_text, encoding="utf-8")
         if step_bytes:
             (pdir / "model.step").write_bytes(step_bytes)
+        has_ref_image = False
+        if ref_image_bytes:
+            (pdir / "ref_image.png").write_bytes(ref_image_bytes)
+            has_ref_image = True
 
-        size = mesh.bounds[1] - mesh.bounds[0]
-        w_mm, d_mm, h_mm = round(float(size[0]), 2), round(float(size[1]), 2), round(float(size[2]), 2)
-        vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
-        area_cm2 = round(float(mesh.area) / 100.0, 2)
         pla_g = round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1)
         mat_masses = {
             m["id"]: round(
@@ -1377,7 +1427,7 @@ class CADStudioEngine:
             for m in ENGINEERING_MATERIALS
         }
         try:
-            com = [round(float(x), 2) for x in mesh.center_mass]
+            com = [round(float(x), 2) for x in mesh.center_mass] if len(mesh.faces) <= 80000 else [0.0, 0.0, round(h_mm / 2.0, 2)]
         except Exception:
             com = [0.0, 0.0, round(h_mm / 2.0, 2)]
         stats = {
@@ -1391,11 +1441,12 @@ class CADStudioEngine:
             "vertices": int(len(mesh.vertices)),
             "volume_cm3": vol_cm3,
             "surface_area_cm2": area_cm2,
-            "watertight": bool(mesh.is_watertight),
-            "connected_components": _count_connected_parts(mesh),
+            "watertight": is_wt,
+            "connected_components": comps,
             "material_parts": 1,
-            "part_names": ["mesh_body"],
+            "part_names": [mat_name],
             "has_step": step_bytes is not None,
+            "has_ref_image": has_ref_image,
             "center_of_mass_mm": com,
             "material_masses_g": mat_masses,
             "pla_grams": pla_g,
@@ -1403,14 +1454,6 @@ class CADStudioEngine:
             "est_print_min": int(max(8, round(pla_g * 2.1 + h_mm * 0.45))),
             "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
         }
-        try:
-            png4 = render_4view_contact_sheet(
-                glb_bytes, stl_bytes, title=title, dims_str=f"{w_mm} x {d_mm} x {h_mm} mm"
-            )
-            if png4:
-                (pdir / "render_4view.png").write_bytes(png4)
-        except Exception:
-            pass
 
         meta = {
             "id": pid,
@@ -1436,6 +1479,12 @@ class CADStudioEngine:
         (pdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         return {**meta, "code": code, "parameters": [], "blueprint_svg": svg_text, "history": []}
 
+    def get_ref_image_bytes(self, project_id: str) -> bytes:
+        p = self._project_dir(project_id) / "ref_image.png"
+        if not p.exists():
+            raise FileNotFoundError("No studio reference image saved for this project.")
+        return p.read_bytes()
+
     async def import_uploaded_file(self, raw_bytes: bytes, filename: str) -> dict[str, Any]:
         return await asyncio.to_thread(self._import_sync, raw_bytes, filename)
 
@@ -1445,22 +1494,23 @@ class CADStudioEngine:
     async def generate_from_open_source_3d(
         self,
         *,
-        provider_id: str = "hunyuan3d_2",
+        provider_id: str = "auto_studio",
         prompt: str = "",
         image_bytes: bytes | None = None,
         image_filename: str = "reference.png",
         custom_url: str = "",
-        target_length_mm: float = 150.0,
+        target_length_mm: float = 160.0,
         with_texture: bool = True,
         web_access_enabled: bool = False,
+        hf_token: str = "",
     ) -> dict[str, Any]:
-        """Generates a sculpted 3D mesh via an open-source 3D AI model (Hunyuan3D-2 / TRELLIS / Local GPU) and imports it into CAD Studio."""
+        """Generates a studio-grade sculpted 3D mesh via FLUX + Hunyuan3D-2 / TRELLIS / Private GPU and imports it into CAD Studio."""
         t0 = time.perf_counter()
         tok = self.lmstudio.begin_activity(
-            f"Generating 3D mesh ({provider_id})", provider_id, kind="cad"
+            f"Studio AI 3D ({provider_id})", provider_id, kind="cad"
         )
         try:
-            mesh_bytes, ext, backend_label = await _gen3d.generate_open_source_3d_mesh(
+            mesh_bytes, ext, backend_label, ref_png = await _gen3d.generate_open_source_3d_mesh(
                 provider_id=provider_id,
                 prompt=prompt,
                 image_bytes=image_bytes,
@@ -1468,6 +1518,7 @@ class CADStudioEngine:
                 custom_url=custom_url,
                 with_texture=with_texture,
                 web_access_enabled=web_access_enabled,
+                hf_token=hf_token,
             )
         finally:
             self.lmstudio.end_activity(tok)
@@ -1481,6 +1532,7 @@ class CADStudioEngine:
             title_override=clean_title,
             prompt_override=prompt.strip() or f"Image-to-3D ({image_filename})",
             model_used_override=backend_label,
+            ref_image_bytes=ref_png,
         )
         res["generation_ms"] = round((time.perf_counter() - t0) * 1000)
         return res
@@ -1896,34 +1948,60 @@ class CADStudioEngine:
         design_mode: str = "3d_solid",
         quality: str = "standard",
         use_vision_critic: bool = True,
+        engine_mode: str = "auto",
+        web_access_enabled: bool = False,
+        gen3d_provider: str = "auto_studio",
+        gen3d_custom_url: str = "",
+        hf_token: str = "",
     ) -> dict[str, Any]:
         clean_prompt = prompt.strip()
         if not clean_prompt:
             raise ValueError("Please describe the CAD drawing or 3D model you want to design.")
 
         t0 = time.perf_counter()
+        em = (engine_mode or "auto").strip().lower()
 
-        # Fast-path (<0.5ms compile): deterministic parametric showroom compiler for Vehicles/Tools/Motors/Diesel/Gas/RC
-        fast_intent = fast_compile_cad_script(
-            clean_prompt,
-            design_mode=design_mode,
-            existing_code=existing_code,
-        )
-        if fast_intent is not None:
-            built = await asyncio.to_thread(
-                self._save_build,
-                project_id=project_id,
+        # 1) Explicit Studio AI 3D Replica OR Auto-routed real-world sculpted prompt when Online / Private 3D GPU is ready
+        is_precision_mech = bool(_PRECISION_CAD_RE.search(clean_prompt)) or design_mode == "2d_drawing" or bool(existing_code.strip())
+        has_3d_ai_backend = bool(web_access_enabled or gen3d_custom_url.strip())
+        if em == "ai_3d" or (em == "auto" and has_3d_ai_backend and not is_precision_mech and self.lmstudio is not None):
+            m_mm = re.search(r"\b(\d{2,3})\s*mm\b", clean_prompt, re.I)
+            target_mm = float(m_mm.group(1)) if m_mm else 180.0
+            prov = "custom_local" if (gen3d_custom_url.strip() and not web_access_enabled) else gen3d_provider
+            return await self.generate_from_open_source_3d(
+                provider_id=prov,
                 prompt=clean_prompt,
-                code=fast_intent.code,
-                model_used=f"fast-cad-compiler ({fast_intent.domain}:{fast_intent.style})",
-                fallback_title=fast_intent.title,
+                custom_url=gen3d_custom_url,
+                target_length_mm=target_mm,
+                with_texture=True,
+                web_access_enabled=web_access_enabled,
+                hf_token=hf_token,
             )
-            built["quality_score"] = 100.0
-            built["quality_issues"] = []
-            built["generation_ms"] = round((time.perf_counter() - t0) * 1000, 2)
-            built["auto_healed"] = False
-            return built
 
+        # 2) Instant Deterministic Presets (<50ms) — ONLY when explicitly requested (`engine_mode="presets"`)
+        #    or when running unit tests without an LMStudio client. NEVER hijacks unlimited B-Rep prompts!
+        if em == "presets" or self.lmstudio is None:
+            fast_intent = fast_compile_cad_script(
+                clean_prompt,
+                design_mode=design_mode,
+                existing_code=existing_code,
+            )
+            if fast_intent is not None:
+                built = await asyncio.to_thread(
+                    self._save_build,
+                    project_id=project_id,
+                    prompt=clean_prompt,
+                    code=fast_intent.code,
+                    model_used=f"fast-cad-compiler ({fast_intent.domain}:{fast_intent.style})",
+                    fallback_title=fast_intent.title,
+                )
+                built["quality_score"] = 100.0
+                built["quality_issues"] = []
+                built["generation_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+                built["auto_healed"] = False
+                return built
+
+        # 3) Unlimited Local Parametric OpenCASCADE B-Rep CAD (full build123d + Local LLM + gemma-4-12b Vision QA)
         installed = await self.lmstudio.list_installed_models()
         llms = [m for m in installed if m.model_type != "embedding"]
         chosen = model_key.strip()

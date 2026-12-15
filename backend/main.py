@@ -1831,6 +1831,10 @@ class CADGenerateRequest(BaseModel):
     design_mode: str = "3d_solid"  # "3d_solid" | "3d_print" | "2d_drawing"
     quality: str = "standard"  # "draft" | "standard" | "ultra"
     use_vision_critic: bool = True
+    engine_mode: str = "auto"  # "auto" | "ai_3d" | "brep_llm" | "presets"
+    gen3d_provider: str = "auto_studio"
+    gen3d_custom_url: str = ""
+    hf_token: str = ""
 
 
 class CADRunCodeRequest(BaseModel):
@@ -1933,6 +1937,11 @@ async def api_cad_generate(req: CADGenerateRequest) -> dict[str, Any]:
             design_mode=req.design_mode,
             quality=req.quality,
             use_vision_critic=req.use_vision_critic,
+            engine_mode=req.engine_mode,
+            web_access_enabled=bool(app_state.get("web_access_enabled", False)),
+            gen3d_provider=req.gen3d_provider,
+            gen3d_custom_url=req.gen3d_custom_url,
+            hf_token=req.hf_token,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1977,13 +1986,30 @@ async def api_cad_gen3d_providers() -> list[dict[str, Any]]:
     return cad_studio.list_gen3d_providers()
 
 
+@app.get("/api/cad/projects/{project_id}/ref-image")
+async def api_cad_ref_image(project_id: str) -> Response:
+    """Returns the FLUX studio reference image saved alongside an AI-sculpted 3D CAD project."""
+    try:
+        png = await asyncio.to_thread(cad_studio.get_ref_image_bytes, project_id)
+        return Response(
+            content=png,
+            media_type="image/png",
+            headers={"Cache-Control": "no-store, max-age=0"},
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.post("/api/cad/gen3d/generate")
 async def api_cad_gen3d_generate(
     prompt: str = Form(""),
-    provider: str = Form("hunyuan3d_2"),
+    provider: str = Form("auto_studio"),
     custom_url: str = Form(""),
-    target_length_mm: float = Form(150.0),
+    target_length_mm: float = Form(160.0),
     with_texture: bool = Form(True),
+    hf_token: str = Form(""),
     image: UploadFile | None = File(None),
 ) -> dict[str, Any]:
     """Generates a sculpted 3D mesh (.GLB/.STL/.STEP) via open-source Generative 3D AI and imports it into CAD Studio."""
@@ -1999,6 +2025,7 @@ async def api_cad_gen3d_generate(
             target_length_mm=target_length_mm,
             with_texture=with_texture,
             web_access_enabled=bool(app_state.get("web_access_enabled", False)),
+            hf_token=hf_token,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

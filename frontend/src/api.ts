@@ -573,6 +573,10 @@ export const api = {
     design_mode?: '3d_solid' | '3d_print' | '2d_drawing'
     quality?: 'draft' | 'standard' | 'ultra'
     use_vision_critic?: boolean
+    engine_mode?: 'auto' | 'ai_3d' | 'brep_llm' | 'presets'
+    gen3d_provider?: string
+    gen3d_custom_url?: string
+    hf_token?: string
   }) =>
     jsonFetch<CADProject>('/api/cad/generate', {
       method: 'POST',
@@ -597,14 +601,16 @@ export const api = {
     custom_url?: string
     target_length_mm?: number
     with_texture?: boolean
+    hf_token?: string
     image?: File | null
   }): Promise<CADProject> => {
     const form = new FormData()
     form.append('prompt', payload.prompt || '')
-    form.append('provider', payload.provider || 'hunyuan3d_2')
+    form.append('provider', payload.provider || 'auto_studio')
     form.append('custom_url', payload.custom_url || '')
-    form.append('target_length_mm', String(payload.target_length_mm || 150))
+    form.append('target_length_mm', String(payload.target_length_mm || 160))
     form.append('with_texture', payload.with_texture === false ? 'false' : 'true')
+    if (payload.hf_token) form.append('hf_token', payload.hf_token)
     if (payload.image) form.append('image', payload.image)
     const resp = await fetch('/api/cad/gen3d/generate', { method: 'POST', body: form })
     if (!resp.ok) {

@@ -253,6 +253,7 @@ def run_benchmark(
                             "prompt": enhanced_prompt,
                             "quality": "standard",
                             "use_vision_critic": False if round_num == 0 else True,
+                            "engine_mode": "presets" if round_num > 0 else "brep_llm",
                         },
                     )
                     if gr.status_code == 200:

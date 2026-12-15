@@ -90,17 +90,18 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
   const [quality, setQuality] = useState<'draft' | 'standard' | 'ultra'>('standard')
   const [units, setUnits] = useState<'mm' | 'cm' | 'in'>('mm')
 
-  // Creation Engine: Parametric OpenCASCADE CAD (+ Local Vision Critic) vs Open-Source Generative 3D AI
-  const [creationEngine, setCreationEngine] = useState<'cad' | 'gen3d'>('cad')
+  // Creation Engine: Auto (Best Quality) | AI Sculpt 3D (FLUX + Hunyuan3D/TRELLIS) | Unlimited Local OpenCASCADE B-Rep | Instant Presets
+  const [creationEngine, setCreationEngine] = useState<'auto' | 'ai_3d' | 'brep_llm' | 'presets'>('auto')
   const [useVisionCritic, setUseVisionCritic] = useState<boolean>(true)
   const [visualInspection, setVisualInspection] = useState<CADVisualInspection | null>(null)
   const [inspectingVisual, setInspectingVisual] = useState(false)
 
-  // Open-Source Generative 3D state (Hunyuan3D-2 / TRELLIS / Local GPU + Image-to-3D)
+  // Open-Source Generative 3D state (FLUX -> Hunyuan3D-2 / TRELLIS / Private Colab/Local GPU + Photo-to-3D)
   const [gen3dProviders, setGen3dProviders] = useState<Gen3DProvider[]>([])
-  const [gen3dProvider, setGen3dProvider] = useState<string>('hunyuan3d_2')
-  const [gen3dCustomUrl, setGen3dCustomUrl] = useState<string>('http://127.0.0.1:7860')
-  const [gen3dTargetMm, setGen3dTargetMm] = useState<number>(150)
+  const [gen3dProvider, setGen3dProvider] = useState<string>('auto_studio')
+  const [gen3dCustomUrl, setGen3dCustomUrl] = useState<string>(() => localStorage.getItem('penelope_gen3d_url') || '')
+  const [gen3dHfToken, setGen3dHfToken] = useState<string>(() => localStorage.getItem('penelope_hf_token') || '')
+  const [gen3dTargetMm, setGen3dTargetMm] = useState<number>(180)
   const [gen3dTexture, setGen3dTexture] = useState<boolean>(true)
   const [gen3dRefImage, setGen3dRefImage] = useState<File | null>(null)
   const gen3dImgInputRef = useRef<HTMLInputElement | null>(null)
@@ -248,7 +249,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
   const handleGenerate = async (overridePrompt?: string, forceRefine?: boolean) => {
     const q = (overridePrompt ?? prompt).trim()
 
-    if (creationEngine === 'gen3d' && !forceRefine) {
+    if ((creationEngine === 'ai_3d' || Boolean(gen3dRefImage)) && !forceRefine) {
       if (!q && !gen3dRefImage) return
       clearWorkspace(true)
       setGenerating(true)
@@ -261,6 +262,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
           custom_url: gen3dCustomUrl,
           target_length_mm: gen3dTargetMm,
           with_texture: gen3dTexture,
+          hf_token: gen3dHfToken,
           image: gen3dRefImage,
         })
         syncProjectState(built)
@@ -268,11 +270,11 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
         setGen3dRefImage(null)
         if (gen3dImgInputRef.current) gen3dImgInputRef.current.value = ''
         setNotice(
-          `Sculpted "${built.title}" via ${built.model_used} (${built.stats.triangles.toLocaleString()} tris, ${fmtDim(built.stats.width_mm, units)}×${fmtDim(built.stats.depth_mm, units)}×${fmtDim(built.stats.height_mm, units)} ${units}).`,
+          `Sculpted "${built.title}" via ${built.model_used} (${built.stats.triangles.toLocaleString()} tris, ${fmtDim(built.stats.width_mm, units)}×${fmtDim(built.stats.depth_mm, units)}×${fmtDim(built.stats.height_mm, units)} ${units}) + auto DXF/SVG Blueprints & STL.`,
         )
         setProjects(await api.listCadProjects())
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Generative 3D failed')
+        setError(err instanceof Error ? err.message : 'Studio AI 3D failed')
       } finally {
         setGenerating(false)
       }
@@ -302,6 +304,10 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
         design_mode: designMode,
         quality,
         use_vision_critic: useVisionCritic,
+        engine_mode: isRefine ? 'brep_llm' : creationEngine,
+        gen3d_provider: gen3dProvider,
+        gen3d_custom_url: gen3dCustomUrl,
+        hf_token: gen3dHfToken,
       })
       syncProjectState(built)
       setPrompt('')
@@ -603,37 +609,65 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
           {/* Compact Prompt + Engine Switch (Parametric CAD + Vision QA | Open-Source AI Sculpt 3D) */}
           <section className="rounded-xl border border-white/10 bg-[#111625] p-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center rounded-lg border border-white/10 bg-[#0b0f1b] p-0.5">
+              <div className="flex flex-wrap items-center rounded-lg border border-white/10 bg-[#0b0f1b] p-0.5">
                 <button
                   type="button"
-                  onClick={() => setCreationEngine('cad')}
-                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition ${
-                    creationEngine === 'cad'
+                  onClick={() => setCreationEngine('auto')}
+                  title="Smart Auto: uses Studio AI 3D (FLUX + Hunyuan3D-2/TRELLIS) when Online for any real-world object, and Unlimited Local OpenCASCADE B-Rep for precision engineering parts or Offline"
+                  className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                    creationEngine === 'auto'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Auto (Best Quality)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreationEngine('ai_3d')
+                    setRefineMode(false)
+                  }}
+                  title="Unlimited Studio AI 3D: Type literally anything (Tesla Roadster, motorcycle, espresso machine, guitar, dragon) or upload a photo -> FLUX + Hunyuan3D-2/TRELLIS -> STL/GLB/DXF/SVG"
+                  className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                    creationEngine === 'ai_3d'
+                      ? 'bg-fuchsia-500 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  AI Sculpt 3D (Anything)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreationEngine('brep_llm')}
+                  title="Unlimited 100% Local OpenCASCADE build123d B-Rep CAD via local LLM + gemma-4-12b Vision QA (never hijacked by presets)"
+                  className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                    creationEngine === 'brep_llm'
                       ? 'bg-cyan-500 text-slate-950'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   <Box className="h-3.5 w-3.5" />
-                  Parametric CAD (Local OpenCASCADE)
+                  OpenCASCADE B-Rep (Local)
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setCreationEngine('gen3d')
-                    setRefineMode(false)
-                  }}
-                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition ${
-                    creationEngine === 'gen3d'
-                      ? 'bg-fuchsia-500 text-white'
-                      : 'text-slate-300 hover:text-white'
+                  onClick={() => setCreationEngine('presets')}
+                  title="Sub-50ms deterministic parametric presets for vehicles, tools, motors, engines & RC"
+                  className={`flex items-center gap-1 rounded-md px-2 py-1 font-semibold transition ${
+                    creationEngine === 'presets'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  AI Sculpt 3D (Hunyuan3D-2 / TRELLIS)
+                  <Cpu className="h-3.5 w-3.5" />
+                  Fast Presets
                 </button>
               </div>
 
-              {creationEngine === 'cad' ? (
+              {creationEngine === 'brep_llm' || creationEngine === 'presets' ? (
                 <label
                   className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-[#0c111e] px-2.5 py-1 text-[10.5px] text-slate-300"
                   title="Automatically renders a 4-view 3D contact sheet and asks local gemma-4-12b Vision to inspect & fix spatial bugs"
@@ -657,9 +691,10 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                     {(gen3dProviders.length > 0
                       ? gen3dProviders
                       : [
-                          { id: 'hunyuan3d_2', name: 'Hunyuan3D-2 (Tencent Open-Source)' },
-                          { id: 'trellis', name: 'TRELLIS (Microsoft MIT Image-to-3D)' },
-                          { id: 'custom_local', name: 'Local / Colab GPU Server (Gradio URL)' },
+                          { id: 'auto_studio', name: 'Auto Studio 3D (FLUX → Hunyuan3D-2 / TRELLIS)' },
+                          { id: 'hunyuan3d_2', name: 'Hunyuan3D-2 (Tencent · Fast 500k Tris)' },
+                          { id: 'trellis', name: 'TRELLIS (Microsoft MIT · Full PBR Textures)' },
+                          { id: 'custom_local', name: 'Private Local / Google Colab GPU Server' },
                         ]
                     ).map((p) => (
                       <option key={p.id} value={p.id}>
@@ -667,13 +702,28 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                       </option>
                     ))}
                   </select>
-                  {gen3dProvider === 'custom_local' && (
+                  {gen3dProvider === 'custom_local' ? (
                     <input
                       type="text"
                       value={gen3dCustomUrl}
-                      onChange={(e) => setGen3dCustomUrl(e.target.value)}
-                      placeholder="http://127.0.0.1:7860"
-                      className="w-44 rounded-lg border border-white/12 bg-[#0c111e] px-2 py-1 font-mono text-[10.5px] text-cyan-200 outline-none"
+                      onChange={(e) => {
+                        setGen3dCustomUrl(e.target.value)
+                        localStorage.setItem('penelope_gen3d_url', e.target.value)
+                      }}
+                      placeholder="https://xxxx.gradio.live or http://127.0.0.1:7860"
+                      className="w-48 rounded-lg border border-white/12 bg-[#0c111e] px-2 py-1 font-mono text-[10.5px] text-cyan-200 outline-none"
+                    />
+                  ) : (
+                    <input
+                      type="password"
+                      value={gen3dHfToken}
+                      onChange={(e) => {
+                        setGen3dHfToken(e.target.value)
+                        localStorage.setItem('penelope_hf_token', e.target.value)
+                      }}
+                      placeholder="Optional HF Token (5x GPU)"
+                      title="Optional free HuggingFace token (huggingface.co/settings/tokens) for 5x ZeroGPU quota & full PBR-textured TRELLIS"
+                      className="w-40 rounded-lg border border-white/12 bg-[#0c111e] px-2 py-1 font-mono text-[10.5px] text-fuchsia-200 placeholder-slate-500 outline-none"
                     />
                   )}
                   <label className="flex items-center gap-1 text-slate-400">
@@ -684,7 +734,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                       max={250}
                       step={10}
                       value={gen3dTargetMm}
-                      onChange={(e) => setGen3dTargetMm(Math.max(20, Number(e.target.value) || 150))}
+                      onChange={(e) => setGen3dTargetMm(Math.max(20, Number(e.target.value) || 180))}
                       className="w-14 rounded border border-white/12 bg-[#0c111e] px-1.5 py-0.5 text-right font-mono text-cyan-200 outline-none"
                     />
                     <span>mm</span>
@@ -749,17 +799,17 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                     }
                   }}
                   placeholder={
-                    creationEngine === 'gen3d'
-                      ? 'Describe ANY organic or complex 3D object (e.g. "detailed vintage steam train", "dragon", "cyberpunk helmet") or upload a Photo → 3D...'
+                    creationEngine === 'ai_3d' || creationEngine === 'auto'
+                      ? 'Say ANYTHING you want (e.g. "Replica Tesla Roadster", "Ducati Panigale V4", "Espresso Machine", "Planetary Gearbox 60mm") or upload Photo → 3D...'
                       : refineMode && activeProject
-                        ? `Refine "${activeProject.title}" (e.g. "Make wheels 20% larger and add roof scoop")...`
-                        : 'Describe any 3D CAD model or 2D drawing in plain English — click Enhance to auto-convert into a CAD spec...'
+                        ? `Refine "${activeProject.title}" (e.g. "Add 4 M4 mounting holes and 3mm edge fillets")...`
+                        : 'Describe any custom OpenCASCADE B-Rep engineering part or 2D CAD drawing in plain English...'
                   }
                   className="w-full resize-none rounded-lg border border-white/12 bg-[#0b0f1b] py-2 pl-8 pr-3 text-xs leading-relaxed text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-400/60"
                 />
               </div>
 
-              {creationEngine === 'cad' && rawPromptBackup && (
+              {creationEngine !== 'ai_3d' && rawPromptBackup && (
                 <button
                   type="button"
                   disabled={generating || enhancing}
@@ -775,7 +825,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                 </button>
               )}
 
-              {creationEngine === 'cad' && (
+              {creationEngine !== 'ai_3d' && (
                 <button
                   type="button"
                   disabled={generating || enhancing || !prompt.trim()}
@@ -788,7 +838,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                 </button>
               )}
 
-              {creationEngine === 'cad' && (
+              {creationEngine !== 'ai_3d' && (
                 <div className="flex items-center rounded-lg border border-white/10 bg-[#0b0f1b] p-0.5 text-xs">
                   <button
                     type="button"
@@ -849,20 +899,20 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                 disabled={
                   generating ||
                   enhancing ||
-                  (creationEngine === 'gen3d' ? !prompt.trim() && !gen3dRefImage : !prompt.trim())
+                  (creationEngine === 'ai_3d' || Boolean(gen3dRefImage) ? !prompt.trim() && !gen3dRefImage : !prompt.trim())
                 }
                 className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold text-white shadow transition disabled:opacity-45 ${
-                  creationEngine === 'gen3d'
+                  creationEngine === 'ai_3d' || Boolean(gen3dRefImage)
                     ? 'bg-gradient-to-r from-fuchsia-500 to-indigo-500 shadow-fuchsia-500/20 hover:from-fuchsia-400 hover:to-indigo-400'
                     : 'bg-gradient-to-r from-cyan-500 to-indigo-500 shadow-cyan-500/20 hover:from-cyan-400 hover:to-indigo-400'
                 }`}
               >
                 <Sparkles className={`h-3.5 w-3.5 ${generating ? 'animate-spin' : ''}`} />
                 {generating
-                  ? creationEngine === 'gen3d'
+                  ? creationEngine === 'ai_3d' || Boolean(gen3dRefImage)
                     ? 'Sculpting 3D...'
                     : 'Designing...'
-                  : creationEngine === 'gen3d'
+                  : creationEngine === 'ai_3d' || Boolean(gen3dRefImage)
                     ? 'Sculpt 3D Mesh'
                     : refineMode && activeProject
                       ? 'Refine CAD'
@@ -1378,6 +1428,24 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                 {/* TAB 1: LIVE PARAMETRIC SLIDERS + PART VISIBILITY TREE */}
                 {inspectorTab === 'params' && (
                   <div className="space-y-3">
+                    {/* FLUX Studio Reference Photo preview when generated via Studio AI 3D */}
+                    {(activeProject?.stats as Record<string, unknown> | undefined)?.has_ref_image === true && activeProject && (
+                      <div className="rounded-lg border border-fuchsia-400/25 bg-[#0c101c] p-2">
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-fuchsia-300">
+                            <ImageIcon className="h-3 w-3" />
+                            Studio AI Reference
+                          </span>
+                          <span className="text-[10px] text-slate-400">FLUX → 3D Mesh</span>
+                        </div>
+                        <img
+                          src={`/api/cad/projects/${encodeURIComponent(activeProject.id)}/ref-image?t=${reloadNonce}`}
+                          alt="Studio AI Reference"
+                          className="w-full rounded border border-white/10 bg-white object-contain"
+                        />
+                      </div>
+                    )}
+
                     {/* Fusion-style Part & Body Visibility Tree */}
                     {activeProject?.stats.has_3d && partNames.length > 0 && (
                       <div className="rounded-lg border border-white/8 bg-[#0c101c] p-2">

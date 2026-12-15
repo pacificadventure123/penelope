@@ -560,32 +560,56 @@ cad.sculpt_aircraft(
         )
         return CADIntent("vehicles", "sculpt_aircraft", st, st.replace("_", " ").title(), {"length": length}, spec, code)
 
-    if re.search(r"\b(hypercar|supercar|sports\s+car|cyberpunk\s+car|concept\s+car|race\s*car|hovercar|flying\s+car|cybertruck|f1\s+car|formula\s+car|model\s+car|toy\s+car|coupe)\b", t):
+    if re.search(
+        r"\b(roadster|tesla|hypercar|supercar|sports\s+car|cyberpunk\s+car|concept\s+car|race\s*car|hovercar|flying\s+car|"
+        r"cybertruck|f1\s+car|formula\s+car|model\s+car|toy\s+car|coupe|convertible|ferrari|porsche|lamborghini|corvette|"
+        r"mclaren|bugatti|mustang|camaro|muscle\s+car|ev\s+car|electric\s+car)\b",
+        t,
+    ):
         hover = bool(re.search(r"\b(hover|flying|anti[\s-]?grav)\b", t))
+        is_roadster = bool(
+            re.search(r"\b(roadster|tesla|convertible|porsche|ferrari|corvette|gt\s+coupe|electric\s+car|ev\s+car)\b", t)
+            and not re.search(r"\b(cybertruck|suv|truck|formula|f1|wing)\b", t)
+        )
         st = "hovercar" if hover else (
             "cyber_suv" if re.search(r"\b(cybertruck|suv|truck|armored)\b", t) else (
                 "formula" if re.search(r"\b(formula|f1|lmp|indy)\b", t) else (
-                    "sports" if re.search(r"\b(classic|gt\s+coupe|vintage|toy\s+car)\b", t) else "hypercar"
+                    "roadster" if is_roadster else (
+                        "sports" if re.search(r"\b(classic|vintage|toy\s+car|mustang|camaro|muscle\s+car)\b", t) else "hypercar"
+                    )
                 )
             )
         )
-        length = _extract_mm(t, lo=110.0, hi=210.0, default=160.0, keywords=("length", "long"))
-        width = round(length * 0.45, 1)
-        height = round(length * (0.31 if st == "cyber_suv" else 0.25), 1)
-        spokes = _extract_int(t, r"\b(\d{1,2})[\s-]?spoke", 5, 10, 7)
-        paint = _extract_paint(t, "paint")
-        title = f"{length:.0f}mm Futuristic {st.replace('_', ' ').title()}"
+        default_len = 180.0 if st == "roadster" else 160.0
+        length = _extract_mm(t, lo=110.0, hi=220.0, default=default_len, keywords=("length", "long"))
+        width = round(length * (0.455 if st == "roadster" else 0.45), 1)
+        height = round(length * (0.31 if st == "cyber_suv" else 0.245 if st == "roadster" else 0.25), 1)
+        spokes = _extract_int(t, r"\b(\d{1,2})[\s-]?spoke", 5, 10, 10 if st == "roadster" else 7)
+        paint = _extract_paint(t, "paint_red" if "tesla" in t or "ferrari" in t else "paint")
+        if st == "roadster":
+            title = "Tesla Roadster Replica" if "tesla" in t else f"{length:.0f}mm Exotic Roadster"
+            wing_st = "none"
+            hl_st = "twin"
+            dorsal_flag = False
+            intakes_flag = False
+        else:
+            title = f"{length:.0f}mm Futuristic {st.replace('_', ' ').title()}"
+            wing_st = "swan_neck"
+            hl_st = "bar"
+            dorsal_flag = True
+            intakes_flag = True
+
         code = f"""# Parametric {title} (mm)
 cad.set_title("{title}")
 
 car_length = {length:.1f}      # Overall aerodynamic length (mm)
 car_width = {width:.1f}       # Muscular fender stance width (mm)
-car_height = {height:.1f}      # Sleek wedge roof height (mm)
-ride_height = 6.2              # Ground clearance under aero splitter (mm)
-wheel_r = 13.5                 # Deep-dish sports wheel radius (mm)
-wing_height = 7.5              # Swan-neck GT wing elevation (mm)
+car_height = {height:.1f}      # Sleek low-slung roof height (mm)
+ride_height = 5.4              # Ground clearance under lower diffuser (mm)
+wheel_r = 13.8                 # Low-profile performance wheel radius (mm)
+wing_height = 6.5              # Optional rear aero wing height (mm)
 diffuser_fins = 4              # Carbon rear diffuser aero strakes
-spokes = {spokes}                     # Brushed alloy wheel spokes
+spokes = {spokes}                    # Concave alloy turbine wheel spokes
 
 cad.sculpt_vehicle(
     style="{st}",
@@ -594,25 +618,34 @@ cad.sculpt_vehicle(
     height=car_height,
     ride_height=ride_height,
     wheel_r=wheel_r,
-    wheel_w=10.5,
+    wheel_w=10.8,
     spokes=spokes,
-    wing_style="swan_neck",
+    wing_style="{wing_st}",
     wing_height=wing_height,
-    dorsal_fin=True,
+    dorsal_fin={dorsal_flag},
     diffuser_fins=diffuser_fins,
-    side_intakes=True,
-    headlight_style="bar",
+    side_intakes={intakes_flag},
+    headlight_style="{hl_st}",
     taillight_style="bar",
     hover_pods={hover},
     paint_material="{paint}",
 )
 """
-        spec = (
-            f"Design a {length:.0f}mm futuristic {st.replace('_', ' ')} using cad.sculpt_vehicle (style='{st}') with Catmull-Rom lofted wedge fenders, "
-            f"wrap-around tinted jet-fighter glass canopy, satin carbon front splitter, side intakes, multi-fin rear diffuser, swan-neck GT wing, "
-            f"dorsal shark fin, full-width glowing LED bars, and {'anti-gravity hover pods' if hover else f'{spokes}-spoke deep-dish alloy wheels'}. "
-            f"Expose parametric variables car_length, car_width, car_height, ride_height, wheel_r, wing_height, diffuser_fins, and spokes."
-        )
+        if st == "roadster":
+            spec = (
+                f"Design a sleek {length:.0f}mm wingless {title} using cad.sculpt_vehicle (style='roadster') with unbroken sculpted "
+                f"muscular front & rear fender arches, continuous raked panoramic glass windshield and targa fastback canopy, flush A-pillar "
+                f"mirrors, sharp swept twin LED headlight blades, full-width crimson LED taillight bar, tucked carbon rear diffuser, "
+                f"and {spokes}-spoke concave alloy turbine wheels with visible metallic brake rotors. "
+                f"Expose parametric variables car_length, car_width, car_height, ride_height, wheel_r, diffuser_fins, and spokes."
+            )
+        else:
+            spec = (
+                f"Design a {length:.0f}mm futuristic {st.replace('_', ' ')} using cad.sculpt_vehicle (style='{st}') with Catmull-Rom lofted wedge fenders, "
+                f"wrap-around tinted jet-fighter glass canopy, satin carbon front splitter, side intakes, multi-fin rear diffuser, swan-neck GT wing, "
+                f"dorsal shark fin, full-width glowing LED bars, and {'anti-gravity hover pods' if hover else f'{spokes}-spoke deep-dish alloy wheels'}. "
+                f"Expose parametric variables car_length, car_width, car_height, ride_height, wheel_r, wing_height, diffuser_fins, and spokes."
+            )
         return CADIntent("vehicles", "sculpt_vehicle", st, title, {"length": length, "spokes": spokes}, spec, code)
 
     return None
