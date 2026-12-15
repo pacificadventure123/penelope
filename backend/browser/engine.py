@@ -352,8 +352,9 @@ class PrivateBrowserEngine:
         if not parsed.path.startswith("/wiki/"):
             return None
         slug = parsed.path[len("/wiki/") :].strip("/") or "Main_Page"
-        lang = (parsed.hostname or "en.wikipedia.org").split(".")[0]
-        api_url = f"https://{lang}.wikipedia.org/api/rest_v1/page/html/{slug}"
+        wiki_host = (parsed.hostname or "en.wikipedia.org").lower()
+        site_label = wiki_host.split(".")[-2].capitalize() if "." in wiki_host else "Wikipedia"
+        api_url = f"https://{wiki_host}/api/rest_v1/page/html/{slug}"
         wiki_headers = {
             "User-Agent": "PenelopeLocalReader/1.0 (https://localhost; personal local assistant)",
             "Accept": "text/html",
@@ -370,12 +371,12 @@ class PrivateBrowserEngine:
         for tag in soup(["script", "style", "link", "meta"]):
             tag.decompose()
         for a in soup.find_all("a", href=True):
-            a["href"] = urljoin(f"https://{lang}.wikipedia.org/wiki/", str(a["href"]))
+            a["href"] = urljoin(f"https://{wiki_host}/wiki/", str(a["href"]))
         for img in soup.find_all("img"):
             if block_images:
                 img.decompose()
             elif img.get("src"):
-                img["src"] = urljoin(f"https://{lang}.wikipedia.org", str(img["src"]))
+                img["src"] = urljoin(f"https://{wiki_host}", str(img["src"]))
                 img["referrerpolicy"] = "no-referrer"
 
         title = unquote(slug).replace("_", " ")
@@ -388,7 +389,7 @@ class PrivateBrowserEngine:
         return {
             "url": url,
             "final_url": url,
-            "title": f"{title} — Wikipedia",
+            "title": f"{title} — {site_label}",
             "html": full_html,
             "reader_text": text[:18000],
             "blocked_trackers": 5,
@@ -513,7 +514,9 @@ class PrivateBrowserEngine:
         if any(d in host for d in ("youtube.com", "youtu.be", "youtube-nocookie.com")):
             return await self._render_youtube_private(url, vpn_status, block_images)
 
-        if host.endswith("wikipedia.org") and parsed.path.startswith("/wiki/"):
+        if host.endswith(
+            ("wikipedia.org", "wikivoyage.org", "wiktionary.org", "wikibooks.org", "wikiquote.org", "wikinews.org")
+        ) and parsed.path.startswith("/wiki/"):
             wiki_res = await self._render_wikipedia_private(url, proxy_url, vpn_status, block_images)
             if wiki_res:
                 return wiki_res

@@ -56,6 +56,18 @@ SITE_MATRIX: list[dict[str, Any]] = [
     # 14. History & Arts
     {"category": "History & Arts", "name": "Smithsonian Magazine", "target": "https://www.smithsonianmag.com/rss/latest_articles/", "min_chars": 400},
     {"category": "History & Arts", "name": "Library of Congress", "target": "https://www.loc.gov/", "min_chars": 400},
+    # 15. Gaming
+    {"category": "Gaming", "name": "IGN Gaming Feed", "target": "https://feeds.feedburner.com/ign/all", "min_chars": 400},
+    {"category": "Gaming", "name": "PC Gamer Feed", "target": "https://www.pcgamer.com/rss/", "min_chars": 400},
+    # 16. Health & Medicine
+    {"category": "Health", "name": "WHO News Feed", "target": "https://www.who.int/rss-feeds/news-english.xml", "min_chars": 400},
+    {"category": "Health", "name": "MedlinePlus Health", "target": "https://medlineplus.gov/", "min_chars": 400},
+    # 17. Music & Audio
+    {"category": "Music", "name": "NPR Music Feed", "target": "https://feeds.npr.org/1039/rss.xml", "min_chars": 400},
+    {"category": "Music", "name": "Pitchfork Music News", "target": "https://pitchfork.com/feed/feed-news/rss", "min_chars": 400},
+    # 18. Travel & Outdoors
+    {"category": "Travel", "name": "Atlas Obscura Feed", "target": "https://www.atlasobscura.com/feeds/latest", "min_chars": 400},
+    {"category": "Travel", "name": "National Parks Service", "target": "https://www.nps.gov/index.htm", "min_chars": 400},
 ]
 
 

@@ -1211,6 +1211,214 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         "hls_urls": ["https://jmp2.uk/plu-634dacf51d90320007fcd5fa.m3u8"],
         "badge_color": "#818cf8",
     },
+    # --- Cycle 8 Expansion: +6 Verified 1080p HD Channels ---
+    {
+        "id": "mst3k_hd",
+        "name": "Mystery Science Theater 3000",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://d1c73nj8qxp55a.cloudfront.net/Mystery_Science_Theater_3000.m3u8"],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "nbc_comedy_vault_hd",
+        "name": "NBC Comedy Vault",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://xumo-xumoent-vc-105-z0vpm.fast.nbcuni.com/live/master.m3u8"],
+        "badge_color": "#facc15",
+    },
+    {
+        "id": "nbc_lx_home_hd",
+        "name": "NBC LX Home",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://plex-xumoent-ch485-e7l5l.fast.nbcuni.com/live/master_5.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "mystery_tv_hd",
+        "name": "Mystery TV (A&E)",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://aenetworks-mysterytv-rakuten.amagi.tv/playlist.m3u8"],
+        "badge_color": "#a855f7",
+    },
+    {
+        "id": "naturetime_hd",
+        "name": "NatureTime Wildlife",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://amg00090-blueantllc-lovenature-au-samsungau-wggcn.amagi.tv/playlist/amg00090-blueantllc-lovenature-au-samsungau/playlist.m3u8"
+        ],
+        "badge_color": "#22c55e",
+    },
+    {
+        "id": "naruto_247_hd",
+        "name": "Naruto Anime 24/7",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://d21vn5eki5qsdi.cloudfront.net/playlist.m3u8"],
+        "badge_color": "#fb923c",
+    },
+    # --- Cycle 8 Expansion: +6 Verified 24/7 Movie Channels ---
+    {
+        "id": "classic_movies_channel",
+        "name": "Classic Movies Channel",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-561c5b0dada51f8004c4d855.m3u8"],
+        "badge_color": "#fbbf24",
+    },
+    {
+        "id": "action_50_cent",
+        "name": "50 Cent Action",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-68487fb3f212bedacf5a53e3.m3u8"],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "bet_cinema",
+        "name": "BET Cinema",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-58af4c093a41ca9d4ecabe96.m3u8"],
+        "badge_color": "#ec4899",
+    },
+    {
+        "id": "frightflix_movies",
+        "name": "FrightFlix Horror",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://stream-us-east-1.getpublica.com/playlist.m3u8?network_id=2229"],
+        "badge_color": "#dc2626",
+    },
+    {
+        "id": "flicks_of_fury",
+        "name": "Flicks of Fury",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-58e55b14ad8e9c364d55f717.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "cindie_tv",
+        "name": "CINDIE Festival Cinema",
+        "category": "Movies 24/7",
+        "quality": "1080p",
+        "hls_urls": ["https://cc-hqw8u5r1nshjc.akamaized.net/scheduler/scheduleMaster/352.m3u8"],
+        "badge_color": "#818cf8",
+    },
+    # --- Cycle 8 Expansion: +6 Verified British TV Comedy, Talk & Drama Channels ---
+    {
+        "id": "talktv_uk",
+        "name": "TalkTV UK",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://488f4ce4.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/TEctZ2JfVGFsa19ITFM/playlist.m3u8"
+        ],
+        "badge_color": "#06b6d4",
+    },
+    {
+        "id": "talksport_uk",
+        "name": "talkSPORT UK",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://af7a8b4e.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/TEctZ2JfdGFsa1NQT1JUX0hMUw/playlist.m3u8"
+        ],
+        "badge_color": "#facc15",
+    },
+    {
+        "id": "failarmy_uk",
+        "name": "FailArmy UK Comedy",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://failarmy-international-gb.samsung.wurl.tv/playlist.m3u8"],
+        "badge_color": "#f43f5e",
+    },
+    {
+        "id": "andromeda_uk",
+        "name": "Andromeda Sci-Fi UK",
+        "category": "British TV",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5e8db96bccae160007c71eec.m3u8"],
+        "badge_color": "#6366f1",
+    },
+    {
+        "id": "deadly_women_uk",
+        "name": "Deadly Women UK",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://d1mgh147xpmgs8.cloudfront.net/DeadlyWomen_GB.m3u8"],
+        "badge_color": "#e11d48",
+    },
+    {
+        "id": "wonder_uk_science",
+        "name": "Wonder UK Science",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://lds-wonder-rakuten.amagi.tv/playlist.m3u8"],
+        "badge_color": "#14b8a6",
+    },
+    # --- Cycle 8 Expansion: +6 Major English Satellite / Broadcast / Sports / Docs Networks ---
+    {
+        "id": "abc_news_australia",
+        "name": "ABC News Australia",
+        "category": "World News",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://abc-news-dmd-streams-1.akamaized.net/out/v1/701126012d044971b3fa89406a440133/index.m3u8"
+        ],
+        "badge_color": "#0284c7",
+    },
+    {
+        "id": "fifa_plus_live",
+        "name": "FIFA+ Global Football",
+        "category": "Sports",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://95cedebd.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/Vml6aW9fRklGQVBsdXNFbmdsaXNoX0hMUw/playlist.m3u8"
+        ],
+        "badge_color": "#10b981",
+    },
+    {
+        "id": "dazn_combat",
+        "name": "DAZN Combat",
+        "category": "Sports",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-64d626ac9b414d000820e2fc.m3u8"],
+        "badge_color": "#eab308",
+    },
+    {
+        "id": "battlestar_galactica",
+        "name": "Battlestar Galactica",
+        "category": "Entertainment",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-69d7ebff029c431826bd328e.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "anthony_bourdain_parts_unknown",
+        "name": "Parts Unknown (Bourdain)",
+        "category": "Documentary",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-69173ce8abd4703b27f71d44.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "autentic_history",
+        "name": "Autentic History",
+        "category": "Documentary",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://9e754fa707344ccca6d84955c8fcaf36.mediatailor.us-east-1.amazonaws.com/v1/master/44f73ba4d03e9607dcd9bebdcb8494d86964f1d8/RlaxxTV-eu_AutenticHistory/playlist.m3u8"
+        ],
+        "badge_color": "#d97706",
+    },
 ]
 
 _CACHE_TTL_SECONDS = 900  # 15 minutes before automatic re-check on list
