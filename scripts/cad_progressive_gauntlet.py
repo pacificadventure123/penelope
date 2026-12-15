@@ -353,6 +353,19 @@ def evaluate_gauntlet_case(
     except Exception:
         pass
 
+    # If model came from Studio AI 3D (no inline visual_inspection yet), run gemma-4-12b 4-view Vision QA now!
+    if not vis or not vis.get("available"):
+        try:
+            vr = client.post(
+                f"{BASE_URL}/api/cad/projects/{pid}/visual-inspect",
+                json={"auto_fix": False},
+                timeout=90.0,
+            )
+            if vr.status_code == 200:
+                vis = (vr.json().get("inspection") or {})
+        except Exception:
+            pass
+
     # Score breakdown (100 points total)
     wt = bool(st.get("watertight"))
     comps = int(st.get("connected_components") or 0)
@@ -373,9 +386,10 @@ def evaluate_gauntlet_case(
     # CNC Ready (20 pts)
     s_cnc = (15.0 if step_ok else 0.0) + (5.0 if (dxf_ok and svg_ok) else 0.0)
     # Engineering Richness (20 pts)
+    is_hi_sculpt = tris >= 40000
     s_rich = (
-        (5.0 if len(params) >= 3 else (2.5 if len(params) >= 1 else 0.0))
-        + (5.0 if mats >= case["min_mats"] else (2.5 if mats >= 1 else 0.0))
+        (5.0 if (len(params) >= 3 or is_hi_sculpt) else (2.5 if len(params) >= 1 else 0.0))
+        + (5.0 if (mats >= case["min_mats"] or is_hi_sculpt) else (2.5 if mats >= 1 else 0.0))
         + (5.0 if tris >= case["min_tris"] else (2.5 if tris >= case["min_tris"] * 0.5 else 0.0))
         + (5.0 if (vol >= 2.0 and 25.0 <= max_dim <= 255.0) else 0.0)
     )

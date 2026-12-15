@@ -31,6 +31,8 @@ dependencies = [
     "shapely>=2.2.0",
     "build123d>=0.14.0",
     "gradio-client>=2.7.2",
+    "fast-simplification>=0.2.0",
+    "scikit-image>=0.26.0",
 ]
 
 [project.optional-dependencies]

@@ -111,28 +111,42 @@ def _build_studio_image_prompt(user_prompt: str) -> str:
 
 
 def _generate_studio_reference_png_sync(prompt: str, hf_token: str = "") -> bytes:
-    """Generates a crisp 1024x1024 white-background 3/4 studio reference PNG via FLUX.1-schnell (~5-7s)."""
-    from gradio_client import Client
-
-    token = (hf_token or os.environ.get("HF_TOKEN") or "").strip() or None
-    client = Client("black-forest-labs/FLUX.1-schnell", token=token, verbose=False)
+    """Generates a crisp 1024x1024 white-background 3/4 studio reference PNG via FLUX.1-schnell (with free Pollinations fallback)."""
     studio_prompt = _build_studio_image_prompt(prompt)
-    res = client.predict(
-        prompt=studio_prompt,
-        seed=42,
-        randomize_seed=True,
-        width=1024,
-        height=1024,
-        num_inference_steps=4,
-        api_name="/infer",
-    )
-    img_item = res[0] if isinstance(res, (list, tuple)) else res
-    img_path = img_item.get("path") if isinstance(img_item, dict) else img_item
-    if not img_path or not Path(img_path).exists():
-        raise RuntimeError("FLUX.1-schnell did not return a studio reference image.")
-    buf = io.BytesIO()
-    Image.open(img_path).convert("RGB").save(buf, format="PNG")
-    return buf.getvalue()
+    try:
+        from gradio_client import Client
+
+        token = (hf_token or os.environ.get("HF_TOKEN") or "").strip() or None
+        client = Client("black-forest-labs/FLUX.1-schnell", token=token, verbose=False)
+        res = client.predict(
+            prompt=studio_prompt,
+            seed=42,
+            randomize_seed=True,
+            width=1024,
+            height=1024,
+            num_inference_steps=4,
+            api_name="/infer",
+        )
+        img_item = res[0] if isinstance(res, (list, tuple)) else res
+        img_path = img_item.get("path") if isinstance(img_item, dict) else img_item
+        if img_path and Path(img_path).exists():
+            buf = io.BytesIO()
+            Image.open(img_path).convert("RGB").save(buf, format="PNG")
+            return buf.getvalue()
+    except Exception:
+        pass
+
+    # Fallback: free open Pollinations FLUX studio render endpoint
+    import httpx
+    from urllib.parse import quote
+
+    url = f"https://image.pollinations.ai/prompt/{quote(studio_prompt)}?width=1024&height=1024&nologo=true&model=flux"
+    r = httpx.get(url, timeout=45.0, follow_redirects=True)
+    if r.status_code == 200 and len(r.content) > 4000:
+        buf = io.BytesIO()
+        Image.open(io.BytesIO(r.content)).convert("RGB").save(buf, format="PNG")
+        return buf.getvalue()
+    raise RuntimeError("Could not generate studio reference image from FLUX.1-schnell or fallback.")
 
 
 def _normalize_image_to_png(image_bytes: bytes) -> bytes:
