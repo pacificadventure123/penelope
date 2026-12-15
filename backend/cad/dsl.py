@@ -16,6 +16,18 @@ from trimesh.visual.material import PBRMaterial
 from backend.cad import brep as _brep
 
 
+ENGINEERING_MATERIALS: list[dict[str, Any]] = [
+    {"id": "pla", "name": "PLA Filament (FDM)", "density_g_cm3": 1.24, "yield_mpa": 50, "cost_per_kg": 20.0, "infill_factor": 0.28, "category": "3D Print"},
+    {"id": "petg", "name": "PETG Filament (FDM)", "density_g_cm3": 1.27, "yield_mpa": 53, "cost_per_kg": 24.0, "infill_factor": 0.28, "category": "3D Print"},
+    {"id": "abs", "name": "ABS Engineering Plastic", "density_g_cm3": 1.04, "yield_mpa": 43, "cost_per_kg": 25.0, "infill_factor": 0.30, "category": "3D Print"},
+    {"id": "aluminum_6061", "name": "Aluminum 6061-T6 (CNC)", "density_g_cm3": 2.70, "yield_mpa": 276, "cost_per_kg": 8.5, "infill_factor": 1.0, "category": "Metal"},
+    {"id": "steel_304", "name": "Stainless Steel 304 (CNC)", "density_g_cm3": 8.00, "yield_mpa": 215, "cost_per_kg": 6.0, "infill_factor": 1.0, "category": "Metal"},
+    {"id": "titanium_ti64", "name": "Titanium Ti-6Al-4V", "density_g_cm3": 4.43, "yield_mpa": 880, "cost_per_kg": 65.0, "infill_factor": 1.0, "category": "Metal"},
+    {"id": "carbon_fiber", "name": "Carbon Fiber Composite", "density_g_cm3": 1.55, "yield_mpa": 600, "cost_per_kg": 45.0, "infill_factor": 1.0, "category": "Composite"},
+    {"id": "oak_wood", "name": "Hardwood Oak (CNC)", "density_g_cm3": 0.75, "yield_mpa": 40, "cost_per_kg": 12.0, "infill_factor": 1.0, "category": "Wood"},
+]
+
+
 CAD_MATERIALS: dict[str, dict[str, Any]] = {
     "paint": {"rgba": [195, 22, 26, 255], "metallic": 0.52, "roughness": 0.22},
     "paint_red": {"rgba": [195, 22, 26, 255], "metallic": 0.52, "roughness": 0.22},
@@ -457,6 +469,62 @@ class PenelopeCAD:
             0.0, 0.0, float(total_depth) / 2.0 - float(cbore_depth) - 1.0
         )
         return shaft + head
+
+    def transform_all(self, op: str, **kwargs: Any) -> None:
+        """
+        Fusion 360-style Direct Modeling modifier applied to all active solids in the script
+        (works on both single `set_result` solids and multi-material `cad.part` assemblies).
+        """
+        op_l = str(op).strip().lower()
+
+        def _apply(s: Solid) -> Solid:
+            if op_l == "scale":
+                f = max(0.1, min(float(kwargs.get("factor", 1.15)), 5.0))
+                return s.scale(f)
+            if op_l == "mirror":
+                ax = str(kwargs.get("axis", "x")).lower()
+                if ax == "y":
+                    return s.mirror(0.0, 1.0, 0.0)
+                if ax == "z":
+                    return s.mirror(0.0, 0.0, 1.0)
+                return s.mirror(1.0, 0.0, 0.0)
+            if op_l == "fillet":
+                r = max(0.2, float(kwargs.get("radius", 1.5)))
+                return s.fillet(r, axis=kwargs.get("axis"))
+            if op_l == "chamfer":
+                d = max(0.2, float(kwargs.get("length", 1.2)))
+                return s.chamfer(d, axis=kwargs.get("axis"))
+            if op_l == "shell":
+                t = max(0.5, float(kwargs.get("thickness", 2.5)))
+                return s.shell(thickness=t, open_face=str(kwargs.get("open_face", "top")))
+            if op_l == "linear_pattern":
+                cnt = max(2, min(int(kwargs.get("count", 2)), 12))
+                return self.linear_pattern(
+                    s,
+                    cnt,
+                    dx=float(kwargs.get("dx", 60.0)),
+                    dy=float(kwargs.get("dy", 0.0)),
+                    dz=float(kwargs.get("dz", 0.0)),
+                )
+            if op_l == "circular_pattern":
+                cnt = max(2, min(int(kwargs.get("count", 4)), 24))
+                return self.circular_pattern(
+                    s,
+                    cnt,
+                    radius=float(kwargs.get("radius", 30.0)),
+                    axis=str(kwargs.get("axis", "z")),
+                )
+            if op_l == "hole_center":
+                hr = max(0.5, float(kwargs.get("radius", 4.0)))
+                cutter = self.cylinder(radius=hr, height=400.0, center=True)
+                return s - cutter
+            raise CADExecutionError(f"Unsupported direct operation '{op}'.")
+
+        if self._labeled_parts:
+            self._labeled_parts = [(n, m, _apply(s)) for n, m, s in self._labeled_parts]
+            self._parts = [s for _, _, s in self._labeled_parts]
+        if self._result is not None:
+            self._result = _apply(self._result)
 
     def gear(
         self,
@@ -1459,8 +1527,26 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         h_mm = round(float(size[2]), 2)
         vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
         area_cm2 = round(float(mesh.area) / 100.0, 2)
-        # Practical FDM 3D printing estimate (PLA 1.24 g/cm³ @ ~28% effective shell+infill fill)
-        pla_g = round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1)
+        # Engineering physics properties: Center of Mass, multi-material mass, inertia
+        try:
+            com = [round(float(v), 2) for v in mesh.center_mass]
+        except Exception:
+            c_bb = (mesh.bounds[0] + mesh.bounds[1]) / 2.0
+            com = [round(float(v), 2) for v in c_bb]
+
+        try:
+            inertia_diag = [round(abs(float(mesh.moment_inertia[i][i])) / 1000.0, 2) for i in range(3)]
+        except Exception:
+            inertia_diag = [0.0, 0.0, 0.0]
+
+        material_masses_g: dict[str, float] = {}
+        for em in ENGINEERING_MATERIALS:
+            eff_g = vol_cm3 * float(em["density_g_cm3"]) * float(em["infill_factor"])
+            if em["category"] == "3D Print":
+                eff_g += area_cm2 * 0.045
+            material_masses_g[em["id"]] = round(max(0.5, eff_g), 1)
+
+        pla_g = material_masses_g.get("pla", round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1))
         est_cost = round((pla_g / 1000.0) * 20.0, 2)
         est_min = int(max(8, round(pla_g * 2.1 + h_mm * 0.45)))
         comps = _count_connected_parts(mesh)
@@ -1477,10 +1563,15 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
                 "watertight": bool(mesh.is_watertight),
                 "connected_components": comps,
                 "material_parts": len(scene.geometry),
+                "part_names": list(scene.geometry.keys()),
+                "center_of_mass_mm": com,
+                "inertia_diag": inertia_diag,
+                "material_masses_g": material_masses_g,
                 "pla_grams": pla_g,
                 "est_cost_usd": est_cost,
                 "est_print_min": est_min,
                 "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
+                "has_step": step_bytes is not None,
             }
         )
 

@@ -15,6 +15,7 @@ from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
 from backend.cad import brep as _brep
 from backend.cad.dsl import (
     CAD_MATERIALS,
+    ENGINEERING_MATERIALS,
     CADBuildArtifact,
     CADExecutionError,
     CADSecurityError,
@@ -583,6 +584,58 @@ class CADStudioEngine:
         if not safe:
             raise ValueError("Invalid CAD project ID.")
         return CAD_PROJECTS_DIR / safe
+
+    def list_materials(self) -> list[dict[str, Any]]:
+        return list(ENGINEERING_MATERIALS)
+
+    async def apply_direct_op(
+        self,
+        project_id: str,
+        *,
+        op: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Appends a clean parametric Direct Modeling op (`cad.transform_all(...)`) and rebuilds immediately."""
+        proj = self.get_project(project_id)
+        code = str(proj.get("code") or "").rstrip()
+        if not code:
+            raise ValueError("Project has no parametric script to modify.")
+
+        allowed_ops = {
+            "scale",
+            "mirror",
+            "fillet",
+            "chamfer",
+            "shell",
+            "linear_pattern",
+            "circular_pattern",
+            "hole_center",
+        }
+        op_l = str(op).strip().lower()
+        if op_l not in allowed_ops:
+            raise ValueError(f"Unsupported direct CAD operation '{op}'.")
+
+        # Format clean keyword arguments for the appended script line
+        kw_parts: list[str] = []
+        for k, v in params.items():
+            if v is None or k == "op":
+                continue
+            if isinstance(v, str):
+                safe_s = re.sub(r"[^a-zA-Z0-9_-]", "", v)
+                kw_parts.append(f'{k}="{safe_s}"')
+            elif isinstance(v, (int, float, bool)):
+                kw_parts.append(f"{k}={v}")
+
+        kw_str = (", " + ", ".join(kw_parts)) if kw_parts else ""
+        new_code = f'{code}\n\n# Direct Modeling Op: {op_l}\ncad.transform_all("{op_l}"{kw_str})\n'
+        return await asyncio.to_thread(
+            self._save_build,
+            project_id=project_id,
+            prompt=f"Direct Op: {op_l}({', '.join(kw_parts)})",
+            code=new_code,
+            model_used=f"direct-op:{op_l}",
+            fallback_title=str(proj.get("title") or "CAD Model"),
+        )
 
     def list_templates(self) -> list[dict[str, str]]:
         return [

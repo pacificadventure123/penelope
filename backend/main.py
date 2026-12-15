@@ -1938,6 +1938,42 @@ async def api_cad_update_params(project_id: str, req: CADUpdateParamsRequest) ->
         raise HTTPException(status_code=400, detail=f"Parameter update failed: {exc}") from exc
 
 
+class CADDirectOpRequest(BaseModel):
+    op: str
+    factor: float | None = None
+    axis: str | None = None
+    radius: float | None = None
+    length: float | None = None
+    thickness: float | None = None
+    open_face: str | None = None
+    count: int | None = None
+    dx: float | None = None
+    dy: float | None = None
+    dz: float | None = None
+
+
+@app.get("/api/cad/materials")
+async def api_cad_materials() -> list[dict[str, Any]]:
+    return cad_studio.list_materials()
+
+
+@app.post("/api/cad/projects/{project_id}/op")
+async def api_cad_direct_op(project_id: str, req: CADDirectOpRequest) -> dict[str, Any]:
+    """Applies an instant parametric Direct Modeling operation (fillet, chamfer, shell, scale, mirror, pattern)."""
+    try:
+        return await cad_studio.apply_direct_op(
+            project_id,
+            op=req.op,
+            params=req.model_dump(exclude_none=True),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Direct operation failed: {exc}") from exc
+
+
 @app.post("/api/cad/projects/{project_id}/restore/{version}")
 async def api_cad_restore_version(project_id: str, version: int) -> dict[str, Any]:
     try:
