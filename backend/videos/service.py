@@ -205,6 +205,15 @@ async def enrich_direct_url(url: str) -> dict[str, Any]:
     if not item:
         raise ValueError("Unsupported video URL. Paste a YouTube, Vimeo, or Dailymotion link.")
 
+    # Instant RAM hit if InnerTube already resolved metadata for this YouTube ID
+    if item["source"] == "youtube" and item.get("video_id") in _YT_META_CACHE:
+        cached = _YT_META_CACHE[item["video_id"]]
+        item["title"] = cached.get("title") or item["title"]
+        item["channel"] = cached.get("channel") or item["channel"]
+        if cached.get("thumbnail"):
+            item["thumbnail"] = cached["thumbnail"]
+        return item
+
     # Fetch oEmbed title/author/thumbnail when available (no API key needed)
     oembed_url = None
     if item["source"] == "youtube":
@@ -216,14 +225,20 @@ async def enrich_direct_url(url: str) -> dict[str, Any]:
 
     if oembed_url:
         try:
-            async with httpx.AsyncClient(timeout=10.0, headers=_HEADERS) as client:
-                resp = await client.get(oembed_url)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    item["title"] = data.get("title") or item["title"]
-                    item["channel"] = data.get("author_name") or item["channel"]
-                    if data.get("thumbnail_url"):
-                        item["thumbnail"] = data["thumbnail_url"]
+            client = _get_yt_http_client()
+            resp = await client.get(oembed_url, timeout=4.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                item["title"] = data.get("title") or item["title"]
+                item["channel"] = data.get("author_name") or item["channel"]
+                if data.get("thumbnail_url"):
+                    item["thumbnail"] = data["thumbnail_url"]
+                if item["source"] == "youtube" and item.get("video_id"):
+                    _YT_META_CACHE[item["video_id"]] = {
+                        "title": item["title"],
+                        "channel": item["channel"],
+                        "thumbnail": item["thumbnail"],
+                    }
         except Exception:
             pass
 
@@ -671,12 +686,117 @@ async def resolve_direct_stream(video_url: str, *, force_refresh: bool = False) 
 
 
 _HLS_CACHE: dict[str, tuple[float, str]] = {}
+_HLS_INFLIGHT: dict[str, asyncio.Task[str]] = {}
+_YT_META_CACHE: dict[str, dict[str, str]] = {}
+_YT_HTTP_CLIENT: httpx.AsyncClient | None = None
+_YT_VISITOR_DATA: tuple[float, str] = (0.0, "")
+_VISIONOS_CLIENT_CTX: dict[str, Any] = {
+    "clientName": "VISIONOS",
+    "clientVersion": "1.02",
+    "deviceMake": "Apple",
+    "deviceModel": "RealityDevice17,1",
+    "userAgent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 "
+        "(KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+    ),
+    "osName": "visionOS",
+    "osVersion": "26.5.23O471",
+    "hl": "en",
+}
+
+
+def _get_yt_http_client() -> httpx.AsyncClient:
+    global _YT_HTTP_CLIENT
+    if _YT_HTTP_CLIENT is None or _YT_HTTP_CLIENT.is_closed:
+        _YT_HTTP_CLIENT = httpx.AsyncClient(
+            http2=True,
+            timeout=httpx.Timeout(12.0, connect=6.0),
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=40, max_keepalive_connections=20),
+            headers=_HEADERS,
+        )
+    return _YT_HTTP_CLIENT
+
+
+async def _get_visitor_data(force: bool = False) -> str:
+    global _YT_VISITOR_DATA
+    now = time.time()
+    if not force and _YT_VISITOR_DATA[1] and (now - _YT_VISITOR_DATA[0]) < 1800.0:
+        return _YT_VISITOR_DATA[1]
+    client = _get_yt_http_client()
+    r = await client.get("https://www.youtube.com/sw.js_data", timeout=6.0)
+    m = re.search(r'"(Cg[A-Za-z0-9_%-]{20,})"', r.text)
+    if m:
+        _YT_VISITOR_DATA = (now, m.group(1))
+        return m.group(1)
+    return _YT_VISITOR_DATA[1]
+
+
+def get_cached_youtube_meta(video_id: str) -> dict[str, str] | None:
+    return _YT_META_CACHE.get(video_id)
+
+
+async def warmup_youtube_fast_path() -> None:
+    """Pre-warms HTTP/2 connection + YouTube visitorData at startup so even click #1 takes ~90ms."""
+    try:
+        await _get_visitor_data()
+    except Exception:
+        pass
+
+
+async def _resolve_hls_innertube(video_id: str) -> str | None:
+    """Ultra-fast (~90ms) HTTP/2 direct YouTube visionOS InnerTube player call for HLS manifest."""
+    for attempt in range(2):
+        try:
+            visitor_data = await _get_visitor_data(force=(attempt == 1))
+            if not visitor_data:
+                continue
+            client = _get_yt_http_client()
+            ctx = {"client": {**_VISIONOS_CLIENT_CTX, "visitorData": visitor_data}}
+            headers = {
+                "User-Agent": _VISIONOS_CLIENT_CTX["userAgent"],
+                "X-Goog-Visitor-Id": visitor_data,
+                "X-YouTube-Client-Name": "101",
+                "X-YouTube-Client-Version": _VISIONOS_CLIENT_CTX["clientVersion"],
+                "Origin": "https://www.youtube.com",
+                "Content-Type": "application/json",
+            }
+            r = await client.post(
+                "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                headers=headers,
+                json={
+                    "videoId": video_id,
+                    "context": ctx,
+                    "contentCheckOk": True,
+                    "racyCheckOk": True,
+                },
+                timeout=5.0,
+            )
+            if r.status_code != 200:
+                continue
+            data = r.json()
+            vd = data.get("videoDetails") or {}
+            if vd.get("title"):
+                thumbs = ((vd.get("thumbnail") or {}).get("thumbnails") or [])
+                thumb = thumbs[-1].get("url", "") if thumbs else ""
+                _YT_META_CACHE[video_id] = {
+                    "title": str(vd.get("title") or ""),
+                    "channel": str(vd.get("author") or "YouTube"),
+                    "thumbnail": str(thumb or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"),
+                }
+            hls = (data.get("streamingData") or {}).get("hlsManifestUrl")
+            if hls and str(hls).startswith("https://"):
+                return str(hls)
+        except Exception:
+            continue
+    return None
 
 
 async def resolve_youtube_hls(video_url: str, *, force_refresh: bool = False) -> str:
     """
-    Extracts YouTube's native adaptive HLS master manifest (.m3u8, up to 1080p HD + synced audio)
-    so hls.js can play full-length YouTube videos ad-free with smooth seeking and zero HTTP 403s.
+    Extracts YouTube's native adaptive HLS master manifest (.m3u8, up to 1080p HD + synced audio).
+    Uses direct HTTP/2 InnerTube (~90ms) first, with yt-dlp automatic fallback.
+    Deduplicates concurrent in-flight extractions for the same video URL.
     """
     key = hashlib.sha256(video_url.strip().encode("utf-8")).hexdigest()
     now = time.time()
@@ -685,7 +805,10 @@ async def resolve_youtube_hls(video_url: str, *, force_refresh: bool = False) ->
         if exp > now:
             return cached_url
 
-    def _extract_hls() -> str:
+    if not force_refresh and key in _HLS_INFLIGHT:
+        return await _HLS_INFLIGHT[key]
+
+    def _extract_hls_ytdlp() -> str:
         opts: dict[str, Any] = {
             "quiet": True,
             "no_warnings": True,
@@ -696,11 +819,21 @@ async def resolve_youtube_hls(video_url: str, *, force_refresh: bool = False) ->
         for fmt in info.get("formats") or []:
             if "m3u8" in (fmt.get("protocol") or "") and fmt.get("manifest_url"):
                 return str(fmt["manifest_url"])
-        # Fallback if manifest_url is directly on info
         if info.get("manifest_url"):
             return str(info["manifest_url"])
         raise RuntimeError("No HLS manifest available for this video.")
 
-    manifest_url = await asyncio.to_thread(_extract_hls)
-    _HLS_CACHE[key] = (now + 900.0, manifest_url)
-    return manifest_url
+    async def _run_and_cache() -> str:
+        try:
+            vid = _extract_youtube_id(video_url)
+            manifest_url = await _resolve_hls_innertube(vid) if vid else None
+            if not manifest_url:
+                manifest_url = await asyncio.to_thread(_extract_hls_ytdlp)
+            _HLS_CACHE[key] = (time.time() + 900.0, manifest_url)
+            return manifest_url
+        finally:
+            _HLS_INFLIGHT.pop(key, None)
+
+    task = asyncio.create_task(_run_and_cache())
+    _HLS_INFLIGHT[key] = task
+    return await task

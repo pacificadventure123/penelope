@@ -56,7 +56,26 @@ app_state: dict[str, Any] = {
     "web_access_enabled": False,
 }
 
-app = FastAPI(title=f"{APP_NAME} Local AI Assistant", version=APP_VERSION)
+from contextlib import asynccontextmanager
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    async def _bg_warmup() -> None:
+        try:
+            await asyncio.gather(
+                video_service.warmup_youtube_fast_path(),
+                vpn_manager.inspect_status(db.get_settings(), lookup_exit_ip=False),
+                return_exceptions=True,
+            )
+        except Exception:
+            pass
+
+    asyncio.create_task(_bg_warmup())
+    yield
+
+
+app = FastAPI(title=f"{APP_NAME} Local AI Assistant", version=APP_VERSION, lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -1013,102 +1032,300 @@ async def api_resolve_live_network(network_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
-@app.get("/api/videos/hls-proxy")
-async def api_hls_proxy(url: str) -> StreamingResponse:
+_HLS_HTTP_CLIENT: httpx.AsyncClient | None = None
+# Short-lived in-memory HLS pipeline cache (master -> 1080p variant + audio -> seg0)
+# Deduplicates concurrent pre-warm & hls.js fetches for instant HD playback start.
+from collections import OrderedDict as _OrderedDict
+import time as _time
+
+_HLS_RAM_CACHE: _OrderedDict[str, tuple[float, bytes, str]] = _OrderedDict()
+_HLS_RAM_INFLIGHT: dict[str, asyncio.Task[tuple[bytes, str]]] = {}
+_HLS_RAM_TTL = 60.0
+_HLS_RAM_MAX_ITEMS = 80
+
+
+def _hls_ram_get(url: str) -> tuple[bytes, str] | None:
+    item = _HLS_RAM_CACHE.get(url)
+    if item and (_time.monotonic() - item[0]) < _HLS_RAM_TTL:
+        _HLS_RAM_CACHE.move_to_end(url)
+        return item[1], item[2]
+    return None
+
+
+def _hls_ram_put(url: str, data: bytes, media_type: str) -> None:
+    if len(data) > 6_000_000:
+        return
+    _HLS_RAM_CACHE[url] = (_time.monotonic(), data, media_type)
+    _HLS_RAM_CACHE.move_to_end(url)
+    while len(_HLS_RAM_CACHE) > _HLS_RAM_MAX_ITEMS:
+        _HLS_RAM_CACHE.popitem(last=False)
+
+
+def _get_hls_http_client() -> httpx.AsyncClient:
+    """Shared persistent HTTP/2 keep-alive pool for zero-TLS-overhead HLS manifests & segments."""
+    global _HLS_HTTP_CLIENT
+    if _HLS_HTTP_CLIENT is None or _HLS_HTTP_CLIENT.is_closed:
+        _HLS_HTTP_CLIENT = httpx.AsyncClient(
+            http2=True,
+            timeout=httpx.Timeout(20.0, connect=6.0),
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+            },
+        )
+    return _HLS_HTTP_CLIENT
+
+
+def _rewrite_hls_playlist_bytes(raw_bytes: bytes, final_url: str) -> tuple[bytes, list[str], list[str]]:
     """
-    CORS-safe local proxy for direct internet HLS (.m3u8) live broadcast manifests & TS segments.
-    Rewrites relative playlist lines so hls.js plays any public broadcast stream smoothly.
+    Rewrites an HLS playlist for Penelope's local proxy.
+    For YouTube master manifests, trims 88KB -> ~2KB Full-HD (1080p/720p H.264) + primary audio.
+    Returns (rewritten_bytes, top_variant_abs_urls, primary_audio_abs_urls).
     """
+    import re as _re
     from urllib.parse import quote, urljoin
 
-    if not url.strip().startswith(("http://", "https://")):
-        raise HTTPException(status_code=400, detail="Invalid HLS URL")
+    text = raw_bytes.decode("utf-8", errors="replace")
+    is_yt_master = "manifest.googlevideo.com" in final_url and "#EXT-X-STREAM-INF" in text
+    src_lines = text.splitlines()
+    top_variants_abs: list[str] = []
+    primary_audio_abs: list[str] = []
 
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        )
-    }
-    client = httpx.AsyncClient(timeout=20.0, follow_redirects=True, headers=headers)
-    try:
-        resp = await client.get(url)
-    except Exception as exc:
-        await client.aclose()
-        raise HTTPException(status_code=502, detail=f"HLS upstream error: {exc}") from exc
+    def _rewrite_uri_attr(ln: str) -> str:
+        def _rep_uri(m: _re.Match[str]) -> str:
+            abs_u = urljoin(final_url, m.group(1))
+            return f'URI="/api/videos/hls-proxy?url={quote(abs_u, safe="")}"'
+        return _re.sub(r'URI="([^"]+)"', _rep_uri, ln)
 
-    if resp.status_code != 200:
-        code = resp.status_code
-        await client.aclose()
-        raise HTTPException(status_code=502, detail=f"HLS upstream HTTP {code}")
+    if is_yt_master:
+        headers_out: list[str] = []
+        audio_groups: dict[str, list[tuple[str, str]]] = {}
+        avc_variants: list[tuple[int, int, str, str, str]] = []
+        all_variants: list[tuple[int, int, str, str, str]] = []
 
-    final_url = str(resp.url)
-    raw_bytes = resp.content
-    # Check actual manifest header bytes — NEVER substring-match `.m3u8` in URL because
-    # YouTube segment URLs embed `/playlist/index.m3u8/.../file/seg.ts` in the path!
-    is_m3u8 = raw_bytes.lstrip()[:7] == b"#EXTM3U"
-
-    if is_m3u8:
-        import re as _re
-
-        text = raw_bytes.decode("utf-8", errors="replace")
-        is_yt_master = "manifest.googlevideo.com" in final_url and "#EXT-X-STREAM-INF" in text
-        src_lines = text.splitlines()
-        rewritten: list[str] = []
         i = 0
         while i < len(src_lines):
             line = src_lines[i]
             stripped = line.strip()
-            # In YouTube master manifests, prefer universal H.264 (avc1) tracks over vp09-in-TS
-            # so hls.js starts smoothly at 720p/1080p with zero codec stalls.
-            if (
-                is_yt_master
-                and stripped.startswith("#EXT-X-STREAM-INF:")
-                and 'CODECS="vp' in stripped
-            ):
-                i += 2  # skip the vp09 variant header + its URL line
+            if stripped.startswith("#EXT-X-MEDIA:") and "TYPE=AUDIO" in stripped:
+                m_gid = _re.search(r'GROUP-ID="([^"]+)"', stripped)
+                gid = m_gid.group(1) if m_gid else "default"
+                m_uri = _re.search(r'URI="([^"]+)"', stripped)
+                abs_aud = urljoin(final_url, m_uri.group(1)) if m_uri else ""
+                audio_groups.setdefault(gid, []).append((_rewrite_uri_attr(line), abs_aud))
+                i += 1
                 continue
+            if stripped.startswith("#EXT-X-STREAM-INF:") and i + 1 < len(src_lines):
+                uri_line = src_lines[i + 1].strip()
+                abs_u = urljoin(final_url, uri_line)
+                prox_u = f"/api/videos/hls-proxy?url={quote(abs_u, safe='')}"
+                m_res = _re.search(r"RESOLUTION=(\d+)x(\d+)", stripped)
+                m_bw = _re.search(r"BANDWIDTH=(\d+)", stripped)
+                h_px = int(m_res.group(2)) if m_res else 0
+                bw = int(m_bw.group(1)) if m_bw else 0
+                entry = (h_px, bw, line, prox_u, abs_u)
+                all_variants.append(entry)
+                if 'CODECS="avc1' in stripped or 'CODECS="vp' not in stripped:
+                    avc_variants.append(entry)
+                i += 2
+                continue
+            if stripped and not stripped.startswith("#EXT-X-MEDIA:"):
+                headers_out.append(_rewrite_uri_attr(line) if stripped.startswith("#") else line)
+            i += 1
 
+        pool = avc_variants or all_variants
+        pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        hd_pool = [v for v in pool if v[0] >= 720]
+        chosen = hd_pool[:3] if hd_pool else pool[:2]
+
+        needed_gids = set()
+        for _, _, vline, _, abs_u in chosen:
+            top_variants_abs.append(abs_u)
+            m_ag = _re.search(r'AUDIO="([^"]+)"', vline)
+            if m_ag:
+                needed_gids.add(m_ag.group(1))
+
+        rewritten = list(headers_out)
+        for gid in needed_gids:
+            tracks = audio_groups.get(gid) or []
+            preferred = [t for t in tracks if "DEFAULT=YES" in t[0] or 'LANGUAGE="en' in t[0]]
+            picked = preferred[:2] if preferred else tracks[:1]
+            for rline, abs_aud in picked:
+                rewritten.append(rline)
+                if abs_aud:
+                    primary_audio_abs.append(abs_aud)
+        for _, _, vline, prox_u, _ in chosen:
+            rewritten.append(vline)
+            rewritten.append(prox_u)
+    else:
+        rewritten = []
+        for line in src_lines:
+            stripped = line.strip()
             if not stripped:
                 rewritten.append(line)
             elif stripped.startswith("#"):
-                # Rewrite URI="..." attributes inside tags like EXT-X-MAP or EXT-X-MEDIA
-                def _rep_uri(m: _re.Match[str]) -> str:
-                    abs_u = urljoin(final_url, m.group(1))
-                    return f'URI="/api/videos/hls-proxy?url={quote(abs_u, safe="")}"'
-
-                rewritten.append(_re.sub(r'URI="([^"]+)"', _rep_uri, line))
+                rewritten.append(_rewrite_uri_attr(line))
             else:
                 abs_u = urljoin(final_url, stripped)
+                top_variants_abs.append(abs_u)
                 rewritten.append(f"/api/videos/hls-proxy?url={quote(abs_u, safe='')}")
-            i += 1
-        body = ("\n".join(rewritten) + "\n").encode("utf-8")
-        await client.aclose()
+
+    return ("\n".join(rewritten) + "\n").encode("utf-8"), top_variants_abs, primary_audio_abs
+
+
+async def _fetch_hls_cached(url: str, *, allow_prewarm_children: bool = False) -> tuple[bytes, str]:
+    """Fetches & caches an HLS playlist or Segment 0 with concurrent in-flight deduplication."""
+    hit = _hls_ram_get(url)
+    if hit is not None:
+        return hit
+
+    if url in _HLS_RAM_INFLIGHT:
+        return await _HLS_RAM_INFLIGHT[url]
+
+    async def _do_fetch() -> tuple[bytes, str]:
+        try:
+            client = _get_hls_http_client()
+            resp = await client.get(url)
+            if resp.status_code != 200:
+                raise HTTPException(status_code=502, detail=f"HLS upstream HTTP {resp.status_code}")
+            raw_bytes = resp.content
+            final_url = str(resp.url)
+            if raw_bytes.lstrip()[:7] == b"#EXTM3U":
+                body, child_vids, child_auds = _rewrite_hls_playlist_bytes(raw_bytes, final_url)
+                ctype = "application/vnd.apple.mpegurl"
+                _hls_ram_put(url, body, ctype)
+                if allow_prewarm_children and "manifest.googlevideo.com" in final_url:
+                    asyncio.create_task(_prewarm_hls_children(child_vids[:1], child_auds[:1]))
+                return body, ctype
+            ctype = resp.headers.get("content-type") or "video/mp2t"
+            _hls_ram_put(url, raw_bytes, ctype)
+            return raw_bytes, ctype
+        finally:
+            _HLS_RAM_INFLIGHT.pop(url, None)
+
+    task = asyncio.create_task(_do_fetch())
+    _HLS_RAM_INFLIGHT[url] = task
+    return await task
+
+
+async def _prewarm_hls_children(video_pl_urls: list[str], audio_pl_urls: list[str]) -> None:
+    """Concurrently pre-warms the 1080p video playlist, primary audio playlist, and Segment 0 of both."""
+    from urllib.parse import unquote
+
+    async def _warm_playlist_and_seg0(pl_url: str) -> None:
+        try:
+            pl_bytes, _ = await _fetch_hls_cached(pl_url, allow_prewarm_children=False)
+            for ln in pl_bytes.decode("utf-8", errors="replace").splitlines():
+                s = ln.strip()
+                if s.startswith("/api/videos/hls-proxy?url="):
+                    seg0_abs = unquote(s[len("/api/videos/hls-proxy?url=") :])
+                    await _fetch_hls_cached(seg0_abs, allow_prewarm_children=False)
+                    break
+        except Exception:
+            pass
+
+    targets = [*video_pl_urls, *audio_pl_urls]
+    if targets:
+        await asyncio.gather(*(_warm_playlist_and_seg0(u) for u in targets), return_exceptions=True)
+
+
+async def _prewarm_youtube_full_pipeline(watch_url: str) -> None:
+    """End-to-end background pre-warm: InnerTube (~90ms) -> master -> 1080p pl + audio pl -> seg0."""
+    try:
+        manifest_url = await video_service.resolve_youtube_hls(watch_url)
+        await _fetch_hls_cached(manifest_url, allow_prewarm_children=True)
+    except Exception:
+        pass
+
+
+@app.get("/api/videos/hls-proxy")
+async def api_hls_proxy(url: str) -> StreamingResponse:
+    """
+    CORS-safe local proxy for direct internet HLS (.m3u8) manifests & TS segments
+    backed by a persistent HTTP/2 keep-alive pool, RAM pre-warm cache, and streaming passthrough.
+    """
+    if not url.strip().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Invalid HLS URL")
+
+    hit = _hls_ram_get(url)
+    if hit is not None:
         return StreamingResponse(
-            iter([body]),
-            media_type="application/vnd.apple.mpegurl",
-            headers={"Cache-Control": "no-store"},
+            iter([hit[0]]),
+            media_type=hit[1],
+            headers={"Cache-Control": "private, max-age=60"},
+        )
+    if url in _HLS_RAM_INFLIGHT:
+        data, ctype = await _HLS_RAM_INFLIGHT[url]
+        return StreamingResponse(
+            iter([data]),
+            media_type=ctype,
+            headers={"Cache-Control": "private, max-age=60"},
         )
 
-    media_type = resp.headers.get("content-type") or "video/mp2t"
-    await client.aclose()
+    client = _get_hls_http_client()
+    low_u = url.lower()
+    is_likely_segment = low_u.endswith((".ts", ".m4s", ".aac", ".mp4")) or "/file/seg.ts" in low_u
+
+    if is_likely_segment:
+        try:
+            req_obj = client.build_request("GET", url)
+            upstream = await client.send(req_obj, stream=True)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"HLS segment error: {exc}") from exc
+        if upstream.status_code != 200:
+            code = upstream.status_code
+            await upstream.aclose()
+            raise HTTPException(status_code=502, detail=f"HLS segment HTTP {code}")
+        media_type = upstream.headers.get("content-type") or "video/mp2t"
+
+        async def _stream_seg() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in upstream.aiter_bytes(chunk_size=65536):
+                    yield chunk
+            finally:
+                await upstream.aclose()
+
+        return StreamingResponse(
+            _stream_seg(),
+            media_type=media_type,
+            headers={"Cache-Control": "private, max-age=60"},
+        )
+
+    data, ctype = await _fetch_hls_cached(url, allow_prewarm_children=True)
     return StreamingResponse(
-        iter([raw_bytes]),
-        media_type=media_type,
+        iter([data]),
+        media_type=ctype,
         headers={"Cache-Control": "no-store"},
     )
 
 
+@app.post("/api/videos/yt-prewarm")
+async def api_youtube_prewarm(url: str) -> dict[str, Any]:
+    """Kicks off non-blocking full 1080p HLS pipeline pre-warm on link hover/intent."""
+    if url.strip().startswith(("http://", "https://")):
+        asyncio.create_task(_prewarm_youtube_full_pipeline(url.strip()))
+    return {"ok": True}
+
+
 @app.get("/api/videos/yt-hls")
 async def api_youtube_hls(url: str) -> StreamingResponse:
-    """Resolves a YouTube video's native adaptive 1080p HLS manifest and proxies it for hls.js."""
+    """Resolves a YouTube video's native adaptive 1080p HLS manifest and serves it (with pre-warm)."""
     if not url.strip().startswith(("http://", "https://")):
         raise HTTPException(status_code=400, detail="Invalid YouTube URL")
     try:
         manifest_url = await video_service.resolve_youtube_hls(url)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not resolve YouTube HLS manifest: {exc}") from exc
-    return await api_hls_proxy(manifest_url)
+    data, ctype = await _fetch_hls_cached(manifest_url, allow_prewarm_children=True)
+    return StreamingResponse(
+        iter([data]),
+        media_type=ctype,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/videos/resolve-url")
@@ -1360,6 +1577,24 @@ async def api_tor_new_ip() -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.get("/api/browser/yt-related")
+async def api_browser_yt_related(
+    q: str = "", exclude: str = "", block_images: str = "0"
+) -> Response:
+    """Async Up Next / Related YouTube cards so watch playback starts immediately."""
+    try:
+        html_frag = await private_browser.render_yt_related_cards(
+            q, exclude_vid=exclude, block_images=(block_images == "1")
+        )
+    except Exception:
+        html_frag = ""
+    return Response(
+        content=html_frag,
+        media_type="text/html; charset=utf-8",
+        headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"},
+    )
+
+
 @app.get("/api/browser/asset")
 async def api_browser_asset(url: str) -> Response:
     """Privacy-preserving asset proxy (CSS, images, fonts) routed over active Tor/VPN."""
@@ -1389,13 +1624,18 @@ async def api_browser_asset(url: str) -> Response:
 async def api_browser_navigate(req: BrowserNavigateRequest) -> dict[str, Any]:
     settings = db.get_settings()
     try:
-        return await private_browser.navigate(
+        res = await private_browser.navigate(
             target=req.target,
             settings=settings,
             block_images=req.block_images,
             reader_mode=req.reader_mode,
             addons=req.addons,
         )
+        # Immediately overlap master+1080p+seg0 pre-warm while HTTP response travels to browser
+        vp = res.get("video_player")
+        if vp and vp.get("url"):
+            asyncio.create_task(_prewarm_youtube_full_pipeline(str(vp["url"])))
+        return res
     except VPNKillSwitchBlockedError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:

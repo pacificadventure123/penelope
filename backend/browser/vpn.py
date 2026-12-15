@@ -27,7 +27,7 @@ class VPNKillSwitchBlockedError(PermissionError):
     """Raised when VPN Kill-Switch is ON and no real VPN/proxy tunnel is verified active."""
 
 
-def _is_tcp_open(host: str, port: int, timeout: float = 0.6) -> bool:
+def _is_tcp_open(host: str, port: int, timeout: float = 0.06) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -134,6 +134,8 @@ class VPNManager:
 
     def __init__(self) -> None:
         self._tor_proc: subprocess.Popen[Any] | None = None
+        self._sys_cache: tuple[float, list[str], dict[str, Any]] | None = None
+        self._tor_check_cache: tuple[float, bool] | None = None
         atexit.register(self._cleanup_tor_sync)
 
     @property
@@ -163,13 +165,19 @@ class VPNManager:
     def is_tor_installed(self) -> bool:
         return self.tor_exe.exists()
 
-    def is_tor_running(self) -> bool:
-        if self._tor_proc and self._tor_proc.poll() is None and _is_tcp_open("127.0.0.1", 9050):
+    def is_tor_running(self, *, force: bool = False) -> bool:
+        if self._tor_proc and self._tor_proc.poll() is None:
             return True
-        return _is_tcp_open("127.0.0.1", 9050) or _is_tcp_open("127.0.0.1", 9150)
+        now = time.monotonic()
+        if not force and self._tor_check_cache and (now - self._tor_check_cache[0]) < 15.0:
+            return self._tor_check_cache[1]
+        running = _is_tcp_open("127.0.0.1", 9050) or _is_tcp_open("127.0.0.1", 9150)
+        self._tor_check_cache = (now, running)
+        return running
 
     async def start_builtin_tor(self) -> None:
         """Starts Penelope's local open-source Tor daemon and waits for 100% bootstrap."""
+        self._tor_check_cache = None
         if _is_tcp_open("127.0.0.1", 9050) or _is_tcp_open("127.0.0.1", 9150):
             return
         if not self.tor_exe.exists():
@@ -228,6 +236,7 @@ class VPNManager:
             raise RuntimeError("Timed out waiting for built-in Tor to bootstrap.")
 
     async def stop_builtin_tor(self) -> None:
+        self._tor_check_cache = None
         await asyncio.to_thread(self._cleanup_tor_sync)
 
     async def new_tor_identity(self) -> None:
@@ -305,10 +314,19 @@ class VPNManager:
         mode = str(settings.get("vpn_mode") or "system").lower()
         kill_switch = bool(settings.get("vpn_kill_switch", False))
 
-        adapters, ts_info = await asyncio.gather(
-            asyncio.to_thread(_detect_system_vpn_adapters),
-            asyncio.to_thread(_get_tailscale_info),
-        )
+        # Fast-path cache (20s TTL) so navigation & asset proxying don't spawn PowerShell/Tailscale every click!
+        now_ts = time.monotonic()
+        if not lookup_exit_ip and mode in {"tor", "proxy"}:
+            adapters = self._sys_cache[1] if self._sys_cache else []
+            ts_info = self._sys_cache[2] if self._sys_cache else {"installed": False, "running": False, "active_exit_node": None, "exit_nodes": []}
+        elif not lookup_exit_ip and self._sys_cache and (now_ts - self._sys_cache[0]) < 20.0:
+            adapters, ts_info = self._sys_cache[1], self._sys_cache[2]
+        else:
+            adapters, ts_info = await asyncio.gather(
+                asyncio.to_thread(_detect_system_vpn_adapters),
+                asyncio.to_thread(_get_tailscale_info),
+            )
+            self._sys_cache = (now_ts, adapters, ts_info)
         proxy_url, proxy_error = self.resolve_proxy(settings)
 
         vpn_active = False

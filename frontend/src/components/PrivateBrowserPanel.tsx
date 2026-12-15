@@ -130,6 +130,29 @@ interface BrowserTab {
   summarizing: boolean
 }
 
+function extractYouTubeVideoId(raw: string): string | null {
+  try {
+    const normalized = raw.startsWith('http') ? raw : `https://${raw}`
+    const u = new URL(normalized)
+    const host = u.hostname.toLowerCase()
+    if (host.includes('youtu.be')) {
+      const seg = u.pathname.replace(/^\/+/, '').split('/')[0]
+      return seg && seg.length >= 6 ? seg : null
+    }
+    if (host.includes('youtube.com') || host.includes('youtube-nocookie.com')) {
+      if (u.pathname === '/watch') return u.searchParams.get('v')
+      for (const prefix of ['/shorts/', '/embed/', '/live/']) {
+        if (u.pathname.startsWith(prefix)) {
+          return u.pathname.slice(prefix.length).split('/')[0] || null
+        }
+      }
+    }
+  } catch {
+    // ignore non-URL search queries
+  }
+  return null
+}
+
 function createBlankTab(): BrowserTab {
   return {
     id: `tab_${Math.random().toString(36).slice(2, 9)}`,
@@ -242,6 +265,12 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
   const [ytMode, setYtMode] = useState<'direct' | 'embed'>('direct')
   const [ytSpeed, setYtSpeed] = useState<number>(1)
   const [ytError, setYtError] = useState<string | null>(null)
+  const [ytStats, setYtStats] = useState<{ res: string; loadMs: number | null }>({ res: '', loadMs: null })
+  const [ytRelated, setYtRelated] = useState<
+    Array<{ video_id: string; title: string; url: string; channel: string; duration: string; views: string; thumbnail: string }>
+  >([])
+  const [ytRelatedSearch, setYtRelatedSearch] = useState('')
+  const ytClickStartRef = useRef<number>(0)
   const ytVideoRef = useRef<HTMLVideoElement | null>(null)
 
   // Hero New Tab search input
@@ -278,21 +307,59 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
     refreshVpn(true)
   }, [refreshVpn])
 
-  // Attach hls.js for adaptive 1080p HD YouTube playback (zero HTTP 403s, smooth seeking)
+  // Attach hls.js locked to Full HD resolution (1080p) from Frame 1
   useEffect(() => {
     const vp = activeTab.videoPlayer
     if (!vp || ytMode !== 'direct' || !ytVideoRef.current) return
     const videoEl = ytVideoRef.current
     const hlsSrc = vp.hls_url
+    setYtStats({ res: '', loadMs: null })
+    const onPlaying = () => {
+      const elapsed = ytClickStartRef.current
+        ? Math.round(performance.now() - ytClickStartRef.current)
+        : null
+      const res =
+        videoEl.videoWidth && videoEl.videoHeight
+          ? `${videoEl.videoWidth}x${videoEl.videoHeight}`
+          : ''
+      setYtStats((prev) => ({
+        res: res || prev.res,
+        loadMs: prev.loadMs ?? elapsed,
+      }))
+    }
+    const onResize = () => {
+      if (videoEl.videoWidth && videoEl.videoHeight) {
+        setYtStats((prev) => ({
+          ...prev,
+          res: `${videoEl.videoWidth}x${videoEl.videoHeight}`,
+        }))
+      }
+    }
+    videoEl.addEventListener('playing', onPlaying)
+    videoEl.addEventListener('resize', onResize)
+
     if (hlsSrc && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
-        maxBufferLength: 30,
-        startLevel: -1,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 40,
+        capLevelToPlayerSize: false,
+        startLevel: 0, // Master manifest is sorted highest-HD (1080p) first!
       })
       hls.loadSource(hlsSrc)
       hls.attachMedia(videoEl)
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
+        // Lock onto highest full-HD level immediately
+        let bestIdx = 0
+        let bestHeight = 0
+        data.levels.forEach((lvl, idx) => {
+          if ((lvl.height || 0) >= bestHeight) {
+            bestHeight = lvl.height || 0
+            bestIdx = idx
+          }
+        })
+        hls.currentLevel = bestIdx
+        hls.nextLevel = bestIdx
         videoEl.playbackRate = ytSpeed
         videoEl.play().catch(() => {})
       })
@@ -304,19 +371,49 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
         }
       })
       return () => {
+        videoEl.removeEventListener('playing', onPlaying)
+        videoEl.removeEventListener('resize', onResize)
         hls.destroy()
       }
     } else {
       videoEl.src = hlsSrc || vp.stream_url
       videoEl.play().catch(() => {})
+      return () => {
+        videoEl.removeEventListener('playing', onPlaying)
+        videoEl.removeEventListener('resize', onResize)
+      }
     }
-  }, [activeTab.videoPlayer?.video_id, activeTab.videoPlayer?.hls_url, ytMode])
+  }, [activeTab.videoPlayer?.video_id, ytMode])
 
   useEffect(() => {
     if (ytVideoRef.current) {
       ytVideoRef.current.playbackRate = ytSpeed
     }
   }, [ytSpeed, activeTab.videoPlayer?.video_id])
+
+  // Load Up Next related HD videos asynchronously via same-origin API (never blocks playback!)
+  useEffect(() => {
+    const vp = activeTab.videoPlayer
+    if (!vp) {
+      setYtRelated([])
+      return
+    }
+    const q =
+      vp.title && !vp.title.startsWith('Loading')
+        ? vp.title.slice(0, 60)
+        : '4k hd documentary science tech'
+    let cancelled = false
+    fetch(`/api/videos/search?q=${encodeURIComponent(q)}&source=youtube&limit=10`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((items) => {
+        if (cancelled || !Array.isArray(items)) return
+        setYtRelated(items.filter((it) => it.video_id !== vp.video_id).slice(0, 8))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [activeTab.videoPlayer?.video_id, activeTab.videoPlayer?.title])
 
   const updateTab = useCallback((tabId: string, updater: (t: BrowserTab) => BrowserTab) => {
     setTabs((prev) => prev.map((t) => (t.id === tabId ? updater(t) : t)))
@@ -343,6 +440,24 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
       setYtMode('direct')
       setYtError(null)
       setYtSpeed(1)
+      ytClickStartRef.current = performance.now()
+
+      // Zero-latency client-side YouTube Watch mount: start 1080p HLS streaming at t=0ms
+      // without waiting for /api/browser/navigate to return metadata or Up Next cards!
+      const instantYtId = useAddons.yt_enhancer ? extractYouTubeVideoId(clean) : null
+      const instantWatchUrl = instantYtId ? `https://www.youtube.com/watch?v=${instantYtId}` : ''
+      const instantPlayer: BrowserVideoPlayer | null = instantYtId
+        ? {
+            video_id: instantYtId,
+            title: 'Loading Full HD YouTube...',
+            channel: 'YouTube',
+            url: instantWatchUrl,
+            hls_url: `/api/videos/yt-hls?url=${encodeURIComponent(instantWatchUrl)}`,
+            stream_url: `/api/videos/stream?url=${encodeURIComponent(instantWatchUrl)}`,
+            embed_url: `https://www.youtube.com/embed/${instantYtId}?autoplay=1&rel=0`,
+            thumbnail: `https://i.ytimg.com/vi/${instantYtId}/hqdefault.jpg`,
+          }
+        : null
 
       updateTab(tabId, (t) => ({
         ...t,
@@ -350,6 +465,13 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
         loading: true,
         error: null,
         summary: null,
+        ...(instantPlayer
+          ? {
+              url: instantWatchUrl,
+              videoPlayer: instantPlayer,
+              html: t.videoPlayer ? t.html : '<!doctype html><html><body style="background:#0b0f19"></body></html>',
+            }
+          : {}),
       }))
 
       try {
@@ -430,11 +552,16 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
     setTimeout(() => setCopiedKey(null), 1500)
   }
 
-  // Listen to in-iframe link clicks & form submits so navigation stays inside Penelope
+  // Listen to in-iframe link clicks, form submits & YouTube hover pre-warms
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
-      if (ev.data && ev.data.type === 'penelope-browser-nav' && typeof ev.data.url === 'string') {
+      if (!ev.data || typeof ev.data.url !== 'string') return
+      if (ev.data.type === 'penelope-browser-nav') {
         navigateTab(activeTabId, ev.data.url)
+      } else if (ev.data.type === 'penelope-yt-prewarm') {
+        fetch(`/api/videos/yt-prewarm?url=${encodeURIComponent(ev.data.url)}`, {
+          method: 'POST',
+        }).catch(() => {})
       }
     }
     window.addEventListener('message', onMsg)
@@ -1366,9 +1493,19 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
                       <h1 className="truncate text-sm font-bold text-slate-100">
                         {activeTab.videoPlayer.title}
                       </h1>
-                      <div className="mt-0.5 text-xs text-slate-400">
-                        {activeTab.videoPlayer.channel} · Ad-Free Private YouTube Player
-                        {ytError && <span className="ml-2 text-amber-300">({ytError})</span>}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        <span>{activeTab.videoPlayer.channel} · Ad-Free Full HD Player</span>
+                        {ytStats.res && (
+                          <span className="rounded bg-sky-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
+                            {ytStats.res}
+                          </span>
+                        )}
+                        {ytStats.loadMs !== null && (
+                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
+                            Started in {(ytStats.loadMs / 1000).toFixed(2)}s
+                          </span>
+                        )}
+                        {ytError && <span className="text-amber-300">({ytError})</span>}
                       </div>
                     </div>
 
@@ -1431,14 +1568,95 @@ export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPa
                 </div>
               </div>
 
-              {/* Up Next / Related Videos + Search below the Player */}
-              <iframe
-                key={`${activeTab.id}-yt-rel-${activeTab.url}`}
-                title={activeTab.title}
-                sandbox="allow-scripts allow-forms allow-popups"
-                srcDoc={activeTab.html}
-                className="min-h-[680px] w-full flex-1 border-0 bg-[#0b0f19]"
-              />
+              {/* Native React Up Next & Related HD Videos (with Hover Pre-Warm!) */}
+              <div className="mx-auto w-full max-w-5xl px-5 py-5">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-100">
+                    Up Next &amp; Related HD Videos
+                  </h3>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={ytRelatedSearch}
+                      onChange={(e) => setYtRelatedSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && ytRelatedSearch.trim()) {
+                          navigateTab(
+                            activeTab.id,
+                            `https://www.youtube.com/results?search_query=${encodeURIComponent(ytRelatedSearch.trim())}`,
+                          )
+                          setYtRelatedSearch('')
+                        }
+                      }}
+                      placeholder="Search YouTube privately..."
+                      className="w-56 rounded-full border border-white/12 bg-[#121726] px-3 py-1 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-rose-400/60"
+                    />
+                    <button
+                      onClick={() => {
+                        if (ytRelatedSearch.trim()) {
+                          navigateTab(
+                            activeTab.id,
+                            `https://www.youtube.com/results?search_query=${encodeURIComponent(ytRelatedSearch.trim())}`,
+                          )
+                          setYtRelatedSearch('')
+                        }
+                      }}
+                      className="rounded-full bg-rose-500 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-400"
+                    >
+                      Search
+                    </button>
+                  </div>
+                </div>
+
+                {ytRelated.length === 0 ? (
+                  <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                      <div key={i} className="h-44 animate-pulse rounded-xl border border-white/8 bg-[#121726]" />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid gap-3.5 sm:grid-cols-2 md:grid-cols-4">
+                    {ytRelated.map((item) => (
+                      <button
+                        key={item.video_id}
+                        onMouseEnter={() => {
+                          fetch(`/api/videos/yt-prewarm?url=${encodeURIComponent(item.url)}`, {
+                            method: 'POST',
+                          }).catch(() => {})
+                        }}
+                        onClick={() => navigateTab(activeTab.id, item.url)}
+                        className="group flex flex-col overflow-hidden rounded-xl border border-white/8 bg-[#121726] text-left transition hover:-translate-y-0.5 hover:border-rose-400/50"
+                      >
+                        {!blockImages && item.thumbnail && (
+                          <div className="relative aspect-video w-full overflow-hidden bg-black">
+                            <img
+                              src={item.thumbnail}
+                              alt={item.title}
+                              referrerPolicy="no-referrer"
+                              loading="lazy"
+                              className="h-full w-full object-cover transition group-hover:scale-105"
+                            />
+                            {item.duration && (
+                              <span className="absolute right-1.5 bottom-1.5 rounded bg-black/85 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-100">
+                                {item.duration}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        <div className="p-2.5">
+                          <div className="line-clamp-2 text-xs font-semibold leading-snug text-slate-100 group-hover:text-rose-200">
+                            {item.title}
+                          </div>
+                          <div className="mt-1 truncate text-[11px] text-slate-400">
+                            {item.channel}
+                            {item.views ? ` · ${item.views}` : ''}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           ) : (
             /* AUTHENTIC REAL-CSS WEBSITE VIEWPORT */

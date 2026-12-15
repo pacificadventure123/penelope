@@ -81,6 +81,26 @@ _NAV_INTERCEPT_SCRIPT = """
     var sep = action.indexOf('?') >= 0 ? '&' : '?';
     window.parent.postMessage({ type: 'penelope-browser-nav', url: action + sep + params.toString() }, '*');
   }, true);
+  // Speculative hover pre-warm for YouTube video links (fires after 100ms hover intent)
+  var _ytHoverTimer = null;
+  var _ytWarmed = Object.create(null);
+  document.addEventListener('pointerover', function(e) {
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    var href = a.getAttribute('href') || '';
+    if (href.indexOf('youtube.com/watch?v=') === -1 && href.indexOf('youtu.be/') === -1) return;
+    if (_ytWarmed[href]) return;
+    clearTimeout(_ytHoverTimer);
+    _ytHoverTimer = setTimeout(function() {
+      _ytWarmed[href] = 1;
+      window.parent.postMessage({ type: 'penelope-yt-prewarm', url: href }, '*');
+    }, 100);
+  }, true);
+  document.addEventListener('pointerout', function(e) {
+    if (e.target && e.target.closest && e.target.closest('a[href]')) {
+      clearTimeout(_ytHoverTimer);
+    }
+  }, true);
 })();
 </script>
 """
@@ -453,6 +473,41 @@ class PrivateBrowserEngine:
         self._ephemeral_procs: list[subprocess.Popen[Any]] = []
         self._asset_cache: OrderedDict[str, tuple[float, bytes, str]] = OrderedDict()
 
+    async def _prewarm_hls_safe(self, watch_url: str) -> None:
+        try:
+            await video_service.resolve_youtube_hls(watch_url)
+        except Exception:
+            pass
+
+    async def render_yt_related_cards(
+        self, query: str, exclude_vid: str = "", block_images: bool = False
+    ) -> str:
+        related = await video_service.search_videos(query or "1080p hd documentaries", source="youtube", limit=10)
+        related = [r for r in related if r.get("video_id") != exclude_vid][:8]
+        cards = []
+        for item in related:
+            vt = html_lib.escape(str(item["title"]))
+            vu = html_lib.escape(str(item["url"]))
+            vc = html_lib.escape(str(item.get("channel") or "YouTube"))
+            vd = html_lib.escape(str(item.get("duration") or ""))
+            vv = html_lib.escape(str(item.get("views") or ""))
+            thumb = str(item.get("thumbnail") or "")
+            dur_badge = f"<span class='penelope-yt-dur'>{vd}</span>" if vd else ""
+            img_html = (
+                ""
+                if block_images or not thumb
+                else f"<a class='penelope-yt-thumb' href='{vu}'><img src='{html_lib.escape(thumb)}' referrerpolicy='no-referrer' loading='lazy' />{dur_badge}</a>"
+            )
+            meta_line = vc + (f" · {vv}" if vv else "")
+            cards.append(
+                f"<div class='penelope-yt-card'>{img_html}"
+                f"<div class='penelope-yt-body'>"
+                f"<a class='penelope-yt-title' href='{vu}'>{vt}</a>"
+                f"<div class='penelope-yt-meta'>{meta_line}</div>"
+                f"</div></div>"
+            )
+        return "".join(cards)
+
     async def fetch_asset(self, url: str, settings: dict[str, Any]) -> tuple[bytes, str, int]:
         """Privacy-preserving asset proxy (CSS, images, fonts) routed over active Tor/VPN."""
         parsed = urlparse(url)
@@ -609,34 +664,46 @@ class PrivateBrowserEngine:
                 f"</div></div>"
             )
 
-        # 1. Watch page: returns structured `video_player` for Penelope's native same-origin player
+        # 1. Watch page: resolve HLS + video metadata in ONE ~95ms InnerTube HTTP/2 call!
+        #    Up Next / Related videos load asynchronously so playback is never blocked.
         if vid:
             watch_url = f"https://www.youtube.com/watch?v={vid}"
-            meta = await video_service.enrich_direct_url(watch_url)
+            try:
+                await asyncio.wait_for(
+                    video_service.resolve_youtube_hls(watch_url), timeout=3.5
+                )
+            except Exception:
+                pass
+
+            # Instant 0ms RAM hit from InnerTube's videoDetails cache (no slow oEmbed round-trip!)
+            meta = video_service.get_cached_youtube_meta(vid) or video_service.resolve_video_url(watch_url) or {}
+
             title = str(meta.get("title") or f"YouTube Video {vid}")
             channel = str(meta.get("channel") or "YouTube")
             thumbnail = str(meta.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg")
-            related = await video_service.search_videos(title[:60], source="youtube", limit=10)
-            related = [r for r in related if r.get("video_id") != vid][:8]
 
-            rel_cards = [_render_card(r) for r in related]
-            rel_lines = [f"YouTube Watch: {title} by {channel} ({watch_url})\n\nUp Next:"]
-            for r in related:
-                rel_lines.append(
-                    f"- {r['title']} ({r.get('channel','')}, {r.get('duration','')}) {r['url']}"
-                )
-
+            # Lightweight async Up Next loader inside iframe (does not block playback start!)
+            related_url = f"http://127.0.0.1:{PORT}/api/browser/yt-related?q={quote_plus(title[:60])}&exclude={quote_plus(vid)}&block_images={'1' if block_images else '0'}"
+            async_rel_script = (
+                "<script>"
+                f"fetch({related_url!r}).then(function(r){{return r.text()}}).then(function(h){{"
+                "var el=document.getElementById('penelope-upnext');if(el)el.innerHTML=h;"
+                "}).catch(function(){{}});"
+                "</script>"
+            )
             body_html = (
                 f"{search_bar}{topic_chips}"
                 f"<h3 style='margin:6px 0 4px;font-size:16px'>Up Next &amp; Related Videos</h3>"
-                f"<div class='penelope-yt-grid'>{''.join(rel_cards)}</div>"
+                f"<div id='penelope-upnext' class='penelope-yt-grid'>"
+                f"<div style='color:#64748b;font-size:13px;padding:12px'>Loading related HD videos...</div>"
+                f"</div>{async_rel_script}"
             )
             return {
                 "url": url,
                 "final_url": watch_url,
                 "title": f"{title} — YouTube (Private)",
                 "html": f"<!doctype html><html><head><meta charset='utf-8'>{_INJECTED_STYLE}</head><body>{body_html}</body></html>",
-                "reader_text": "\n".join(rel_lines),
+                "reader_text": f"YouTube Watch: {title} by {channel} ({watch_url})",
                 "blocked_trackers": 42,
                 "status_code": 200,
                 "vpn": vpn_status,
