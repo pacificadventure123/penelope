@@ -1012,6 +1012,75 @@ async def api_resolve_live_network(network_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.get("/api/videos/hls-proxy")
+async def api_hls_proxy(url: str) -> StreamingResponse:
+    """
+    CORS-safe local proxy for direct internet HLS (.m3u8) live broadcast manifests & TS segments.
+    Rewrites relative playlist lines so hls.js plays any public broadcast stream smoothly.
+    """
+    from urllib.parse import quote, urljoin
+
+    if not url.strip().startswith(("http://", "https://")):
+        raise HTTPException(status_code=400, detail="Invalid HLS URL")
+
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+    }
+    client = httpx.AsyncClient(timeout=20.0, follow_redirects=True, headers=headers)
+    try:
+        resp = await client.get(url)
+    except Exception as exc:
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"HLS upstream error: {exc}") from exc
+
+    if resp.status_code != 200:
+        code = resp.status_code
+        await client.aclose()
+        raise HTTPException(status_code=502, detail=f"HLS upstream HTTP {code}")
+
+    final_url = str(resp.url)
+    ctype = (resp.headers.get("content-type") or "").lower()
+    is_m3u8 = ".m3u8" in final_url.lower() or "mpegurl" in ctype or resp.text.lstrip().startswith("#EXTM3U")
+
+    if is_m3u8:
+        rewritten: list[str] = []
+        for line in resp.text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                rewritten.append(line)
+            elif stripped.startswith("#"):
+                # Rewrite URI="..." attributes inside tags like EXT-X-MAP or EXT-X-MEDIA
+                import re as _re
+
+                def _rep_uri(m: _re.Match[str]) -> str:
+                    abs_u = urljoin(final_url, m.group(1))
+                    return f'URI="/api/videos/hls-proxy?url={quote(abs_u, safe="")}"'
+
+                rewritten.append(_re.sub(r'URI="([^"]+)"', _rep_uri, line))
+            else:
+                abs_u = urljoin(final_url, stripped)
+                rewritten.append(f"/api/videos/hls-proxy?url={quote(abs_u, safe='')}")
+        body = ("\n".join(rewritten) + "\n").encode("utf-8")
+        await client.aclose()
+        return StreamingResponse(
+            iter([body]),
+            media_type="application/vnd.apple.mpegurl",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    raw_bytes = resp.content
+    media_type = resp.headers.get("content-type") or "video/mp2t"
+    await client.aclose()
+    return StreamingResponse(
+        iter([raw_bytes]),
+        media_type=media_type,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.post("/api/videos/resolve-url")
 async def api_resolve_video_url(req: VideoUrlRequest) -> dict[str, Any]:
     try:

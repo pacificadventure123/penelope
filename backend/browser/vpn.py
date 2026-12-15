@@ -398,8 +398,14 @@ class VPNManager:
     async def assert_allowed(self, settings: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
         """
         Enforces VPN Kill-Switch & proxy validity before any Private Browser request.
+        If `vpn_mode == "tor"` and built-in Tor is installed but not yet running after a restart,
+        auto-starts it seamlessly so browsing never fails with a stale Tor state.
         Returns (effective_proxy_url, status_snapshot).
         """
+        mode_cfg = str(settings.get("vpn_mode") or "system").lower()
+        if mode_cfg == "tor" and self.is_tor_installed() and not self.is_tor_running():
+            await self.start_builtin_tor()
+
         status = await self.inspect_status(settings, lookup_exit_ip=False)
         mode = status["mode"]
         proxy_url, proxy_err = self.resolve_proxy(settings)

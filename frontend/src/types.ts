@@ -185,6 +185,7 @@ export interface VideoItem {
   video_id: string
   url: string
   embed_url: string
+  hls_url?: string
   title: string
   channel: string
   thumbnail: string

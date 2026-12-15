@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import Hls from 'hls.js'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
@@ -107,9 +108,24 @@ export function VideoBrowserPanel({
 
   // Live Networks with health check & auto-healing
   const [networks, setNetworks] = useState<LiveNetworkEntry[]>([])
+  const [networkCategoryFilter, setNetworkCategoryFilter] = useState<string>('All')
   const [checkingNetworks, setCheckingNetworks] = useState(false)
   const [resolvingNetId, setResolvingNetId] = useState<string | null>(null)
   const [networkNotice, setNetworkNotice] = useState<string | null>(null)
+  const hlsVideoRef = useRef<HTMLVideoElement | null>(null)
+
+  const networkCategories = useMemo(() => {
+    const cats = Array.from(new Set(networks.map((n) => n.category))).sort()
+    return ['All', ...cats]
+  }, [networks])
+
+  const filteredNetworks = useMemo(
+    () =>
+      networkCategoryFilter === 'All'
+        ? networks
+        : networks.filter((n) => n.category === networkCategoryFilter),
+    [networks, networkCategoryFilter],
+  )
 
   const [bookmarks, setBookmarks] = useState<VideoItem[]>([])
   const [history, setHistory] = useState<VideoItem[]>([])
@@ -119,8 +135,33 @@ export function VideoBrowserPanel({
 
   // Active built-in player state
   const [activeVideo, setActiveVideo] = useState<VideoItem | null>(null)
-  const [playerMode, setPlayerMode] = useState<'direct' | 'embed'>('direct')
+  const [playerMode, setPlayerMode] = useState<'direct' | 'embed' | 'hls'>('direct')
   const [playerError, setPlayerError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (playerMode !== 'hls' || !activeVideo?.hls_url || !hlsVideoRef.current) return
+    const videoEl = hlsVideoRef.current
+    const proxiedSrc = `/api/videos/hls-proxy?url=${encodeURIComponent(activeVideo.hls_url)}`
+    if (Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true, lowLatencyMode: true })
+      hls.loadSource(proxiedSrc)
+      hls.attachMedia(videoEl)
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        videoEl.play().catch(() => {})
+      })
+      hls.on(Hls.Events.ERROR, (_ev, data) => {
+        if (data.fatal) {
+          setPlayerError('HLS broadcast stream interrupted. Click Check & Auto-Heal to refresh.')
+        }
+      })
+      return () => {
+        hls.destroy()
+      }
+    } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+      videoEl.src = proxiedSrc
+      videoEl.play().catch(() => {})
+    }
+  }, [playerMode, activeVideo?.hls_url, activeVideo?.video_uid])
   const [theater, setTheater] = useState(false)
   const [videoNavStack, setVideoNavStack] = useState<
     Array<{ view: VideoView; query: string; video: VideoItem | null }>
@@ -304,9 +345,10 @@ export function VideoBrowserPanel({
   }
 
   const openVideo = async (video: VideoItem) => {
+    const isHls = Boolean(video.hls_url) || video.source === 'hls'
     const isLiveStream = Boolean(video.is_live) || video.duration.toUpperCase() === 'LIVE'
     setActiveVideo(video)
-    setPlayerMode(isLiveStream ? 'embed' : 'direct')
+    setPlayerMode(isHls ? 'hls' : isLiveStream ? 'embed' : 'direct')
     setPlayerError(null)
     setSummaryData(null)
     setSummaryError(null)
@@ -743,10 +785,19 @@ export function VideoBrowserPanel({
           {activeVideo && (
             <section className="overflow-hidden rounded-2xl border border-indigo-400/25 bg-[#101422] shadow-2xl shadow-black/40">
               <div className={`grid gap-0 ${theater ? 'grid-cols-1' : 'lg:grid-cols-3'}`}>
-                {/* Built-in Player (Native Direct Stream or Embed) */}
+                {/* Built-in Player (HLS Broadcast, Direct Stream, or Embed) */}
                 <div className={theater ? 'w-full' : 'lg:col-span-2'}>
                   <div className="relative aspect-video w-full bg-black">
-                    {playerMode === 'direct' ? (
+                    {playerMode === 'hls' && activeVideo.hls_url ? (
+                      <video
+                        ref={hlsVideoRef}
+                        key={`hls-${activeVideo.video_uid}`}
+                        controls
+                        autoPlay
+                        playsInline
+                        className="h-full w-full bg-black"
+                      />
+                    ) : playerMode === 'direct' ? (
                       <>
                         <video
                           key={`direct-${activeVideo.video_uid}`}
@@ -1037,6 +1088,28 @@ export function VideoBrowserPanel({
                 </div>
               )}
 
+              {networks.length > 0 && (
+                <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {networkCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      onClick={() => setNetworkCategoryFilter(cat)}
+                      className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                        networkCategoryFilter === cat
+                          ? 'bg-rose-500 text-white'
+                          : 'border border-white/10 bg-[#151a2b] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {cat} (
+                      {cat === 'All'
+                        ? networks.filter((n) => n.status === 'live').length
+                        : networks.filter((n) => n.category === cat && n.status === 'live').length}
+                      )
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {checkingNetworks && networks.length === 0 ? (
                 <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
                   {Array.from({ length: 8 }).map((_, i) => (
@@ -1048,7 +1121,7 @@ export function VideoBrowserPanel({
                 </div>
               ) : (
                 <div className="grid gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-                  {networks.map((net) => {
+                  {filteredNetworks.map((net) => {
                     const isLive = net.status === 'live' && Boolean(net.video)
                     const isCheckingThis = resolvingNetId === net.id
                     return (

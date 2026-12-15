@@ -122,6 +122,109 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         "match_terms": ["nasa", "iss"],
         "badge_color": "#818cf8",
     },
+    # --- Cycle 1 Expansion (+11 Verified English Satellite & Broadcast Networks) ---
+    {
+        "id": "euronews",
+        "name": "Euronews English",
+        "category": "World News",
+        "handle": "euronews",
+        "fallback_query": "Euronews English live",
+        "match_terms": ["euronews"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "gb_news",
+        "name": "GB News",
+        "category": "UK & Europe",
+        "handle": "GBNewsOnline",
+        "fallback_query": "GB News live stream",
+        "match_terms": ["gb news"],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "cbc_news",
+        "name": "CBC News",
+        "category": "Canada",
+        "handle": "CBCNews",
+        "fallback_query": "CBC News live stream",
+        "match_terms": ["cbc news"],
+        "badge_color": "#f43f5e",
+    },
+    {
+        "id": "abc_aus",
+        "name": "ABC News Australia",
+        "category": "Asia-Pacific",
+        "handle": "NewsOnABC",
+        "fallback_query": "ABC News Australia live",
+        "match_terms": ["abc news"],
+        "badge_color": "#2dd4bf",
+    },
+    {
+        "id": "nhk_world",
+        "name": "NHK World-Japan",
+        "category": "Asia-Pacific",
+        "handle": "NHKWORLDJAPAN",
+        "fallback_query": "NHK World Japan live english",
+        "match_terms": ["nhk"],
+        "hls_urls": [
+            "https://nhkwlive-ojp.akamaized.net/hls/live/2003459/nhkwlive-ojp-en/index.m3u8"
+        ],
+        "badge_color": "#60a5fa",
+    },
+    {
+        "id": "cna_asia",
+        "name": "CNA (Channel NewsAsia)",
+        "category": "Asia-Pacific",
+        "handle": "channelnewsasia",
+        "fallback_query": "CNA live channel news asia",
+        "match_terms": ["cna", "channel newsasia"],
+        "badge_color": "#f87171",
+    },
+    {
+        "id": "trt_world",
+        "name": "TRT World",
+        "category": "World News",
+        "handle": "trtworld",
+        "fallback_query": "TRT World live english",
+        "match_terms": ["trt world"],
+        "badge_color": "#06b6d4",
+    },
+    {
+        "id": "wion",
+        "name": "WION World News",
+        "category": "Asia-Pacific",
+        "handle": "WION",
+        "fallback_query": "WION live english",
+        "match_terms": ["wion"],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "fox_weather",
+        "name": "FOX Weather",
+        "category": "Weather",
+        "handle": "foxweather",
+        "fallback_query": "FOX Weather live stream",
+        "match_terms": ["fox weather"],
+        "badge_color": "#0ea5e9",
+    },
+    {
+        "id": "yahoo_finance",
+        "name": "Yahoo Finance",
+        "category": "Finance",
+        "handle": "YahooFinance",
+        "fallback_query": "Yahoo Finance live stream",
+        "match_terms": ["yahoo finance"],
+        "badge_color": "#a855f7",
+    },
+    {
+        "id": "arirang",
+        "name": "Arirang TV (Korea)",
+        "category": "Asia-Pacific",
+        "handle": "ArirangCoKrArirangNEWS",
+        "fallback_query": "Arirang TV live english",
+        "match_terms": ["arirang"],
+        "badge_color": "#34d399",
+    },
 ]
 
 _CACHE_TTL_SECONDS = 900  # 15 minutes before automatic re-check on list
@@ -161,6 +264,7 @@ def _build_video_payload(
         "video_id": video_id,
         "url": f"https://www.youtube.com/watch?v={video_id}",
         "embed_url": f"https://www.youtube.com/embed/{video_id}?autoplay=1&rel=0&playsinline=1",
+        "hls_url": "",
         "title": title or f"{network['name']} Live",
         "channel": channel or network["name"],
         "thumbnail": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
@@ -169,6 +273,25 @@ def _build_video_payload(
         "views": "",
         "published": "Live Now",
         "description": f"Verified active livestream for {network['name']}.",
+    }
+
+
+def _build_hls_payload(network: dict[str, Any], hls_url: str) -> dict[str, Any]:
+    return {
+        "video_uid": f"hls:{network['id']}",
+        "source": "hls",
+        "video_id": network["id"],
+        "url": hls_url,
+        "embed_url": "",
+        "hls_url": hls_url,
+        "title": f"{network['name']} (Direct Internet Broadcast)",
+        "channel": network["name"],
+        "thumbnail": "",
+        "duration": "LIVE",
+        "is_live": True,
+        "views": "",
+        "published": "Live Broadcast",
+        "description": f"Verified direct HLS internet stream for {network['name']}.",
     }
 
 
@@ -199,6 +322,15 @@ class LiveNetworkManager:
         except Exception:
             pass
 
+    async def check_hls_is_live(self, client: httpx.AsyncClient, hls_url: str) -> bool:
+        if not hls_url:
+            return False
+        try:
+            resp = await client.get(hls_url, timeout=8.0)
+            return resp.status_code == 200 and "#EXTM3U" in resp.text
+        except Exception:
+            return False
+
     async def check_video_is_live(self, client: httpx.AsyncClient, video_id: str) -> tuple[bool, str]:
         if not video_id:
             return False, ""
@@ -214,6 +346,11 @@ class LiveNetworkManager:
     async def _discover_fresh_stream(
         self, client: httpx.AsyncClient, network: dict[str, Any]
     ) -> dict[str, Any] | None:
+        # Stage 0: Direct open-internet HLS (.m3u8) broadcast feeds (if preferred/configured)
+        for hls_url in network.get("hls_urls") or []:
+            if await self.check_hls_is_live(client, hls_url):
+                return _build_hls_payload(network, hls_url)
+
         # Stage 1: Official channel `/live` endpoint (fastest & highest authority)
         handle = network.get("handle")
         if handle:
@@ -285,12 +422,29 @@ class LiveNetworkManager:
         ):
             return {**cached, "healed": False}
 
-        # Verify existing cached video ID first so we know if it went down
-        prev_vid = ((cached or {}).get("video") or {}).get("video_id")
-        if prev_vid:
+        # Verify existing cached video ID / HLS URL first so we know if it went down
+        prev_video = (cached or {}).get("video") or {}
+        prev_hls = prev_video.get("hls_url")
+        prev_vid = prev_video.get("video_id")
+        if prev_hls:
+            if await self.check_hls_is_live(client, str(prev_hls)):
+                entry = {
+                    "id": nid,
+                    "name": network["name"],
+                    "category": network["category"],
+                    "badge_color": network["badge_color"],
+                    "status": "live",
+                    "checked_at": _utc_iso(),
+                    "checked_ts": now,
+                    "video": prev_video,
+                }
+                self._cache[nid] = entry
+                return {**entry, "healed": False}
+            healed = True
+        elif prev_vid and prev_video.get("source") == "youtube":
             still_live, title = await self.check_video_is_live(client, str(prev_vid))
             if still_live:
-                video = dict(cached["video"])
+                video = dict(prev_video)
                 if title:
                     video["title"] = title
                 entry = {
