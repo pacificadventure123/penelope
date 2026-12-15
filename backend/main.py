@@ -23,6 +23,7 @@ from backend.config import (
 )
 from backend.browser.engine import PrivateBrowserEngine
 from backend.browser.vpn import VPNKillSwitchBlockedError, VPNManager
+from backend.cad.engine import CADStudioEngine
 from backend.db import Database
 from backend.google_workspace import tools as gtools
 from backend.google_workspace.auth import GoogleAuthError, GoogleAuthManager
@@ -51,6 +52,7 @@ vpn_manager = VPNManager()
 private_browser = PrivateBrowserEngine(vpn_manager)
 live_networks = LiveNetworkManager()
 desktop_operator = DesktopOperatorEngine(lmstudio, db)
+cad_studio = CADStudioEngine(lmstudio)
 tool_executor = ToolExecutor(db, retriever, memory_store, approvals, google_auth=google_auth)
 
 # Always OFF on startup — user must explicitly flip the toggle in the UI
@@ -1809,6 +1811,104 @@ async def api_operator_approve(req: OperatorApprovalRequest) -> dict[str, Any]:
 async def api_operator_install_uitars() -> dict[str, Any]:
     """Starts local LM Studio download of UI-TARS-1.5-7B (Q4_K_M + mmproj vision projector)."""
     return desktop_operator.start_uitars_install()
+
+
+# ---------- Penelope CAD Studio (Local Prompt-to-3D/2D CAD) ----------
+
+
+class CADGenerateRequest(BaseModel):
+    prompt: str
+    existing_code: str = ""
+    project_id: str | None = None
+    model_key: str = ""
+
+
+class CADRunCodeRequest(BaseModel):
+    code: str
+    project_id: str | None = None
+    title: str = "Custom CAD Model"
+    prompt: str = ""
+
+
+@app.get("/api/cad/templates")
+async def api_cad_templates() -> list[dict[str, str]]:
+    return cad_studio.list_templates()
+
+
+@app.get("/api/cad/projects")
+async def api_cad_list_projects() -> list[dict[str, Any]]:
+    return cad_studio.list_projects()
+
+
+@app.get("/api/cad/projects/{project_id}")
+async def api_cad_get_project(project_id: str) -> dict[str, Any]:
+    try:
+        return cad_studio.get_project(project_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/cad/projects/{project_id}")
+async def api_cad_delete_project(project_id: str) -> dict[str, Any]:
+    return cad_studio.delete_project(project_id)
+
+
+@app.post("/api/cad/templates/{template_id}")
+async def api_cad_from_template(template_id: str) -> dict[str, Any]:
+    try:
+        return await cad_studio.build_from_template(template_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/cad/generate")
+async def api_cad_generate(req: CADGenerateRequest) -> dict[str, Any]:
+    try:
+        return await cad_studio.generate_from_prompt(
+            prompt=req.prompt,
+            existing_code=req.existing_code,
+            project_id=req.project_id,
+            model_key=req.model_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"CAD generation failed: {exc}") from exc
+
+
+@app.post("/api/cad/run-code")
+async def api_cad_run_code(req: CADRunCodeRequest) -> dict[str, Any]:
+    try:
+        return await cad_studio.run_code(
+            code=req.code,
+            project_id=req.project_id,
+            title=req.title,
+            prompt=req.prompt,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"CAD script error: {exc}") from exc
+
+
+@app.get("/api/cad/projects/{project_id}/export/{fmt}")
+async def api_cad_export(project_id: str, fmt: str) -> Response:
+    try:
+        data, mime, filename = cad_studio.get_export_file(project_id, fmt)
+        return Response(
+            content=data,
+            media_type=mime,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store, max-age=0",
+            },
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------- Audit Log ----------

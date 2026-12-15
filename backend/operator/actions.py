@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import re
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import pyautogui
 
@@ -191,6 +192,7 @@ def execute_desktop_action(
     overlay: DesktopOverlayHUD | None = None,
     show_overlay: bool = True,
     dry_run: bool = False,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """
     Executes one desktop action (or highlights it only when dry_run=True).
@@ -353,5 +355,102 @@ def execute_desktop_action(
         secs = max(0.2, min(float(plan.get("seconds") or 1.2), 5.0))
         time.sleep(secs)
         return {"ok": True, "action": action, "detail": f"Waited {secs:.1f}s"}
+
+    if action == "draw_strokes":
+        strokes = plan.get("strokes") or []
+        if not isinstance(strokes, list) or not strokes:
+            return {"ok": False, "detail": "No strokes provided for draw_strokes."}
+        coord_space = str(plan.get("coord_space") or "vlm").lower()
+
+        def _map_pt(px_val: float, py_val: float) -> tuple[int, int]:
+            rx, ry, _ = resolve_action_target(
+                {"x": px_val, "y": py_val, "coord_space": coord_space}, snapshot
+            )
+            return (rx or snapshot.monitor_left + 100), (ry or snapshot.monitor_top + 100)
+
+        def _trace_points(pts: list[tuple[int, int]]) -> None:
+            if len(pts) < 2:
+                return
+            x0, y0 = pts[0]
+            pyautogui.moveTo(x0, y0, duration=0.05)
+            pyautogui.mouseDown(button="left")
+            try:
+                for x1, y1 in pts[1:]:
+                    if should_cancel and should_cancel():
+                        break
+                    pyautogui.moveTo(x1, y1, duration=0.015)
+            finally:
+                pyautogui.mouseUp(button="left")
+            time.sleep(0.03)
+
+        drawn = 0
+        for stroke in strokes[:60]:
+            if should_cancel and should_cancel():
+                break
+            if not isinstance(stroke, dict):
+                continue
+
+            # Optional color pick by UIA element_id or toolbar name (e.g. "Red", "Blue", "Black")
+            color_el_id = stroke.get("color_element_id")
+            color_name = str(stroke.get("color_name") or "").strip().lower()
+            if color_el_id is not None:
+                cx, cy, _ = resolve_action_target({"element_id": color_el_id}, snapshot)
+                if cx is not None and cy is not None:
+                    pyautogui.click(cx, cy)
+                    time.sleep(0.06)
+            elif color_name:
+                match_el = next(
+                    (e for e in snapshot.elements if e.name.strip().lower() == color_name),
+                    None,
+                )
+                if match_el:
+                    pyautogui.click(match_el.cx, match_el.cy)
+                    time.sleep(0.06)
+
+            stype = str(stroke.get("type") or "polyline").lower()
+            pts: list[tuple[int, int]] = []
+            if stype == "polyline":
+                raw_pts = stroke.get("points") or []
+                for p in raw_pts:
+                    if isinstance(p, (list, tuple)) and len(p) >= 2:
+                        pts.append(_map_pt(float(p[0]), float(p[1])))
+                if bool(stroke.get("closed")) and len(pts) >= 3:
+                    pts.append(pts[0])
+            elif stype == "line":
+                pts = [
+                    _map_pt(float(stroke.get("x1", 0)), float(stroke.get("y1", 0))),
+                    _map_pt(float(stroke.get("x2", 0)), float(stroke.get("y2", 0))),
+                ]
+            elif stype == "rect":
+                rx0 = float(stroke.get("x", 0))
+                ry0 = float(stroke.get("y", 0))
+                rw = float(stroke.get("w", 80))
+                rh = float(stroke.get("h", 50))
+                p1 = _map_pt(rx0, ry0)
+                p2 = _map_pt(rx0 + rw, ry0)
+                p3 = _map_pt(rx0 + rw, ry0 + rh)
+                p4 = _map_pt(rx0, ry0 + rh)
+                pts = [p1, p2, p3, p4, p1]
+            elif stype in {"circle", "ellipse", "arc"}:
+                cx_v = float(stroke.get("cx", 400))
+                cy_v = float(stroke.get("cy", 400))
+                rx_v = float(stroke.get("rx", stroke.get("r", 40)))
+                ry_v = float(stroke.get("ry", stroke.get("r", 40)))
+                start_deg = float(stroke.get("start_deg", 0))
+                end_deg = float(stroke.get("end_deg", 360))
+                segs = max(12, min(int(stroke.get("segments", 28)), 48))
+                for i in range(segs + 1):
+                    ang = math.radians(start_deg + (end_deg - start_deg) * (i / segs))
+                    pts.append(_map_pt(cx_v + rx_v * math.cos(ang), cy_v + ry_v * math.sin(ang)))
+
+            if len(pts) >= 2:
+                _trace_points(pts)
+                drawn += 1
+
+        return {
+            "ok": drawn > 0,
+            "action": action,
+            "detail": f"Drew {drawn} stroke(s) smoothly on canvas",
+        }
 
     return {"ok": False, "detail": f"Unsupported action '{action}'"}

@@ -2,6 +2,8 @@ import type {
   Attachment,
   AuditEntry,
   BrowserPageResponse,
+  CADProject,
+  CADTemplate,
   ChatMessage,
   Conversation,
   GoogleStatus,
@@ -465,6 +467,46 @@ export const api = {
   installUiTars: () =>
     jsonFetch<OperatorStatus['uitars_install']>('/api/operator/ui-tars/install', {
       method: 'POST',
+    }),
+
+  // Penelope CAD Studio (Local Prompt-to-3D/2D CAD)
+  listCadTemplates: () => jsonFetch<CADTemplate[]>('/api/cad/templates'),
+
+  listCadProjects: () => jsonFetch<CADProject[]>('/api/cad/projects'),
+
+  getCadProject: (id: string) =>
+    jsonFetch<CADProject>(`/api/cad/projects/${encodeURIComponent(id)}`),
+
+  deleteCadProject: (id: string) =>
+    jsonFetch<{ ok: boolean; id: string }>(`/api/cad/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  buildCadTemplate: (templateId: string) =>
+    jsonFetch<CADProject>(`/api/cad/templates/${encodeURIComponent(templateId)}`, {
+      method: 'POST',
+    }),
+
+  generateCadFromPrompt: (payload: {
+    prompt: string
+    existing_code?: string
+    project_id?: string | null
+    model_key?: string
+  }) =>
+    jsonFetch<CADProject>('/api/cad/generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  runCadCode: (payload: {
+    code: string
+    project_id?: string | null
+    title?: string
+    prompt?: string
+  }) =>
+    jsonFetch<CADProject>('/api/cad/run-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 }
 

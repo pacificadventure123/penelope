@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, streamChat } from './api'
+import { CadStudioPanel } from './components/CadStudioPanel'
 import { ChatView, type StreamingDraft } from './components/ChatView'
 import { DesktopOperatorPanel } from './components/DesktopOperatorPanel'
 import { FloatingVideoPip, type FloatingPipPayload } from './components/FloatingVideoPip'
@@ -394,6 +395,9 @@ export default function App() {
             />
           )}
           {activeTab === 'pilot' && <DesktopOperatorPanel />}
+          {activeTab === 'cad' && (
+            <CadStudioPanel installedModels={status?.lmstudio.installed_models || []} />
+          )}
           {activeTab === 'browser' && (
             <PrivateBrowserPanel
               onPopOutPip={(payload) => setFloatingPip(payload)}

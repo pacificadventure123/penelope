@@ -25,6 +25,10 @@ dependencies = [
     "h2>=4.4.1",
     "pyautogui>=0.9.54",
     "uiautomation>=2.0.29",
+    "trimesh>=5.2.5",
+    "manifold3d>=4.0.0",
+    "ezdxf>=1.4.5",
+    "shapely>=2.2.0",
 ]
 
 [project.optional-dependencies]

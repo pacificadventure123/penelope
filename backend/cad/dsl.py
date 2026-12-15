@@ -1,0 +1,684 @@
+from __future__ import annotations
+
+import ast
+import io
+import math
+from dataclasses import dataclass
+from typing import Any
+
+import ezdxf
+import manifold3d as mf
+import numpy as np
+import trimesh
+
+
+class CADSecurityError(RuntimeError):
+    """Raised if a generated CAD script attempts unsafe operations."""
+
+
+class CADExecutionError(RuntimeError):
+    """Raised when a CAD script fails to produce valid geometry."""
+
+
+class Solid:
+    """
+    Wrapper around manifold3d.Manifold providing intuitive parametric CAD operations,
+    method chaining, and +, -, & boolean CSG operators (all units in millimeters).
+    """
+
+    def __init__(self, manifold: mf.Manifold) -> None:
+        self._m = manifold
+
+    def translate(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> "Solid":
+        return Solid(self._m.translate((float(x), float(y), float(z))))
+
+    def rotate(self, rx: float = 0.0, ry: float = 0.0, rz: float = 0.0) -> "Solid":
+        return Solid(self._m.rotate((float(rx), float(ry), float(rz))))
+
+    def scale(self, sx: float, sy: float | None = None, sz: float | None = None) -> "Solid":
+        if sy is None:
+            sy = sx
+        if sz is None:
+            sz = sx
+        return Solid(self._m.scale((float(sx), float(sy), float(sz))))
+
+    def mirror(self, nx: float = 1.0, ny: float = 0.0, nz: float = 0.0) -> "Solid":
+        return Solid(self._m.mirror((float(nx), float(ny), float(nz))))
+
+    def union(self, *others: "Solid") -> "Solid":
+        m = self._m
+        for o in others:
+            if isinstance(o, Solid):
+                m = m + o._m
+        return Solid(m)
+
+    def cut(self, *others: "Solid") -> "Solid":
+        m = self._m
+        for o in others:
+            if isinstance(o, Solid):
+                m = m - o._m
+        return Solid(m)
+
+    def intersect(self, *others: "Solid") -> "Solid":
+        m = self._m
+        for o in others:
+            if isinstance(o, Solid):
+                m = m ^ o._m
+        return Solid(m)
+
+    def __add__(self, other: "Solid") -> "Solid":
+        return Solid(self._m + other._m)
+
+    def __sub__(self, other: "Solid") -> "Solid":
+        return Solid(self._m - other._m)
+
+    def __and__(self, other: "Solid") -> "Solid":
+        return Solid(self._m ^ other._m)
+
+    def to_trimesh(self) -> trimesh.Trimesh:
+        mesh = self._m.to_mesh()
+        verts = np.asarray(mesh.vert_properties[:, :3], dtype=np.float64)
+        faces = np.asarray(mesh.tri_verts, dtype=np.int64)
+        if len(verts) == 0 or len(faces) == 0:
+            raise CADExecutionError("Resulting 3D solid is empty (0 triangles).")
+        return trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+
+
+class PenelopeCAD:
+    """
+    Parametric 3D solid + 2D engineering drawing DSL for Penelope CAD Studio.
+    All dimensions are in millimeters (mm). Z is up.
+    """
+
+    def __init__(self) -> None:
+        self._result: Solid | None = None
+        self._parts: list[Solid] = []
+        self._entities_2d: list[dict[str, Any]] = []
+        self._title: str = "Penelope CAD Model"
+
+    def set_title(self, title: str) -> None:
+        self._title = str(title).strip()[:80] or self._title
+
+    def set_result(self, solid: Solid) -> Solid:
+        if not isinstance(solid, Solid):
+            raise CADExecutionError("set_result() expects a Solid object.")
+        self._result = solid
+        return solid
+
+    def add(self, solid: Solid) -> Solid:
+        if isinstance(solid, Solid):
+            self._parts.append(solid)
+        return solid
+
+    # --- 3D Primitives ---
+
+    def box(self, w: float, d: float, h: float, center: bool = True) -> Solid:
+        return Solid(mf.Manifold.cube((float(w), float(d), float(h)), center=bool(center)))
+
+    def rounded_box(
+        self,
+        w: float,
+        d: float,
+        h: float,
+        r: float = 3.0,
+        segments: int = 16,
+        center: bool = True,
+    ) -> Solid:
+        w, d, h = float(w), float(d), float(h)
+        rad = max(0.1, min(float(r), min(w, d) / 2.0 - 0.05))
+        pts: list[tuple[float, float]] = []
+        hw, hd = w / 2.0, d / 2.0
+        corners = [
+            (hw - rad, hd - rad, 0.0, math.pi / 2.0),
+            (-hw + rad, hd - rad, math.pi / 2.0, math.pi),
+            (-hw + rad, -hd + rad, math.pi, 1.5 * math.pi),
+            (hw - rad, -hd + rad, 1.5 * math.pi, 2.0 * math.pi),
+        ]
+        per_c = max(4, segments // 4)
+        for cx, cy, a0, a1 in corners:
+            for i in range(per_c + 1):
+                a = a0 + (a1 - a0) * (i / per_c)
+                pts.append((cx + rad * math.cos(a), cy + rad * math.sin(a)))
+        cs = mf.CrossSection([pts])
+        sol = Solid(mf.Manifold.extrude(cs, h))
+        if center:
+            sol = sol.translate(0.0, 0.0, -h / 2.0)
+        return sol
+
+    def cylinder(
+        self,
+        radius: float | None = None,
+        height: float = 10.0,
+        *,
+        r: float | None = None,
+        d: float | None = None,
+        h: float | None = None,
+        segments: int = 48,
+        center: bool = True,
+    ) -> Solid:
+        rad = radius if radius is not None else (r if r is not None else (d / 2.0 if d is not None else 5.0))
+        ht = h if h is not None else height
+        return Solid(
+            mf.Manifold.cylinder(
+                float(ht),
+                float(rad),
+                float(rad),
+                max(12, int(segments)),
+                bool(center),
+            )
+        )
+
+    def cone(
+        self,
+        r1: float,
+        r2: float,
+        height: float,
+        segments: int = 48,
+        center: bool = True,
+    ) -> Solid:
+        return Solid(
+            mf.Manifold.cylinder(
+                float(height),
+                float(r1),
+                float(r2),
+                max(12, int(segments)),
+                bool(center),
+            )
+        )
+
+    def sphere(self, radius: float | None = None, *, r: float | None = None, segments: int = 36) -> Solid:
+        rad = radius if radius is not None else (r if r is not None else 10.0)
+        return Solid(mf.Manifold.sphere(float(rad), max(12, int(segments))))
+
+    def torus(
+        self,
+        major_r: float,
+        minor_r: float,
+        major_seg: int = 48,
+        minor_seg: int = 24,
+    ) -> Solid:
+        pts: list[tuple[float, float]] = []
+        ms = max(8, int(minor_seg))
+        for i in range(ms):
+            ang = 2.0 * math.pi * (i / ms)
+            pts.append((float(major_r) + float(minor_r) * math.cos(ang), float(minor_r) * math.sin(ang)))
+        cs = mf.CrossSection([pts])
+        return Solid(mf.Manifold.revolve(cs, max(16, int(major_seg))))
+
+    def extrude_polygon(
+        self,
+        points: list[tuple[float, float]] | list[list[float]],
+        height: float,
+        center: bool = False,
+    ) -> Solid:
+        pts = [(float(p[0]), float(p[1])) for p in points]
+        if len(pts) < 3:
+            raise CADExecutionError("extrude_polygon requires at least 3 2D points.")
+        # Ensure counter-clockwise winding for manifold3d CrossSection
+        area2 = sum(
+            pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
+            for i in range(len(pts))
+        )
+        if area2 < 0:
+            pts.reverse()
+        cs = mf.CrossSection([pts])
+        sol = Solid(mf.Manifold.extrude(cs, float(height)))
+        if center:
+            sol = sol.translate(0.0, 0.0, -float(height) / 2.0)
+        return sol
+
+    def gear(
+        self,
+        teeth: int = 20,
+        module: float = 2.0,
+        thickness: float = 8.0,
+        bore_r: float = 4.0,
+    ) -> Solid:
+        t = max(6, int(teeth))
+        m = float(module)
+        pitch_r = (m * t) / 2.0
+        outer_r = pitch_r + m
+        root_r = max(1.0, pitch_r - 1.25 * m)
+        pts: list[tuple[float, float]] = []
+        step = (2.0 * math.pi) / t
+        for i in range(t):
+            a0 = i * step
+            pts.append((root_r * math.cos(a0), root_r * math.sin(a0)))
+            pts.append((outer_r * math.cos(a0 + step * 0.22), outer_r * math.sin(a0 + step * 0.22)))
+            pts.append((outer_r * math.cos(a0 + step * 0.48), outer_r * math.sin(a0 + step * 0.48)))
+            pts.append((root_r * math.cos(a0 + step * 0.70), root_r * math.sin(a0 + step * 0.70)))
+        body = self.extrude_polygon(pts, float(thickness), center=True)
+        if bore_r and bore_r > 0:
+            body = body - self.cylinder(radius=float(bore_r), height=float(thickness) + 4.0, center=True)
+        return body
+
+    # --- Functional Transforms & Booleans ---
+
+    def union(self, *solids: Solid) -> Solid:
+        flat: list[Solid] = []
+        for s in solids:
+            if isinstance(s, (list, tuple)):
+                flat.extend([x for x in s if isinstance(x, Solid)])
+            elif isinstance(s, Solid):
+                flat.append(s)
+        if not flat:
+            raise CADExecutionError("union() received no solids.")
+        return Solid(mf.Manifold.batch_boolean([s._m for s in flat], mf.OpType.Add))
+
+    def cut(self, base: Solid, *cutters: Solid) -> Solid:
+        res = base
+        for c in cutters:
+            if isinstance(c, (list, tuple)):
+                for sub in c:
+                    if isinstance(sub, Solid):
+                        res = res - sub
+            elif isinstance(c, Solid):
+                res = res - c
+        return res
+
+    def intersect(self, a: Solid, b: Solid) -> Solid:
+        return a & b
+
+    def translate(self, s: Solid, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> Solid:
+        return s.translate(x, y, z)
+
+    def rotate(self, s: Solid, rx: float = 0.0, ry: float = 0.0, rz: float = 0.0) -> Solid:
+        return s.rotate(rx, ry, rz)
+
+    def scale(self, s: Solid, sx: float, sy: float | None = None, sz: float | None = None) -> Solid:
+        return s.scale(sx, sy, sz)
+
+    def mirror(self, s: Solid, nx: float = 1.0, ny: float = 0.0, nz: float = 0.0) -> Solid:
+        return s.mirror(nx, ny, nz)
+
+    # --- 2D CAD Drawing Primitives ---
+
+    def line2d(self, x1: float, y1: float, x2: float, y2: float, layer: str = "OUTLINE") -> None:
+        self._entities_2d.append(
+            {"type": "line", "x1": float(x1), "y1": float(y1), "x2": float(x2), "y2": float(y2), "layer": layer}
+        )
+
+    def rect2d(self, x: float, y: float, w: float, h: float, layer: str = "OUTLINE") -> None:
+        x, y, w, h = float(x), float(y), float(w), float(h)
+        self.polyline2d([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], closed=True, layer=layer)
+
+    def circle2d(self, cx: float, cy: float, r: float, layer: str = "OUTLINE") -> None:
+        self._entities_2d.append(
+            {"type": "circle", "cx": float(cx), "cy": float(cy), "r": float(r), "layer": layer}
+        )
+
+    def arc2d(
+        self, cx: float, cy: float, r: float, start_deg: float, end_deg: float, layer: str = "OUTLINE"
+    ) -> None:
+        self._entities_2d.append(
+            {
+                "type": "arc",
+                "cx": float(cx),
+                "cy": float(cy),
+                "r": float(r),
+                "start_deg": float(start_deg),
+                "end_deg": float(end_deg),
+                "layer": layer,
+            }
+        )
+
+    def polyline2d(
+        self, points: list[tuple[float, float]] | list[list[float]], closed: bool = False, layer: str = "OUTLINE"
+    ) -> None:
+        pts = [(float(p[0]), float(p[1])) for p in points]
+        if len(pts) >= 2:
+            self._entities_2d.append({"type": "polyline", "points": pts, "closed": bool(closed), "layer": layer})
+
+    def text2d(self, x: float, y: float, text: str, height: float = 4.0, layer: str = "NOTES") -> None:
+        self._entities_2d.append(
+            {"type": "text", "x": float(x), "y": float(y), "text": str(text), "height": float(height), "layer": layer}
+        )
+
+
+def _validate_cad_ast(code: str) -> None:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        raise CADExecutionError(f"Syntax error in CAD script (line {exc.lineno}): {exc.msg}") from exc
+
+    banned_calls = {"eval", "exec", "compile", "open", "__import__", "input", "breakpoint"}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            raise CADSecurityError(
+                "Imports are disabled inside CAD sandbox — use pre-loaded `cad` and `math` directly."
+            )
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            raise CADSecurityError(f"Dunder attribute access '{node.attr}' is not allowed in CAD scripts.")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if node.func.id in banned_calls:
+                raise CADSecurityError(f"Call to '{node.func.id}' is not allowed in CAD scripts.")
+
+
+def _extract_feature_edges(mesh: trimesh.Trimesh, max_edges: int = 1600) -> np.ndarray:
+    """Returns sharp/silhouette 3D edge segments (N, 2, 3) for crisp orthographic blueprint drawings."""
+    try:
+        adj = mesh.face_adjacency
+        angles = mesh.face_adjacency_angles
+        edges = mesh.face_adjacency_edges
+        sharp_mask = angles > math.radians(16.0)
+        sharp_edges = edges[sharp_mask]
+        if len(sharp_edges) == 0:
+            sharp_edges = mesh.edges_unique
+        if len(sharp_edges) > max_edges:
+            step = max(1, len(sharp_edges) // max_edges)
+            sharp_edges = sharp_edges[::step][:max_edges]
+        return mesh.vertices[sharp_edges]
+    except Exception:
+        edges = mesh.edges_unique[:max_edges]
+        return mesh.vertices[edges]
+
+
+def _build_orthographic_blueprint(
+    mesh: trimesh.Trimesh | None,
+    entities_2d: list[dict[str, Any]],
+    title: str,
+) -> tuple[str, bytes]:
+    """
+    Generates BOTH:
+      1. A crisp engineering SVG blueprint (Top / Front / Side orthographic views + mm dimensions)
+      2. A real AutoCAD DXF (.dxf) 2D technical drawing ready for Fusion 360 / AutoCAD / FreeCAD / Laser
+    """
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    doc.layers.add("OUTLINE", color=7)
+    doc.layers.add("DIMENSIONS", color=3)
+    doc.layers.add("NOTES", color=5)
+
+    svg_parts: list[str] = [
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" width="1000" height="540">',
+        '<defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">'
+        '<path d="M 20 0 L 0 0 0 20" fill="none" stroke="#1e293b" stroke-width="0.6"/></pattern></defs>',
+        '<rect width="1000" height="540" fill="#09111f"/>',
+        '<rect width="1000" height="540" fill="url(#grid)"/>',
+        '<rect x="12" y="12" width="976" height="516" fill="none" stroke="#38bdf8" stroke-width="1.4" opacity="0.65"/>',
+        f'<text x="28" y="38" fill="#e2e8f0" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">'
+        f'PENELOPE CAD BLUEPRINT — {title.replace("<", "").replace(">", "")}</text>',
+    ]
+
+    if mesh is not None:
+        bmin, bmax = mesh.bounds
+        size = bmax - bmin
+        w_mm, d_mm, h_mm = float(size[0]), float(size[1]), float(size[2])
+        segs = _extract_feature_edges(mesh)
+
+        # Normalize orthographic view boxes: Top (XY), Front (XZ), Side (YZ)
+        views = [
+            ("TOP VIEW (X × Y)", 0, 1, False, (30, 56, 300, 390), w_mm, d_mm, 0.0, 0.0),
+            ("FRONT VIEW (X × Z)", 0, 2, True, (350, 56, 300, 390), w_mm, h_mm, w_mm + 30.0, 0.0),
+            ("SIDE VIEW (Y × Z)", 1, 2, True, (670, 56, 300, 390), d_mm, h_mm, (w_mm + 30.0) * 2.0, 0.0),
+        ]
+
+        svg_parts.append(
+            f'<text x="972" y="38" text-anchor="end" fill="#38bdf8" font-family="Consolas, monospace" font-size="12">'
+            f'BOUNDING BOX: {w_mm:.1f} × {d_mm:.1f} × {h_mm:.1f} mm</text>'
+        )
+
+        for label, ax_u, ax_v, flip_v, (bx, by, bw, bh), dim_u, dim_v, dxf_ox, dxf_oy in views:
+            svg_parts.append(
+                f'<rect x="{bx}" y="{by}" width="{bw}" height="{bh}" fill="#0c172a" stroke="#1e3a5f" stroke-width="1"/>'
+            )
+            svg_parts.append(
+                f'<text x="{bx + 10}" y="{by + 20}" fill="#7dd3fc" font-family="Consolas, monospace" font-size="11" font-weight="700">{label}</text>'
+            )
+
+            umin, umax = float(bmin[ax_u]), float(bmax[ax_u])
+            vmin, vmax = float(bmin[ax_v]), float(bmax[ax_v])
+            du = max(1e-3, umax - umin)
+            dv = max(1e-3, vmax - vmin)
+
+            pad = 42.0
+            scale = min((bw - 2 * pad) / du, (bh - 2 * pad - 24) / dv)
+            cx_box = bx + bw / 2.0
+            cy_box = by + 16 + bh / 2.0
+            umid = (umin + umax) / 2.0
+            vmid = (vmin + vmax) / 2.0
+
+            path_cmds: list[str] = []
+            for p0, p1 in segs:
+                u0, v0 = float(p0[ax_u]), float(p0[ax_v])
+                u1, v1 = float(p1[ax_u]), float(p1[ax_v])
+                # Skip degenerate zero-length projected edges
+                if abs(u1 - u0) < 1e-4 and abs(v1 - v0) < 1e-4:
+                    continue
+                sx0 = cx_box + (u0 - umid) * scale
+                sx1 = cx_box + (u1 - umid) * scale
+                sy0 = cy_box + (-(v0 - vmid) if flip_v else (v0 - vmid)) * scale
+                sy1 = cy_box + (-(v1 - vmid) if flip_v else (v1 - vmid)) * scale
+                path_cmds.append(f"M{sx0:.1f},{sy0:.1f}L{sx1:.1f},{sy1:.1f}")
+
+                # Add real mm segment to DXF
+                msp.add_line(
+                    (dxf_ox + (u0 - umin), dxf_oy + (v0 - vmin)),
+                    (dxf_ox + (u1 - umin), dxf_oy + (v1 - vmin)),
+                    dxfattribs={"layer": "OUTLINE"},
+                )
+
+            if path_cmds:
+                svg_parts.append(
+                    f'<path d="{" ".join(path_cmds)}" fill="none" stroke="#38bdf8" stroke-width="1.15" stroke-linecap="round"/>'
+                )
+
+            # Dimension annotations
+            pw = du * scale
+            ph = dv * scale
+            x_left = cx_box - pw / 2.0
+            x_right = cx_box + pw / 2.0
+            y_bot = cy_box + ph / 2.0 + 18.0
+            svg_parts.append(
+                f'<line x1="{x_left:.1f}" y1="{y_bot:.1f}" x2="{x_right:.1f}" y2="{y_bot:.1f}" stroke="#10b981" stroke-width="1"/>'
+                f'<text x="{cx_box:.1f}" y="{y_bot + 13:.1f}" text-anchor="middle" fill="#34d399" font-family="Consolas, monospace" font-size="10.5">{dim_u:.1f} mm</text>'
+            )
+            svg_parts.append(
+                f'<text x="{bx + bw - 10}" y="{by + bh - 10}" text-anchor="end" fill="#94a3b8" font-family="Consolas, monospace" font-size="10">H: {dim_v:.1f} mm</text>'
+            )
+            msp.add_text(
+                f"{label} ({dim_u:.1f} x {dim_v:.1f} mm)",
+                dxfattribs={"layer": "NOTES", "height": max(2.5, dim_u * 0.04)},
+            ).set_placement((dxf_ox, dxf_oy - max(6.0, dim_v * 0.12)))
+
+        svg_parts.append(
+            f'<text x="28" y="490" fill="#94a3b8" font-family="Consolas, monospace" font-size="11">'
+            f'UNITS: MILLIMETERS (mm) · TRIANGLES: {len(mesh.faces):,} · WATERTIGHT: {"YES (3D PRINT READY)" if mesh.is_watertight else "CHECK"} · '
+            f'VOLUME: {abs(float(mesh.volume)) / 1000.0:.2f} cm³</text>'
+        )
+
+    # Also render any explicit 2D entities into DXF (and into SVG if pure 2D mode)
+    if entities_2d:
+        for ent in entities_2d:
+            et = ent["type"]
+            layer = ent.get("layer", "OUTLINE")
+            if et == "line":
+                msp.add_line((ent["x1"], ent["y1"]), (ent["x2"], ent["y2"]), dxfattribs={"layer": layer})
+            elif et == "circle":
+                msp.add_circle((ent["cx"], ent["cy"]), ent["r"], dxfattribs={"layer": layer})
+            elif et == "arc":
+                msp.add_arc((ent["cx"], ent["cy"]), ent["r"], ent["start_deg"], ent["end_deg"], dxfattribs={"layer": layer})
+            elif et == "polyline":
+                msp.add_lwpolyline(ent["points"], close=bool(ent.get("closed")), dxfattribs={"layer": layer})
+            elif et == "text":
+                msp.add_text(ent["text"], dxfattribs={"layer": layer, "height": ent["height"]}).set_placement(
+                    (ent["x"], ent["y"])
+                )
+
+        if mesh is None:
+            # Render pure 2D drawing centered inside SVG viewport
+            xs: list[float] = []
+            ys: list[float] = []
+            for ent in entities_2d:
+                if ent["type"] == "line":
+                    xs.extend([ent["x1"], ent["x2"]])
+                    ys.extend([ent["y1"], ent["y2"]])
+                elif ent["type"] in {"circle", "arc"}:
+                    xs.extend([ent["cx"] - ent["r"], ent["cx"] + ent["r"]])
+                    ys.extend([ent["cy"] - ent["r"], ent["cy"] + ent["r"]])
+                elif ent["type"] == "polyline":
+                    for px, py in ent["points"]:
+                        xs.append(px)
+                        ys.append(py)
+            if xs and ys:
+                xmin, xmax = min(xs), max(xs)
+                ymin, ymax = min(ys), max(ys)
+                du = max(1e-3, xmax - xmin)
+                dv = max(1e-3, ymax - ymin)
+                scale = min(840.0 / du, 380.0 / dv)
+                cx_box, cy_box = 500.0, 275.0
+                umid, vmid = (xmin + xmax) / 2.0, (ymin + ymax) / 2.0
+                for ent in entities_2d:
+                    et = ent["type"]
+                    if et == "line":
+                        x1 = cx_box + (ent["x1"] - umid) * scale
+                        y1 = cy_box - (ent["y1"] - vmid) * scale
+                        x2 = cx_box + (ent["x2"] - umid) * scale
+                        y2 = cy_box - (ent["y2"] - vmid) * scale
+                        svg_parts.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#38bdf8" stroke-width="1.6"/>')
+                    elif et == "circle":
+                        cx = cx_box + (ent["cx"] - umid) * scale
+                        cy = cy_box - (ent["cy"] - vmid) * scale
+                        r = ent["r"] * scale
+                        svg_parts.append(f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="none" stroke="#38bdf8" stroke-width="1.6"/>')
+                    elif et == "polyline":
+                        pts_s = " ".join(
+                            f"{cx_box + (px - umid) * scale:.1f},{cy_box - (py - vmid) * scale:.1f}"
+                            for px, py in ent["points"]
+                        )
+                        tag = "polygon" if ent.get("closed") else "polyline"
+                        svg_parts.append(f'<{tag} points="{pts_s}" fill="none" stroke="#38bdf8" stroke-width="1.6"/>')
+                svg_parts.append(
+                    f'<text x="28" y="496" fill="#34d399" font-family="Consolas, monospace" font-size="11.5">'
+                    f'2D CAD DRAWING · EXTENTS: {du:.1f} × {dv:.1f} mm · {len(entities_2d)} ENTITIES</text>'
+                )
+
+    svg_parts.append("</svg>")
+    svg_text = "\n".join(svg_parts)
+
+    dxf_stream = io.StringIO()
+    doc.write(dxf_stream)
+    dxf_bytes = dxf_stream.getvalue().encode("utf-8")
+    return svg_text, dxf_bytes
+
+
+@dataclass
+class CADBuildArtifact:
+    title: str
+    stl_bytes: bytes | None
+    obj_bytes: bytes | None
+    dxf_bytes: bytes
+    blueprint_svg: str
+    stats: dict[str, Any]
+
+
+def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") -> CADBuildArtifact:
+    """Safely executes a parametric PenelopeCAD script and builds STL, OBJ, DXF, and SVG Blueprint."""
+    _validate_cad_ast(code)
+    cad = PenelopeCAD()
+    cad.set_title(fallback_title)
+
+    safe_builtins = {
+        "abs": abs,
+        "min": min,
+        "max": max,
+        "sum": sum,
+        "round": round,
+        "range": range,
+        "len": len,
+        "enumerate": enumerate,
+        "zip": zip,
+        "float": float,
+        "int": int,
+        "bool": bool,
+        "str": str,
+        "list": list,
+        "tuple": tuple,
+        "dict": dict,
+        "set": set,
+        "sorted": sorted,
+        "reversed": reversed,
+        "pow": pow,
+    }
+    env: dict[str, Any] = {
+        "__builtins__": safe_builtins,
+        "cad": cad,
+        "math": math,
+        "pi": math.pi,
+        "sin": math.sin,
+        "cos": math.cos,
+        "tan": math.tan,
+        "sqrt": math.sqrt,
+        "radians": math.radians,
+        "degrees": math.degrees,
+    }
+
+    try:
+        exec(compile(code, "<penelope_cad>", "exec"), env, env)
+    except CADSecurityError:
+        raise
+    except Exception as exc:
+        raise CADExecutionError(f"{type(exc).__name__}: {exc}") from exc
+
+    solid: Solid | None = cad._result
+    if solid is None and isinstance(env.get("result"), Solid):
+        solid = env["result"]
+    if solid is None and cad._parts:
+        solid = cad.union(*cad._parts)
+
+    if solid is None and not cad._entities_2d:
+        raise CADExecutionError(
+            "CAD script did not produce a 3D solid or 2D drawing. Call `cad.set_result(solid)` or assign `result = solid`."
+        )
+
+    mesh: trimesh.Trimesh | None = None
+    stl_bytes: bytes | None = None
+    obj_bytes: bytes | None = None
+    stats: dict[str, Any] = {
+        "has_3d": False,
+        "has_2d": len(cad._entities_2d) > 0,
+        "entities_2d": len(cad._entities_2d),
+        "width_mm": 0.0,
+        "depth_mm": 0.0,
+        "height_mm": 0.0,
+        "triangles": 0,
+        "vertices": 0,
+        "volume_cm3": 0.0,
+        "watertight": False,
+    }
+
+    if solid is not None:
+        mesh = solid.to_trimesh()
+        # Rest cleanly on Z=0 build plate for 3D printing & Three.js viewport
+        bmin = mesh.bounds[0]
+        cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
+        cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
+        mesh.apply_translation([-cx, -cy, -float(bmin[2])])
+
+        stl_bytes = bytes(mesh.export(file_type="stl"))
+        obj_raw = mesh.export(file_type="obj")
+        obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+
+        size = mesh.bounds[1] - mesh.bounds[0]
+        stats.update(
+            {
+                "has_3d": True,
+                "width_mm": round(float(size[0]), 2),
+                "depth_mm": round(float(size[1]), 2),
+                "height_mm": round(float(size[2]), 2),
+                "triangles": int(len(mesh.faces)),
+                "vertices": int(len(mesh.vertices)),
+                "volume_cm3": round(abs(float(mesh.volume)) / 1000.0, 2),
+                "watertight": bool(mesh.is_watertight),
+            }
+        )
+
+    blueprint_svg, dxf_bytes = _build_orthographic_blueprint(mesh, cad._entities_2d, cad._title)
+    return CADBuildArtifact(
+        title=cad._title,
+        stl_bytes=stl_bytes,
+        obj_bytes=obj_bytes,
+        dxf_bytes=dxf_bytes,
+        blueprint_svg=blueprint_svg,
+        stats=stats,
+    )

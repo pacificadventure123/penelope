@@ -383,10 +383,45 @@ export interface OperatorInspectElement {
   window: string
 }
 
+export interface CADStats {
+  has_3d: boolean
+  has_2d: boolean
+  entities_2d: number
+  width_mm: number
+  depth_mm: number
+  height_mm: number
+  triangles: number
+  vertices: number
+  volume_cm3: number
+  watertight: boolean
+}
+
+export interface CADProject {
+  id: string
+  title: string
+  prompt: string
+  model_used: string
+  stats: CADStats
+  created_at: string
+  updated_at: string
+  exports: string[]
+  code?: string
+  blueprint_svg?: string
+  generation_ms?: number
+  auto_healed?: boolean
+}
+
+export interface CADTemplate {
+  id: string
+  title: string
+  prompt: string
+}
+
 export type SidebarTab =
   | 'home'
   | 'chat'
   | 'pilot'
+  | 'cad'
   | 'browser'
   | 'videos'
   | 'knowledge'

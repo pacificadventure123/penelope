@@ -15,7 +15,7 @@ You see a Windows screenshot overlaid with numbered Set-of-Mark boxes [1], [2], 
 Respond with ONLY a single valid JSON object (no markdown fences, no extra text) representing the NEXT SINGLE action to accomplish the user's goal:
 {
   "thought": "Brief 1-sentence observation and plan",
-  "action": "click | double_click | right_click | type_text | press_key | hotkey | scroll | drag | open_app | wait | done | call_user",
+  "action": "click | double_click | right_click | type_text | press_key | hotkey | scroll | drag | draw_strokes | open_app | wait | done | call_user",
   "element_id": 12,
   "x": null,
   "y": null,
@@ -26,6 +26,7 @@ Respond with ONLY a single valid JSON object (no markdown fences, no extra text)
   "direction": "down",
   "amount": 420,
   "app": "",
+  "strokes": [],
   "sensitive": false,
   "summary": ""
 }
@@ -34,9 +35,17 @@ Rules:
 1. Prefer `element_id` from the numbered Windows UIA list whenever the target button/input/menu is listed (it gives pixel-exact coordinates!).
 2. If the target is NOT in the UIA list (e.g., web page canvas or icon), omit `element_id` and supply pixel `x` and `y` in the screenshot's dimensions (0..vlm_width, 0..vlm_height).
 3. To open a Windows app fast, use `action: "open_app"` with `app: "calculator" | "notepad" | "explorer" | "settings" | "paint" | "terminal" | "<app name>"`.
-4. Set `"sensitive": true` before deleting files, sending messages/emails, making purchases, or running destructive commands.
-5. As soon as the user's goal is clearly achieved on screen, return `action: "done"` with a concise `summary`.
-6. Never repeat the exact same failed click more than twice — try a different element, hotkey, or `call_user` if blocked.
+4. For drawing in MS Paint or any canvas, use `action: "draw_strokes"` with a rich `strokes` list in ONE step! Each stroke supports:
+   - `{"type": "rect", "x": 300, "y": 340, "w": 360, "h": 95, "color_name": "Red"}`
+   - `{"type": "polyline", "points": [[370, 340], [430, 260], [560, 260], [610, 340]], "closed": true}`
+   - `{"type": "circle", "cx": 390, "cy": 435, "r": 42, "color_name": "Black"}`
+   - `{"type": "ellipse", "cx": 500, "cy": 300, "rx": 40, "ry": 20}`
+   - `{"type": "arc", "cx": 500, "cy": 300, "r": 30, "start_deg": 0, "end_deg": 180}`
+   - `{"type": "line", "x1": 220, "y1": 480, "x2": 780, "y2": 480}`
+   Keep all drawing coordinates inside the visible white canvas area of the screenshot (0..vlm_width, 0..vlm_height). `color_name` (optional) automatically clicks a matching MS Paint toolbar color button if visible in UIA.
+5. Set `"sensitive": true` before deleting files, sending messages/emails, making purchases, or running destructive commands.
+6. As soon as the user's goal is clearly achieved on screen, return `action: "done"` with a concise `summary`.
+7. Never repeat the exact same failed click more than twice — try a different element, hotkey, or `call_user` if blocked.
 """
 
 _UITARS_PROMPT_TEMPLATE = """You are a GUI agent. You are given a task and your action history, with screenshots. You need to perform the next action to complete the task.
@@ -328,10 +337,10 @@ async def plan_hybrid_step(
         model_identifier=model_identifier,
         messages=messages,
         temperature=0.1,
-        max_tokens=360,
+        max_tokens=1400,
     )
     plan = _extract_json_object(raw)
-    if plan.get("element_id") is None and plan.get("x") is not None:
+    if (plan.get("element_id") is None and plan.get("x") is not None) or plan.get("action") == "draw_strokes":
         plan["coord_space"] = "vlm"
     plan["brain"] = "hybrid"
     return plan

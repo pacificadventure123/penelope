@@ -437,6 +437,7 @@ class DesktopOperatorEngine:
                     overlay=self.overlay,
                     show_overlay=bool(self._state["show_overlay"]),
                     dry_run=bool(self._state["dry_run"]),
+                    should_cancel=lambda: self._cancel_requested,
                 )
                 elapsed = round((time.perf_counter() - t0) * 1000)
 

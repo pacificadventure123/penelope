@@ -24,9 +24,9 @@ import { api } from '../api'
 import type { OperatorInspectElement, OperatorStatus } from '../types'
 
 const QUICK_GOALS = [
+  'Open Paint and draw a toy car with wheels and headlights',
   'Open Calculator and compute 1847 * 39',
   'Open Notepad and write a 3-bullet daily plan',
-  'Open Windows Settings and go to Display',
   'Open File Explorer and show Downloads',
 ]
 
