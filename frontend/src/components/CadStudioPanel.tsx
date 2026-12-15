@@ -1065,6 +1065,55 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                     </div>
                   </div>
 
+                  {/* 3D Print & CNC Manufacturability (DFM) Readiness Strip */}
+                  {activeProject.stats.has_3d && (() => {
+                    const st = activeProject.stats as unknown as Record<string, unknown>
+                    const printOk = st.print_ready === true || (activeProject.stats.watertight && (activeProject.stats.connected_components ?? 1) === 1)
+                    const cncOk = st.cnc_ready === true || (activeProject.stats.watertight && Boolean(activeProject.stats.has_step))
+                    const stock = Array.isArray(st.cnc_stock_mm) ? (st.cnc_stock_mm as number[]) : null
+                    const ovPct = typeof st.overhang_pct === 'number' ? st.overhang_pct : null
+                    const baseMm2 = typeof st.base_contact_mm2 === 'number' ? st.base_contact_mm2 : null
+                    return (
+                      <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-white/8 bg-[#0b101d] px-2.5 py-1.5 text-[10.5px]">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-bold ${
+                            printOk
+                              ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35'
+                              : 'bg-amber-500/20 text-amber-200 ring-1 ring-amber-400/35'
+                          }`}
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          {printOk ? '3D Print Ready (.STL)' : 'Print Check Needed'}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-bold ${
+                            cncOk
+                              ? 'bg-cyan-500/20 text-cyan-200 ring-1 ring-cyan-400/35'
+                              : 'bg-slate-700/40 text-slate-300 ring-1 ring-white/10'
+                          }`}
+                        >
+                          <Wrench className="h-3 w-3" />
+                          {cncOk ? 'CNC / CAM Ready (.STEP)' : 'Mesh Only'}
+                        </span>
+                        {stock && stock.length === 3 && (
+                          <span className="font-mono text-slate-400">
+                            Stock: <span className="text-slate-200">{stock[0]}×{stock[1]}×{stock[2]} mm</span>
+                          </span>
+                        )}
+                        {baseMm2 !== null && (
+                          <span className="font-mono text-slate-400">
+                            Bed Base: <span className="text-slate-200">{baseMm2.toFixed(0)} mm²</span>
+                          </span>
+                        )}
+                        {ovPct !== null && (
+                          <span className="font-mono text-slate-400">
+                            Overhangs: <span className={ovPct > 20 ? 'text-amber-300' : 'text-emerald-300'}>{ovPct.toFixed(1)}%</span>
+                          </span>
+                        )}
+                      </div>
+                    )
+                  })()}
+
                   {/* Fusion 360 Direct Modeling Operations Strip */}
                   {activeProject.stats.has_3d && viewMode === '3d' && (
                     <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-white/8 bg-[#0c111e] px-2.5 py-1.5 text-[10.5px]">

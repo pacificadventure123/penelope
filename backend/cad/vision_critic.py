@@ -41,26 +41,36 @@ def _extract_colored_meshes(
                 if arr.max() > 1.0:
                     arr = arr / 255.0
                 return np.clip(arr, 0.04, 1.0)
+        if "brass" in tag or "gold" in tag:
+            return np.array([0.84, 0.68, 0.28], dtype=np.float32)
+        if "copper" in tag or "bronze" in tag:
+            return np.array([0.82, 0.45, 0.28], dtype=np.float32)
+        if "titanium" in tag or "gunmetal" in tag:
+            return np.array([0.52, 0.56, 0.62], dtype=np.float32)
+        if "wood" in tag or "oak" in tag:
+            return np.array([0.62, 0.42, 0.24], dtype=np.float32)
+        if "white" in tag or "ceramic" in tag:
+            return np.array([0.92, 0.94, 0.96], dtype=np.float32)
         if "rubber" in tag or "tire" in tag:
-            return np.array([0.11, 0.12, 0.14], dtype=np.float32)
-        if "carbon" in tag or "chassis" in tag or "spoiler" in tag:
-            return np.array([0.18, 0.21, 0.27], dtype=np.float32)
+            return np.array([0.16, 0.18, 0.21], dtype=np.float32)
+        if "carbon" in tag or "chassis" in tag or "spoiler" in tag or "anodized_black" in tag:
+            return np.array([0.22, 0.26, 0.33], dtype=np.float32)
         if "glass" in tag or "canopy" in tag or "window" in tag:
-            return np.array([0.14, 0.24, 0.38], dtype=np.float32)
+            return np.array([0.18, 0.34, 0.52], dtype=np.float32)
         if "alloy" in tag or "chrome" in tag or "steel" in tag or "rim" in tag:
             return np.array([0.82, 0.86, 0.91], dtype=np.float32)
         if "headlight" in tag:
             return np.array([0.95, 0.98, 1.0], dtype=np.float32)
         if "taillight" in tag:
             return np.array([0.96, 0.18, 0.22], dtype=np.float32)
-        if "paint_blue" in tag:
-            return np.array([0.18, 0.44, 0.90], dtype=np.float32)
-        if "paint_emerald" in tag:
-            return np.array([0.12, 0.68, 0.48], dtype=np.float32)
-        if "paint_orange" in tag:
-            return np.array([0.93, 0.42, 0.14], dtype=np.float32)
-        if "paint" in tag:
-            return np.array([0.86, 0.18, 0.20], dtype=np.float32)
+        if "blue" in tag or "cyan" in tag:
+            return np.array([0.18, 0.48, 0.92], dtype=np.float32)
+        if "emerald" in tag or "green" in tag:
+            return np.array([0.12, 0.70, 0.48], dtype=np.float32)
+        if "orange" in tag:
+            return np.array([0.93, 0.44, 0.14], dtype=np.float32)
+        if "paint" in tag or "red" in tag:
+            return np.array([0.84, 0.18, 0.22], dtype=np.float32)
         return default_rgb
 
     if glb_bytes:
@@ -114,7 +124,7 @@ def _render_single_view(
     label: str,
 ) -> Image.Image:
     """Fast vectorized painter's-algorithm shaded 3D renderer with ground plane reference."""
-    img = Image.new("RGB", (width, height), (15, 22, 36))
+    img = Image.new("RGB", (width, height), (22, 31, 48))
     draw = ImageDraw.Draw(img)
 
     az = math.radians(azim_deg)
@@ -160,16 +170,16 @@ def _render_single_view(
 
     all_polys: list[tuple[float, list[tuple[float, float]], tuple[int, int, int]]] = []
 
-    # Cap total rendered faces per view (~14,000) so rendering stays ultra-fast (<150ms)
-    total_faces = sum(len(f) for _, f, _ in parts)
-    stride = max(1, total_faces // 14000)
+    # Backface-cull BEFORE any face-count cap so OpenCASCADE B-Rep models (<160k total faces)
+    # render 100% solid with ZERO missing-triangle wireframe/birdcage striping!
+    half_vec = l_key + cam_dir
+    half_vec /= max(float(np.linalg.norm(half_vec)), 1e-6)
 
     for verts, faces, base_rgb in parts:
-        f_sub = faces[::stride] if stride > 1 else faces
-        if len(f_sub) == 0:
+        if len(faces) == 0:
             continue
         v_rel = verts - center[None, :]
-        tri = v_rel[f_sub]  # (K, 3, 3)
+        tri = v_rel[faces]  # (K, 3, 3)
 
         # Face normals & backface culling
         e1 = tri[:, 1, :] - tri[:, 0, :]
@@ -183,12 +193,20 @@ def _render_single_view(
             continue
 
         facing = normals @ cam_dir
-        front_mask = facing > -0.05
+        front_mask = facing > -0.02
         tri = tri[front_mask]
         normals = normals[front_mask]
         facing = facing[front_mask]
         if len(tri) == 0:
             continue
+
+        # Only subsample ultra-high-poly AI sculpts (>90k front-facing tris) by keeping largest triangles first
+        if len(tri) > 90000:
+            areas = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+            keep_idx = np.argpartition(areas, -65000)[-65000:]
+            tri = tri[keep_idx]
+            normals = normals[keep_idx]
+            facing = facing[keep_idx]
 
         # Depth along camera view axis (smaller = further away, drawn first)
         centroids = tri.mean(axis=1)
@@ -198,12 +216,14 @@ def _render_single_view(
         px = cx_px + (tri @ right) * scale
         py = cy_px - (tri @ up) * scale
 
-        # Two-light Lambertian + subtle rim lighting
+        # Studio 3-point Lambertian + crisp Blinn-Phong metallic specular + rim highlight
         diff_key = np.clip(normals @ l_key, 0.0, 1.0)
         diff_fill = np.clip(normals @ l_fill, 0.0, 1.0)
-        rim = np.clip(1.0 - np.abs(facing), 0.0, 1.0) ** 2 * 0.16
-        intensity = np.clip(0.24 + 0.68 * diff_key + 0.24 * diff_fill + rim, 0.08, 1.15)
-        cols = np.clip(intensity[:, None] * base_rgb[None, :] * 255.0, 0, 255).astype(np.uint8)
+        spec = (np.clip(normals @ half_vec, 0.0, 1.0) ** 18) * 0.28
+        rim = (np.clip(1.0 - np.abs(facing), 0.0, 1.0) ** 2) * 0.20
+        intensity = np.clip(0.28 + 0.62 * diff_key + 0.26 * diff_fill + rim, 0.12, 1.12)
+        rgb_shaded = intensity[:, None] * base_rgb[None, :] + spec[:, None]
+        cols = np.clip(rgb_shaded * 255.0, 0, 255).astype(np.uint8)
 
         for i in range(len(depths)):
             poly = [
