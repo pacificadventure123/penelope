@@ -245,20 +245,76 @@ export function CadViewport3D({ stlUrl, glbUrl, reloadKey }: CadViewport3DProps)
           gltf.scene.traverse((obj) => {
             if (!(obj instanceof THREE.Mesh)) return
             const srcMat = obj.material as THREE.MeshStandardMaterial
-            const matName = String(srcMat?.name || obj.name || 'paint').toLowerCase()
-            const isPaint = matName === 'paint' || matName.startsWith('paint_')
-            const isGlass = matName === 'glass'
-            const isLight = matName === 'headlight' || matName === 'taillight'
+            const rawTag = [
+              srcMat?.name || '',
+              obj.name || '',
+              obj.parent?.name || '',
+            ]
+              .join(' ')
+              .toLowerCase()
 
-            const pbr = new THREE.MeshPhysicalMaterial({
-              color: srcMat?.color ? srcMat.color.clone() : new THREE.Color(paintHex),
-              metalness: srcMat?.metalness ?? (isPaint ? 0.55 : 0.3),
-              roughness: srcMat?.roughness ?? (isPaint ? 0.22 : 0.45),
-              clearcoat: isPaint || isGlass ? 1.0 : 0.0,
-              clearcoatRoughness: isGlass ? 0.04 : 0.08,
-              emissive: srcMat?.emissive ? srcMat.emissive.clone() : new THREE.Color(0x000000),
-              emissiveIntensity: isLight ? 1.6 : 0.0,
-            })
+            let matName = 'paint'
+            if (rawTag.includes('rubber') || rawTag.includes('tire')) matName = 'rubber'
+            else if (rawTag.includes('alloy') || rawTag.includes('rim')) matName = 'alloy'
+            else if (rawTag.includes('chrome')) matName = 'chrome'
+            else if (rawTag.includes('glass') || rawTag.includes('greenhouse')) matName = 'glass'
+            else if (rawTag.includes('carbon') || rawTag.includes('axle') || rawTag.includes('spoiler')) matName = 'carbon'
+            else if (rawTag.includes('headlight')) matName = 'headlight'
+            else if (rawTag.includes('taillight')) matName = 'taillight'
+
+            let pbr: THREE.MeshPhysicalMaterial
+            if (matName === 'rubber') {
+              pbr = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color('#101217'),
+                metalness: 0.02,
+                roughness: 0.92,
+                envMapIntensity: 0.25,
+              })
+            } else if (matName === 'carbon') {
+              pbr = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color('#171b24'),
+                metalness: 0.28,
+                roughness: 0.48,
+                clearcoat: 0.25,
+                clearcoatRoughness: 0.35,
+                envMapIntensity: 0.55,
+              })
+            } else if (matName === 'alloy' || matName === 'chrome') {
+              pbr = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color(matName === 'chrome' ? '#f1f5f9' : '#dce4ee'),
+                metalness: matName === 'chrome' ? 0.98 : 0.92,
+                roughness: matName === 'chrome' ? 0.08 : 0.18,
+                envMapIntensity: 1.35,
+              })
+            } else if (matName === 'glass') {
+              pbr = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color('#09111f'),
+                metalness: 0.18,
+                roughness: 0.05,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.03,
+                envMapIntensity: 1.6,
+              })
+            } else if (matName === 'headlight' || matName === 'taillight') {
+              const isTail = matName === 'taillight'
+              pbr = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color(isTail ? '#ef233c' : '#f8fafc'),
+                metalness: 0.1,
+                roughness: 0.12,
+                clearcoat: 1.0,
+                emissive: new THREE.Color(isTail ? '#ff1e2e' : '#e0f2fe'),
+                emissiveIntensity: isTail ? 1.8 : 1.5,
+              })
+            } else {
+              pbr = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color(paintHex),
+                metalness: 0.54,
+                roughness: 0.22,
+                clearcoat: 1.0,
+                clearcoatRoughness: 0.06,
+                envMapIntensity: 1.25,
+              })
+            }
             obj.geometry.computeVertexNormals()
             obj.material = pbr
             obj.castShadow = true
@@ -404,7 +460,7 @@ export function CadViewport3D({ stlUrl, glbUrl, reloadKey }: CadViewport3DProps)
               onClick={() => setPaintHex(sw.hex)}
               className={`h-4 w-4 rounded-full border transition ${
                 paintHex === sw.hex
-                  ? 'scale-110 border-white ring-2 ring-sky-400/70'
+                  ? 'scale-110 border-white ring-2 ring-white/85'
                   : 'border-white/30 hover:scale-105'
               }`}
               style={{ backgroundColor: sw.hex }}

@@ -14,20 +14,21 @@ from trimesh.visual.material import PBRMaterial
 
 
 CAD_MATERIALS: dict[str, dict[str, Any]] = {
-    "paint": {"rgba": [220, 38, 38, 255], "metallic": 0.55, "roughness": 0.22},
-    "paint_red": {"rgba": [220, 38, 38, 255], "metallic": 0.55, "roughness": 0.22},
-    "paint_blue": {"rgba": [37, 99, 235, 255], "metallic": 0.58, "roughness": 0.22},
-    "paint_emerald": {"rgba": [16, 185, 129, 255], "metallic": 0.52, "roughness": 0.24},
-    "paint_silver": {"rgba": [203, 213, 225, 255], "metallic": 0.78, "roughness": 0.20},
-    "paint_orange": {"rgba": [249, 115, 22, 255], "metallic": 0.50, "roughness": 0.24},
-    "paint_black": {"rgba": [24, 24, 27, 255], "metallic": 0.45, "roughness": 0.26},
-    "rubber": {"rgba": [28, 30, 36, 255], "metallic": 0.02, "roughness": 0.88},
-    "alloy": {"rgba": [214, 222, 232, 255], "metallic": 0.88, "roughness": 0.22},
-    "chrome": {"rgba": [235, 242, 250, 255], "metallic": 0.96, "roughness": 0.10},
-    "glass": {"rgba": [18, 28, 46, 255], "metallic": 0.25, "roughness": 0.08},
-    "carbon": {"rgba": [36, 40, 48, 255], "metallic": 0.35, "roughness": 0.42},
-    "headlight": {"rgba": [248, 250, 255, 255], "metallic": 0.10, "roughness": 0.12, "emissive": [0.85, 0.92, 1.0]},
-    "taillight": {"rgba": [239, 45, 45, 255], "metallic": 0.15, "roughness": 0.16, "emissive": [0.95, 0.12, 0.12]},
+    "paint": {"rgba": [195, 22, 26, 255], "metallic": 0.52, "roughness": 0.22},
+    "paint_red": {"rgba": [195, 22, 26, 255], "metallic": 0.52, "roughness": 0.22},
+    "paint_blue": {"rgba": [24, 78, 216, 255], "metallic": 0.56, "roughness": 0.22},
+    "paint_emerald": {"rgba": [10, 150, 102, 255], "metallic": 0.50, "roughness": 0.24},
+    "paint_silver": {"rgba": [190, 200, 212, 255], "metallic": 0.80, "roughness": 0.18},
+    "paint_orange": {"rgba": [234, 88, 12, 255], "metallic": 0.48, "roughness": 0.24},
+    "paint_black": {"rgba": [10, 11, 14, 255], "metallic": 0.42, "roughness": 0.22},
+    # True linear-calibrated dark values so glTF PBR renders jet-black rubber & satin carbon (not washed gray)
+    "rubber": {"rgba": [8, 9, 12, 255], "metallic": 0.02, "roughness": 0.90},
+    "alloy": {"rgba": [224, 232, 242, 255], "metallic": 0.92, "roughness": 0.18},
+    "chrome": {"rgba": [242, 247, 255, 255], "metallic": 0.98, "roughness": 0.08},
+    "glass": {"rgba": [6, 11, 22, 255], "metallic": 0.20, "roughness": 0.06},
+    "carbon": {"rgba": [14, 16, 22, 255], "metallic": 0.30, "roughness": 0.46},
+    "headlight": {"rgba": [248, 252, 255, 255], "metallic": 0.10, "roughness": 0.10, "emissive": [0.90, 0.95, 1.0]},
+    "taillight": {"rgba": [245, 32, 32, 255], "metallic": 0.15, "roughness": 0.14, "emissive": [0.98, 0.10, 0.10]},
 }
 
 
@@ -113,6 +114,7 @@ class PenelopeCAD:
         self._result: Solid | None = None
         self._parts: list[Solid] = []
         self._labeled_parts: list[tuple[str, str, Solid]] = []  # (name, material, solid)
+        self._wheel_clearances: list[Solid] = []
         self._entities_2d: list[dict[str, Any]] = []
         self._title: str = "Penelope CAD Model"
 
@@ -529,6 +531,14 @@ class PenelopeCAD:
 
         self.part(tire, material="rubber", name=f"tire_{len(self._labeled_parts) + 1}")
         self.part(alloy_rim, material="alloy", name=f"rim_{len(self._labeled_parts) + 1}")
+        # Record a factory-precision wheel-arch clearance pocket so painted fenders NEVER poke through
+        # the hollow rim dish or wheel hubs, while leaving the center engine bay & floor pan intact!
+        pocket = (
+            self.cylinder(radius=r_out + 2.2, height=w + 4.5, segments=48, center=True)
+            .rotate(90, 0, 0)
+            .translate(x, y, z)
+        )
+        self._wheel_clearances.append(pocket)
         return tire + alloy_rim
 
     def add_axle_pair(
@@ -775,11 +785,11 @@ def _build_orthographic_blueprint(
         w_mm, d_mm, h_mm = float(size[0]), float(size[1]), float(size[2])
         segs = _extract_feature_edges(mesh)
 
-        # Normalize orthographic view boxes: Top (XY), Front (XZ), Side (YZ)
+        # Normalize orthographic view boxes: Top (XY), Side Profile (XZ), Front Elevation (YZ)
         views = [
             ("TOP VIEW (X × Y)", 0, 1, False, (30, 56, 300, 390), w_mm, d_mm, 0.0, 0.0),
-            ("FRONT VIEW (X × Z)", 0, 2, True, (350, 56, 300, 390), w_mm, h_mm, w_mm + 30.0, 0.0),
-            ("SIDE VIEW (Y × Z)", 1, 2, True, (670, 56, 300, 390), d_mm, h_mm, (w_mm + 30.0) * 2.0, 0.0),
+            ("SIDE PROFILE (X × Z)", 0, 2, True, (350, 56, 300, 390), w_mm, h_mm, w_mm + 30.0, 0.0),
+            ("FRONT ELEVATION (Y × Z)", 1, 2, True, (670, 56, 300, 390), d_mm, h_mm, (w_mm + 30.0) * 2.0, 0.0),
         ]
 
         svg_parts.append(
@@ -990,6 +1000,32 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
     except Exception as exc:
         raise CADExecutionError(f"{type(exc).__name__}: {exc}") from exc
 
+    # Automatically carve crisp factory-precision wheel-arch pockets out of painted body parts
+    # so fenders wrap cleanly around tires without ever protruding through rim dishes or spokes!
+    if cad._wheel_clearances and cad._labeled_parts:
+        wc_union = (
+            cad.union(*cad._wheel_clearances)
+            if len(cad._wheel_clearances) > 1
+            else cad._wheel_clearances[0]
+        )
+        cleaned_labeled: list[tuple[str, str, Solid]] = []
+        for pname, pmat, psol in cad._labeled_parts:
+            if pmat == "paint" or pmat.startswith("paint_"):
+                try:
+                    cut_sol = psol - wc_union
+                    if len(cut_sol._m.to_mesh().tri_verts) > 0:
+                        psol = cut_sol
+                except Exception:
+                    pass
+            cleaned_labeled.append((pname, pmat, psol))
+        cad._labeled_parts = cleaned_labeled
+        cad._parts = [s for _, _, s in cad._labeled_parts]
+        if cad._result is not None and not any(s is cad._result for _, _, s in cad._labeled_parts):
+            try:
+                cad._result = cad._result - wc_union
+            except Exception:
+                pass
+
     solid: Solid | None = cad._result
     if solid is None and isinstance(env.get("result"), Solid):
         solid = env["result"]
@@ -1046,9 +1082,35 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
             by_mat: dict[str, list[Solid]] = {}
             for _, mat_key, p_solid in labeled_to_export:
                 by_mat.setdefault(mat_key, []).append(p_solid)
+
+            grouped_by_mat: dict[str, Solid] = {}
             for mat_key, solids_list in by_mat.items():
                 try:
-                    grouped_solid = cad.union(*solids_list) if len(solids_list) > 1 else solids_list[0]
+                    grouped_by_mat[mat_key] = cad.union(*solids_list) if len(solids_list) > 1 else solids_list[0]
+                except Exception:
+                    continue
+
+            # Visual GLB priority subtraction: prevent body paint/carbon from Z-fighting or poking
+            # through cabin glass, LED lights, alloy rims, and rubber tires (STL stays untouched!).
+            high_prio = [
+                grouped_by_mat[k]
+                for k in ("glass", "headlight", "taillight", "alloy", "rubber", "chrome")
+                if k in grouped_by_mat
+            ]
+            if high_prio:
+                prio_union = cad.union(*high_prio) if len(high_prio) > 1 else high_prio[0]
+                for low_k in ("paint", "paint_red", "paint_blue", "paint_emerald", "paint_silver", "paint_orange", "paint_black", "carbon"):
+                    if low_k in grouped_by_mat:
+                        try:
+                            trimmed = grouped_by_mat[low_k] - prio_union
+                            # Ensure subtraction didn't empty the solid
+                            if len(trimmed._m.to_mesh().tri_verts) > 0:
+                                grouped_by_mat[low_k] = trimmed
+                        except Exception:
+                            pass
+
+            for mat_key, grouped_solid in grouped_by_mat.items():
+                try:
                     pm = grouped_solid.to_trimesh()
                     pm.apply_translation(shift)
                     m_spec = CAD_MATERIALS.get(mat_key, CAD_MATERIALS["paint"])

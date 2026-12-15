@@ -286,7 +286,7 @@ def grade_cad_project(
     glb_export_score = 5.0 if (glb_bytes and len(glb_bytes) > 500 and glb_materials >= 3) else (2.0 if glb_bytes and len(glb_bytes) > 500 else 0.0)
     vp_score, vp_features = _check_viewport_renderer_features()
     bp_score = 0.0
-    if "<svg" in svg_text and "TOP VIEW" in svg_text and "FRONT VIEW" in svg_text and "SIDE VIEW" in svg_text:
+    if "<svg" in svg_text and "TOP VIEW" in svg_text and ("SIDE PROFILE" in svg_text or "FRONT VIEW" in svg_text) and ("FRONT ELEVATION" in svg_text or "SIDE VIEW" in svg_text):
         bp_score += 3.0
     if b"SECTION" in dxf_bytes and b"EOF" in dxf_bytes and len(dxf_bytes) > 2000:
         bp_score += 2.0

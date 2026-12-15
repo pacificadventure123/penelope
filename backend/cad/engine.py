@@ -214,19 +214,20 @@ Available API:
 
 CRITICAL ENGINEERING RULES:
 1. Honor the user's exact requested dimensions (e.g. for a 140mm sports car: X span `-70..+70` = 140mm, Y width `~62..66mm`, Z height `~40..44mm`, wheel_r `~13.5mm`, track `~58mm`, wheelbase `~84mm`).
-2. SILHOUETTE SHAPE FOR SPORTS CARS: In `cad.loft_profile(stations)` (auto Catmull-Rom curved!):
-   - Rear bumper/tail (`x=-70`): `z_top ≈ 23..25mm`, width `~56mm`
-   - Rear deck/fender (`x=-50`): `z_top ≈ 26..28mm`, width `~64mm` (keep rear spoiler wing top `<= 32mm` so it stays well below the 42mm cabin roof!)
-   - Cabin roof (`x=-24..+10`): COMPACT tallest peak `z_top ≈ 40..42mm`, `top_width_ratio ≈ 0.64..0.68`
-   - Sloped front windshield (`x=+10..+32`): drops smoothly from `40mm` down to `24mm`
-   - Front hood (`x=+34..+56`): LOW sleek hood `z_top ≈ 19..22mm`
-   - Front nose (`x=+70`): LOWEST nose `z_top ≈ 13..16mm`, width `~50mm`
+2. SILHOUETTE & FENDER SHAPE FOR SPORTS CARS: In `cad.loft_profile(stations)` (auto Catmull-Rom curved!):
+   - Rear bumper/tail (`x=-70`): `z_top ≈ 24..26mm`, width `~60mm`
+   - Rear fenders (`x=-50`): `z_top ≈ 27..29mm`, width `~68mm` (keep rear spoiler wing top `<= 33mm`)
+   - Cabin roof (`x=-24..+10`): COMPACT tallest peak `z_top ≈ 40..42mm`, width `~68mm`, `top_width_ratio ≈ 0.64..0.68`
+   - Sloped front windshield (`x=+10..+32`): drops smoothly from `40mm` down to `25mm`, width `~66mm`
+   - FULL-WIDTH front fenders & hood (`x=+34..+58`): width `~66..68mm` (WIDE ENOUGH to enclose the front wheels cleanly — NEVER narrower than the wheel track!), `z_top ≈ 21..24mm`
+   - Front nose (`x=+70`): sleek low nose `z_top ≈ 14..17mm`, width `~56mm`
    - Keep `z_bot ≈ 8..9mm` along the whole body so the underbody clears the floor while the 4 tires touch `z = 0`!
+   - IMPORTANT FOR WHEEL WELLS: Cut wheel arches ONLY on the outer left/right wheel pockets (two cylinders at `y = +track/2` and `y = -track/2` of height `wheel_w + 5`, NEVER one huge cylinder slicing all the way through the center hood/engine bay!). That preserves a solid sculpted center hood between the front fenders!
    - Keep cabin glass compact (`x ∈ [-28..+22]`) and strictly symmetric across `y = 0`!
 3. EVERY SINGLE PART MUST BE PHYSICALLY CONNECTED into ONE single watertight solid (`1` connected component, ZERO floating parts!):
    - Use `cad.add_axle_pair(42, track=58, wheel_r=13.5)` and `cad.add_axle_pair(-42, track=58, wheel_r=13.5)` PLUS a solid floor pan (`cad.beveled_box(110, 44, 6, bevel=1.5).translate(0, 0, 11)`) so axles + body merge solidly!
-   - Cut wheel arches BEFORE calling `cad.part(body, material="paint", name="body")` (never register uncut body separately!).
-   - Glass greenhouse MUST be a sleek lofted or rounded solid overlapping INSIDE the upper cabin (`x ∈ [-28..+20]`, `z ∈ [26..40]`) — NEVER floating!
+   - Cut wheel arches BEFORE calling `cad.part(body, material="paint", name="body")` (never register uncut body separately!). Note: `cad.add_axle_pair()` also automatically carves precision wheel pockets around all 4 wheels!
+   - Glass greenhouse MUST be built using `cad.loft_profile(...)` (NEVER a boxy `cad.box` or `cad.rounded_box`!) with 4 smooth sloped stations (`x=-30 -> +26`, `z_bot=24`, `z_top=37..41.5`, slightly wider than the upper roof bevel so tinted glass wraps smoothly with zero roof poke-through!).
    - Use `cad.add_symmetric_pair(...)` for headlights (`x ≈ +66`, `y_offset ≈ 17`, `z ≈ 16`), taillights (`x ≈ -67`, `y_offset ≈ 16`, `z ≈ 21`), `cad.add_spoiler(...)` for the spoiler, and `cad.add_side_mirrors(...)` for mirrors. Front grille sits at `x ≈ +68, y = 0, z ≈ 12` (NEVER at `y = -68`!).
 4. ALWAYS register all parts with `cad.part(solid, material=...)` using semantic materials (`"paint"`, `"carbon"`, `"glass"`, `"headlight"`, `"taillight"`) + `cad.add_axle_pair(...)` (`"rubber"` + `"alloy"`). Do NOT call `cad.set_result(...)` separately when using `cad.part(...)` (all registered parts auto-union cleanly!).
 5. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
