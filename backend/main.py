@@ -1843,6 +1843,26 @@ class CADUpdateParamsRequest(BaseModel):
     params: dict[str, float | int]
 
 
+@app.get("/api/cad/kernel-status")
+async def api_cad_kernel_status() -> dict[str, Any]:
+    from backend.cad.brep import get_kernel_status
+    return get_kernel_status()
+
+
+@app.post("/api/cad/import")
+async def api_cad_import(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Imports a .STEP/.STP (OpenCASCADE), .STL, or .OBJ file into Penelope CAD Studio."""
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded CAD file is empty.")
+    try:
+        return await cad_studio.import_uploaded_file(raw, file.filename or "upload.stl")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"CAD import failed: {exc}") from exc
+
+
 @app.get("/api/cad/templates")
 async def api_cad_templates() -> list[dict[str, str]]:
     return cad_studio.list_templates()

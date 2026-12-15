@@ -12,15 +12,20 @@ from typing import Any
 import httpx
 
 from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
+from backend.cad import brep as _brep
 from backend.cad.dsl import (
+    CAD_MATERIALS,
     CADBuildArtifact,
     CADExecutionError,
     CADSecurityError,
+    _build_orthographic_blueprint,
+    _count_connected_parts,
     apply_script_parameters,
     execute_cad_script,
     extract_script_parameters,
 )
 from backend.llm.lmstudio import LMStudioClient
+from trimesh.visual.material import PBRMaterial as _PBRMaterial
 import io as _io
 import numpy as _np
 import trimesh as _trimesh
@@ -353,6 +358,13 @@ Available API:
   - `cad.torus(major_r, minor_r)`
   - `cad.extrude_polygon([(x1,y1), (x2,y2), ...], height, center=False)`
   - `cad.gear(teeth=20, module=2.0, thickness=8.0, bore_r=4.0)`
+- True OpenCASCADE B-Rep Engineering Operations (Fusion 360 Class — exported directly to ISO-10303 `.STEP`!):
+  - `cad.fillet(solid, radius=2.0, axis=None)` — true NURBS edge filleting (`axis="x"|"y"|"z"` or all edges).
+  - `cad.chamfer(solid, length=1.5, axis=None)` — true NURBS edge chamfering.
+  - `cad.shell(solid, thickness=2.5, open_face="top")` — true 3D hollowing (`open_face="top"|"bottom"|"front"|"back"|"none"`).
+  - `cad.revolve([(r1, z1), (r2, z2), ...], angle=360)` — true lathe revolution around Z axis.
+  - `cad.linear_pattern(solid, count, dx, dy=0, dz=0)` & `cad.circular_pattern(solid, count, radius=0, axis="z")`
+  - `cad.counterbore_hole(bore_r, cbore_r, cbore_depth, total_depth=20)`
 - Transforms (method chaining on Solid):
   - `s.translate(x, y, z)`
   - `s.rotate(rx, ry, rz)`  (degrees!)
@@ -639,6 +651,7 @@ class CADStudioEngine:
         pdir = self._project_dir(project_id)
         fmt_l = fmt.strip().lower()
         mapping = {
+            "step": ("model.step", "application/step", ".step"),
             "stl": ("model.stl", "model/stl", ".stl"),
             "obj": ("model.obj", "text/plain", ".obj"),
             "glb": ("model.glb", "model/gltf-binary", ".glb"),
@@ -693,6 +706,10 @@ class CADStudioEngine:
             (pdir / "model.glb").write_bytes(artifact.glb_bytes)
         elif (pdir / "model.glb").exists():
             (pdir / "model.glb").unlink()
+        if artifact.step_bytes:
+            (pdir / "model.step").write_bytes(artifact.step_bytes)
+        elif (pdir / "model.step").exists():
+            (pdir / "model.step").unlink()
 
         # Append version snapshot to project history.json (up to 15 versions for instant undo)
         hist_f = pdir / "history.json"
@@ -726,6 +743,7 @@ class CADStudioEngine:
             "exports": [
                 fmt
                 for fmt, exists in [
+                    ("step", artifact.step_bytes is not None),
                     ("stl", artifact.stl_bytes is not None),
                     ("glb", artifact.glb_bytes is not None),
                     ("obj", artifact.obj_bytes is not None),
@@ -782,6 +800,107 @@ class CADStudioEngine:
             model_used=f"restored-v{version}",
             fallback_title="Restored CAD Model",
         )
+
+    def _import_sync(self, raw_bytes: bytes, filename: str) -> dict[str, Any]:
+        mesh, brep_shape = _brep.import_cad_bytes(raw_bytes, filename)
+        bmin = mesh.bounds[0]
+        cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
+        cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
+        shift = _np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64)
+        mesh.apply_translation(shift)
+
+        title = Path(filename).stem.replace("_", " ").replace("-", " ").strip()[:60] or "Imported CAD Model"
+        pid = f"cad_{uuid.uuid4().hex[:10]}"
+        pdir = self._project_dir(pid)
+        pdir.mkdir(parents=True, exist_ok=True)
+        now = _utc_iso()
+
+        stl_bytes = bytes(mesh.export(file_type="stl"))
+        obj_raw = mesh.export(file_type="obj")
+        obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+        step_bytes = (
+            raw_bytes
+            if Path(filename).suffix.lower() in {".step", ".stp"}
+            else _brep.export_step_bytes(brep_shape=brep_shape, fallback_mesh=mesh, shift=shift)
+        )
+
+        # Build PBR GLB scene
+        scene = _trimesh.Scene()
+        pm = mesh.copy()
+        m_spec = CAD_MATERIALS["alloy"]
+        pm.visual = _trimesh.visual.TextureVisuals(
+            material=_PBRMaterial(
+                name="alloy",
+                baseColorFactor=m_spec["rgba"],
+                metallicFactor=float(m_spec["metallic"]),
+                roughnessFactor=float(m_spec["roughness"]),
+            )
+        )
+        scene.add_geometry(pm, node_name="alloy", geom_name="alloy")
+        glb_bytes = bytes(scene.export(file_type="glb"))
+
+        svg_text, dxf_bytes = _build_orthographic_blueprint(mesh, [], title)
+        code = f'# Imported CAD file: {filename}\ncad.set_title("{title}")\n# Re-export as STEP / STL / GLB / DXF or refine with prompts!\n'
+
+        (pdir / "script.py").write_text(code, encoding="utf-8")
+        (pdir / "model.stl").write_bytes(stl_bytes)
+        (pdir / "model.obj").write_bytes(obj_bytes)
+        (pdir / "model.glb").write_bytes(glb_bytes)
+        (pdir / "drawing.dxf").write_bytes(dxf_bytes)
+        (pdir / "blueprint.svg").write_text(svg_text, encoding="utf-8")
+        if step_bytes:
+            (pdir / "model.step").write_bytes(step_bytes)
+
+        size = mesh.bounds[1] - mesh.bounds[0]
+        w_mm, d_mm, h_mm = round(float(size[0]), 2), round(float(size[1]), 2), round(float(size[2]), 2)
+        vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
+        area_cm2 = round(float(mesh.area) / 100.0, 2)
+        pla_g = round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1)
+        stats = {
+            "has_3d": True,
+            "has_2d": False,
+            "entities_2d": 0,
+            "width_mm": w_mm,
+            "depth_mm": d_mm,
+            "height_mm": h_mm,
+            "triangles": int(len(mesh.faces)),
+            "vertices": int(len(mesh.vertices)),
+            "volume_cm3": vol_cm3,
+            "surface_area_cm2": area_cm2,
+            "watertight": bool(mesh.is_watertight),
+            "connected_components": _count_connected_parts(mesh),
+            "material_parts": 1,
+            "pla_grams": pla_g,
+            "est_cost_usd": round((pla_g / 1000.0) * 20.0, 2),
+            "est_print_min": int(max(8, round(pla_g * 2.1 + h_mm * 0.45))),
+            "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
+        }
+        meta = {
+            "id": pid,
+            "title": title,
+            "prompt": f"Imported {filename}",
+            "model_used": "cad-file-import",
+            "stats": stats,
+            "created_at": now,
+            "updated_at": now,
+            "exports": [
+                fmt
+                for fmt, ok in [
+                    ("step", step_bytes is not None),
+                    ("stl", True),
+                    ("glb", True),
+                    ("obj", True),
+                    ("dxf", True),
+                    ("svg", True),
+                ]
+                if ok
+            ],
+        }
+        (pdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return {**meta, "code": code, "parameters": [], "blueprint_svg": svg_text, "history": []}
+
+    async def import_uploaded_file(self, raw_bytes: bytes, filename: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self._import_sync, raw_bytes, filename)
 
     async def build_from_template(self, template_id: str) -> dict[str, Any]:
         tpl = CAD_TEMPLATES.get(template_id)
