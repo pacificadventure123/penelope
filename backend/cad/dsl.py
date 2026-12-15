@@ -60,12 +60,24 @@ CAD_MATERIALS: dict[str, dict[str, Any]] = {
     "paint_silver": {"rgba": [190, 200, 212, 255], "metallic": 0.80, "roughness": 0.18},
     "paint_orange": {"rgba": [234, 88, 12, 255], "metallic": 0.48, "roughness": 0.24},
     "paint_black": {"rgba": [10, 11, 14, 255], "metallic": 0.42, "roughness": 0.22},
-    # True linear-calibrated dark values so glTF PBR renders jet-black rubber & satin carbon (not washed gray)
-    "rubber": {"rgba": [8, 9, 12, 255], "metallic": 0.02, "roughness": 0.90},
-    "alloy": {"rgba": [224, 232, 242, 255], "metallic": 0.92, "roughness": 0.18},
+    # Precision CNC & industrial engineering showroom finishes
+    "alloy": {"rgba": [218, 226, 236, 255], "metallic": 0.90, "roughness": 0.20},
+    "steel": {"rgba": [172, 180, 190, 255], "metallic": 0.92, "roughness": 0.24},
+    "titanium": {"rgba": [132, 140, 152, 255], "metallic": 0.88, "roughness": 0.28},
     "chrome": {"rgba": [242, 247, 255, 255], "metallic": 0.98, "roughness": 0.08},
-    "glass": {"rgba": [6, 11, 22, 255], "metallic": 0.20, "roughness": 0.06},
-    "carbon": {"rgba": [14, 16, 22, 255], "metallic": 0.30, "roughness": 0.46},
+    "brass": {"rgba": [216, 174, 68, 255], "metallic": 0.92, "roughness": 0.20},
+    "copper": {"rgba": [212, 116, 72, 255], "metallic": 0.92, "roughness": 0.22},
+    "anodized_blue": {"rgba": [28, 108, 228, 255], "metallic": 0.78, "roughness": 0.22},
+    "anodized_red": {"rgba": [205, 34, 42, 255], "metallic": 0.78, "roughness": 0.22},
+    "anodized_gold": {"rgba": [224, 178, 48, 255], "metallic": 0.84, "roughness": 0.20},
+    "anodized_black": {"rgba": [26, 30, 38, 255], "metallic": 0.65, "roughness": 0.30},
+    "matte_white": {"rgba": [238, 242, 248, 255], "metallic": 0.06, "roughness": 0.42},
+    "matte_gray": {"rgba": [112, 120, 134, 255], "metallic": 0.12, "roughness": 0.55},
+    "wood_oak": {"rgba": [168, 118, 68, 255], "metallic": 0.04, "roughness": 0.72},
+    # True linear-calibrated dark values so glTF PBR renders jet-black rubber & satin carbon (not washed gray)
+    "rubber": {"rgba": [16, 18, 22, 255], "metallic": 0.02, "roughness": 0.88},
+    "glass": {"rgba": [16, 32, 54, 255], "metallic": 0.20, "roughness": 0.06},
+    "carbon": {"rgba": [24, 28, 36, 255], "metallic": 0.32, "roughness": 0.42},
     "headlight": {"rgba": [248, 252, 255, 255], "metallic": 0.10, "roughness": 0.10, "emissive": [0.90, 0.95, 1.0]},
     "taillight": {"rgba": [245, 32, 32, 255], "metallic": 0.15, "roughness": 0.14, "emissive": [0.98, 0.10, 0.10]},
 }
@@ -89,6 +101,24 @@ class Solid:
     def __init__(self, manifold: mf.Manifold, brep: Any | None = None) -> None:
         self._m = manifold
         self._brep = brep
+
+    @property
+    def bounds(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        bb = self._m.bounding_box()
+        return ((float(bb[0]), float(bb[1]), float(bb[2])), (float(bb[3]), float(bb[4]), float(bb[5])))
+
+    @property
+    def size(self) -> tuple[float, float, float]:
+        bmin, bmax = self.bounds
+        return (bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2])
+
+    @property
+    def z_min(self) -> float:
+        return self.bounds[0][2]
+
+    @property
+    def z_max(self) -> float:
+        return self.bounds[1][2]
 
     def translate(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> "Solid":
         nb = None
@@ -130,8 +160,20 @@ class Solid:
                 nb = None
         return Solid(self._m.mirror((float(nx), float(ny), float(nz))), brep=nb)
 
+    @staticmethod
+    def _brep_face_count(shape: Any) -> int:
+        try:
+            return len(shape.faces())
+        except Exception:
+            return 9999
+
     def fillet(self, radius: float, axis: str | None = None) -> "Solid":
-        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+        if (
+            self._brep is not None
+            and _brep.OPENCASCADE_AVAILABLE
+            and self._m.num_tri() <= 6000
+            and self._brep_face_count(self._brep) <= 120
+        ):
             try:
                 nb = _brep.brep_fillet(self._brep, float(radius), axis=axis)
                 return Solid(_brep.brep_to_manifold(nb), brep=nb)
@@ -140,7 +182,12 @@ class Solid:
         return self
 
     def chamfer(self, length: float, axis: str | None = None) -> "Solid":
-        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+        if (
+            self._brep is not None
+            and _brep.OPENCASCADE_AVAILABLE
+            and self._m.num_tri() <= 6000
+            and self._brep_face_count(self._brep) <= 120
+        ):
             try:
                 nb = _brep.brep_chamfer(self._brep, float(length), axis=axis)
                 return Solid(_brep.brep_to_manifold(nb), brep=nb)
@@ -149,7 +196,12 @@ class Solid:
         return self
 
     def shell(self, thickness: float = 2.5, open_face: str = "top") -> "Solid":
-        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+        if (
+            self._brep is not None
+            and _brep.OPENCASCADE_AVAILABLE
+            and self._m.num_tri() <= 4000
+            and self._brep_face_count(self._brep) <= 80
+        ):
             try:
                 nb = _brep.brep_shell(self._brep, thickness=float(thickness), open_face=open_face)
                 return Solid(_brep.brep_to_manifold(nb), brep=nb)
@@ -163,7 +215,12 @@ class Solid:
         for o in others:
             if isinstance(o, Solid):
                 m = m + o._m
-                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                if (
+                    nb is not None
+                    and o._brep is not None
+                    and _brep.OPENCASCADE_AVAILABLE
+                    and (self._brep_face_count(nb) + self._brep_face_count(o._brep)) <= 160
+                ):
                     try:
                         nb = nb + o._brep
                     except Exception:
@@ -178,7 +235,12 @@ class Solid:
         for o in others:
             if isinstance(o, Solid):
                 m = m - o._m
-                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                if (
+                    nb is not None
+                    and o._brep is not None
+                    and _brep.OPENCASCADE_AVAILABLE
+                    and (self._brep_face_count(nb) + self._brep_face_count(o._brep)) <= 160
+                ):
                     try:
                         nb = nb - o._brep
                     except Exception:
@@ -193,7 +255,12 @@ class Solid:
         for o in others:
             if isinstance(o, Solid):
                 m = m ^ o._m
-                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                if (
+                    nb is not None
+                    and o._brep is not None
+                    and _brep.OPENCASCADE_AVAILABLE
+                    and (self._brep_face_count(nb) + self._brep_face_count(o._brep)) <= 160
+                ):
                     try:
                         nb = nb & o._brep
                     except Exception:
@@ -2733,6 +2800,419 @@ class PenelopeCAD:
         self.add_axle_pair(rx, track=track, wheel_r=wr, wheel_w=ww, axle_r=4.0, spokes=6)
         return body_out
 
+    # --- General-Purpose Composable Precision Engineering Primitives ---
+
+    def stack_z(
+        self,
+        base: Solid,
+        top: Solid,
+        overlap: float = 1.5,
+        *,
+        align_xy: bool = True,
+        union: bool = False,
+    ) -> Solid:
+        """Places `top` solidly onto `base`'s top face (`base.z_max - overlap`) so parts NEVER float!
+        Returns ONLY the repositioned `top` unless `union=True` (which returns `base + placed`)."""
+        bmin, bmax = base.bounds
+        tmin, tmax = top.bounds
+        dx = ((bmin[0] + bmax[0]) - (tmin[0] + tmax[0])) * 0.5 if align_xy else 0.0
+        dy = ((bmin[1] + bmax[1]) - (tmin[1] + tmax[1])) * 0.5 if align_xy else 0.0
+        dz = (bmax[2] - float(overlap)) - tmin[2]
+        placed = top.translate(dx, dy, dz)
+        return (base + placed) if union else placed
+
+    def attach(
+        self,
+        base: Solid,
+        part: Solid,
+        face: str = "+z",
+        overlap: float = 1.5,
+        offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        *,
+        union: bool = False,
+    ) -> Solid:
+        """Snaps `part` flush onto any face ('+z','-z','+x','-x','+y','-y') of `base` with exact overlap.
+        Returns ONLY the repositioned `part` unless `union=True` (which returns `base + placed`)."""
+        bmin, bmax = base.bounds
+        pmin, pmax = part.bounds
+        bc = [(bmin[i] + bmax[i]) * 0.5 for i in range(3)]
+        pc = [(pmin[i] + pmax[i]) * 0.5 for i in range(3)]
+        # Preserve intentional off-center coordinates on orthogonal axes; center if part is still at origin
+        dx = (bc[0] - pc[0]) if abs(pc[0]) < 0.05 else 0.0
+        dy = (bc[1] - pc[1]) if abs(pc[1]) < 0.05 else 0.0
+        dz = (bc[2] - pc[2]) if abs(pc[2]) < 0.05 else 0.0
+        ov = float(overlap)
+        f = face.strip().lower()
+        if f == "+z":
+            dz = (bmax[2] - ov) - pmin[2]
+        elif f == "-z":
+            dz = (bmin[2] + ov) - pmax[2]
+        elif f == "+x":
+            dx = (bmax[0] - ov) - pmin[0]
+        elif f == "-x":
+            dx = (bmin[0] + ov) - pmax[0]
+        elif f == "+y":
+            dy = (bmax[1] - ov) - pmin[1]
+        elif f == "-y":
+            dy = (bmin[1] + ov) - pmax[1]
+        placed = part.translate(dx + float(offset[0]), dy + float(offset[1]), dz + float(offset[2]))
+        return (base + placed) if union else placed
+
+    def flange_plate(
+        self,
+        outer_r: float = 36.0,
+        thickness: float = 8.0,
+        *,
+        bore_r: float = 12.0,
+        bolt_count: int = 6,
+        bolt_circle_r: float | None = None,
+        bolt_r: float = 2.6,
+        center: bool = False,
+    ) -> Solid:
+        """CNC bolted circular flange plate with center bore and symmetric bolt circle."""
+        r_out = max(6.0, float(outer_r))
+        th = max(2.0, float(thickness))
+        plate = self.cylinder(radius=r_out, height=th, segments=48, center=center)
+        z_c = 0.0 if center else th * 0.5
+        cutters: list[Solid] = []
+        if bore_r > 0.2:
+            cutters.append(self.cylinder(radius=float(bore_r), height=th + 6.0, segments=36, center=True).translate(0, 0, z_c))
+        n_b = max(0, min(int(bolt_count), 24))
+        if n_b > 0 and bolt_r > 0.2:
+            bcr = float(bolt_circle_r) if bolt_circle_r is not None else (r_out + max(bore_r, 4.0)) * 0.54
+            b_hole = self.cylinder(radius=float(bolt_r), height=th + 6.0, segments=18, center=True).translate(0, 0, z_c)
+            cutters.append(self.circular_pattern(b_hole, n_b, radius=bcr, axis="z"))
+        return self.cut(plate, *cutters) if cutters else plate
+
+    def knurled_cylinder(
+        self,
+        radius: float = 22.0,
+        height: float = 26.0,
+        *,
+        flutes: int = 28,
+        flute_depth: float = 1.0,
+        bore_r: float = 0.0,
+        center: bool = False,
+    ) -> Solid:
+        """Precision machined cylindrical knob / dial / collar with radial grip flutes."""
+        r = max(4.0, float(radius))
+        h = max(3.0, float(height))
+        body = self.cylinder(radius=r, height=h, segments=48, center=center)
+        z_c = 0.0 if center else h * 0.5
+        n_f = max(8, min(int(flutes), 48))
+        fd = max(0.3, min(float(flute_depth), r * 0.22))
+        cut = self.cylinder(radius=fd * 1.15, height=h + 4.0, segments=10, center=True).translate(0, 0, z_c)
+        flute_ring = self.circular_pattern(cut, n_f, radius=r + fd * 0.25, axis="z")
+        res = body - flute_ring
+        if bore_r > 0.2:
+            res = res - self.cylinder(radius=float(bore_r), height=h + 6.0, segments=28, center=True).translate(0, 0, z_c)
+        return res
+
+    def finned_cylinder(
+        self,
+        radius: float = 18.0,
+        height: float = 48.0,
+        *,
+        fin_count: int = 8,
+        fin_r_add: float = 6.0,
+        fin_t: float = 1.8,
+        bore_r: float = 0.0,
+        center: bool = False,
+    ) -> Solid:
+        """Air-cooled finned engine cylinder barrel / motor housing / cylindrical heatsink."""
+        r = max(4.0, float(radius))
+        h = max(8.0, float(height))
+        core = self.cylinder(radius=r, height=h, segments=36, center=center)
+        z0 = -h * 0.5 if center else 0.0
+        n_f = max(2, min(int(fin_count), 24))
+        parts: list[Solid] = [core]
+        margin = max(2.5, h * 0.10)
+        for i in range(n_f):
+            zf = z0 + margin + (h - 2.0 * margin) * (i / max(n_f - 1, 1))
+            parts.append(self.cylinder(radius=r + float(fin_r_add), height=float(fin_t), segments=36, center=True).translate(0, 0, zf))
+        res = self.union(*parts)
+        if bore_r > 0.2:
+            res = res - self.cylinder(radius=float(bore_r), height=h + 6.0, segments=28, center=True).translate(0, 0, z0 + h * 0.5)
+        return res
+
+    def clevis_yoke(
+        self,
+        width: float = 44.0,
+        depth: float = 34.0,
+        height: float = 48.0,
+        *,
+        ear_t: float = 9.0,
+        bore_r: float = 6.0,
+        base_h: float = 14.0,
+    ) -> Solid:
+        """Machined U-shaped clevis / universal-joint yoke with rounded ears and aligned cross-pin bearing bores."""
+        w, d, h = max(16.0, float(width)), max(12.0, float(depth)), max(20.0, float(height))
+        et = max(3.5, min(float(ear_t), w * 0.32))
+        bh = max(5.0, min(float(base_h), h * 0.45))
+        ear_h = max(8.0, h - bh)
+        ear_r = d * 0.5
+        base = self.rounded_box(w, d, bh, r=min(4.0, d * 0.2), center=False)
+        ear_x = w * 0.5 - et * 0.5
+        pin_z = h - ear_r * 0.85
+        ear_rect = self.box(et, d, max(4.0, pin_z - bh + 2.0), center=False).translate(-et * 0.5, -d * 0.5, bh - 1.5)
+        ear_cap = self.cylinder(radius=ear_r, height=et, segments=32, center=True).rotate(0, 90, 0).translate(0, 0, pin_z)
+        ear_single = ear_rect + ear_cap
+        yoke = base + ear_single.translate(ear_x, 0, 0) + ear_single.translate(-ear_x, 0, 0)
+        if bore_r > 0.2:
+            pin_bore = self.cylinder(radius=float(bore_r), height=w + 10.0, segments=28, center=True).rotate(0, 90, 0).translate(0, 0, pin_z)
+            yoke = yoke - pin_bore
+        return yoke
+
+    def impeller_rotor(
+        self,
+        outer_r: float = 40.0,
+        hub_r: float = 13.0,
+        height: float = 28.0,
+        *,
+        blades: int = 8,
+        pitch_deg: float = 34.0,
+        bore_r: float = 5.0,
+        backplate_h: float = 4.5,
+    ) -> Solid:
+        """Precision multi-blade centrifugal impeller / turbofan / propeller rotor resting cleanly on z=0."""
+        ro = max(12.0, float(outer_r))
+        rh = max(4.0, min(float(hub_r), ro * 0.55))
+        h = max(8.0, float(height))
+        bp_h = max(0.0, min(float(backplate_h), h * 0.35))
+        parts: list[Solid] = []
+        if bp_h > 0.5:
+            parts.append(self.cylinder(radius=ro, height=bp_h, segments=48, center=False))
+        hub = self.cone(rh * 1.15, rh * 0.55, h, segments=36, center=False)
+        parts.append(hub)
+        n_b = max(3, min(int(blades), 24))
+        b_len = max(4.0, ro - rh * 0.55)
+        b_h = max(4.0, h * 0.72)
+        b_t = max(1.8, ro * 0.055)
+        blade = (
+            self.beveled_box(b_len, b_t, b_h, bevel=0.5)
+            .rotate(float(pitch_deg), 0.0, 0.0)
+            .translate(rh * 0.65 + b_len * 0.46, 0.0, bp_h + b_h * 0.44)
+        )
+        parts.append(self.circular_pattern(blade, n_b, radius=0.0, axis="z"))
+        res = self.union(*parts)
+        if bore_r > 0.2:
+            res = res - self.cylinder(radius=float(bore_r), height=h + 8.0, segments=28, center=True).translate(0, 0, h * 0.5)
+        return res
+
+    def spur_gear_detailed(
+        self,
+        teeth: int = 24,
+        module: float = 2.2,
+        thickness: float = 12.0,
+        *,
+        bore_r: float = 6.0,
+        hub_r: float | None = None,
+        hub_h: float | None = None,
+        lighten_holes: int = 6,
+        keyway_w: float = 3.0,
+    ) -> Solid:
+        """Machined spur gear with raised central hub, web lightening holes, and bore keyway resting on z=0."""
+        t = max(8, min(int(teeth), 64))
+        m = max(0.8, float(module))
+        th = max(3.0, float(thickness))
+        pitch_r = (m * t) * 0.5
+        root_r = max(4.0, pitch_r - 1.25 * m)
+        g = self.gear(teeth=t, module=m, thickness=th, bore_r=0.0).translate(0, 0, th * 0.5)
+        hr = float(hub_r) if hub_r is not None else max(bore_r + 4.5, root_r * 0.42)
+        hh = float(hub_h) if hub_h is not None else th * 1.55
+        if hh > th and hr < root_r * 0.85:
+            g = g + self.cylinder(radius=hr, height=hh, segments=32, center=False)
+        cutters: list[Solid] = []
+        if bore_r > 0.2:
+            cutters.append(self.cylinder(radius=float(bore_r), height=max(th, hh) + 8.0, segments=28, center=True).translate(0, 0, max(th, hh) * 0.5))
+            if keyway_w > 0.5:
+                kw = float(keyway_w)
+                cutters.append(self.box(kw, kw * 1.1, max(th, hh) + 8.0, center=True).translate(0.0, float(bore_r) + kw * 0.25, max(th, hh) * 0.5))
+        n_lh = max(0, min(int(lighten_holes), 12))
+        web_mid = (hr + root_r) * 0.5
+        hole_r = (root_r - hr) * 0.28
+        if n_lh > 0 and hole_r >= 2.2:
+            lh = self.cylinder(radius=hole_r, height=th + 6.0, segments=20, center=True).translate(0, 0, th * 0.5)
+            cutters.append(self.circular_pattern(lh, n_lh, radius=web_mid, axis="z"))
+        return self.cut(g, *cutters) if cutters else g
+
+    def truss_arm(
+        self,
+        length: float = 90.0,
+        width: float = 24.0,
+        height: float = 18.0,
+        *,
+        pockets: int = 4,
+        wall: float = 3.5,
+    ) -> Solid:
+        """Lightweight CNC pocketed structural truss beam / robotic link along X."""
+        L, W, H = max(20.0, float(length)), max(8.0, float(width)), max(8.0, float(height))
+        beam = self.beveled_box(L, W, H, bevel=min(1.6, H * 0.15))
+        n_p = max(1, min(int(pockets), 10))
+        wl = max(2.2, float(wall))
+        avail = L - 2.0 * wl - (n_p - 1) * wl
+        pw = avail / n_p
+        ph = H - 2.0 * wl
+        if pw >= 4.0 and ph >= 4.0:
+            cuts: list[Solid] = []
+            x0 = -L * 0.5 + wl + pw * 0.5
+            for i in range(n_p):
+                cuts.append(self.box(pw, W + 6.0, ph, center=True).translate(x0 + i * (pw + wl), 0.0, 0.0))
+            beam = self.cut(beam, *cuts)
+        return beam
+
+    def ribbed_bracket(
+        self,
+        width: float = 80.0,
+        depth: float = 65.0,
+        height: float = 70.0,
+        *,
+        thickness: float = 8.0,
+        gussets: int = 2,
+        hole_r: float = 3.2,
+    ) -> Solid:
+        """Heavy-duty CNC 90-degree L-bracket with triangular reinforcement gussets & mounting holes resting on z=0."""
+        W, D, H = max(24.0, float(width)), max(24.0, float(depth)), max(24.0, float(height))
+        t = max(3.0, min(float(thickness), min(D, H) * 0.30))
+        base = self.rounded_box(W, D, t, r=min(4.0, t), center=False)
+        wall = self.rounded_box(W, t, H, r=min(4.0, t), center=False).translate(0.0, -D * 0.5 + t * 0.5, 0.0)
+        parts: list[Solid] = [base, wall]
+        n_g = max(0, min(int(gussets), 4))
+        if n_g > 0:
+            g_pts = [(0.0, 0.0), (D - t - 2.0, 0.0), (0.0, H - t - 2.0)]
+            g_tri = self.extrude_polygon(g_pts, t * 0.85, center=True).rotate(90, 0, 90).translate(0.0, -D * 0.5 + t - 0.5, t - 0.5)
+            if n_g == 1:
+                parts.append(g_tri)
+            else:
+                span = W - t * 2.2
+                for i in range(n_g):
+                    gx = -span * 0.5 + span * (i / (n_g - 1))
+                    parts.append(g_tri.translate(gx, 0.0, 0.0))
+        res = self.union(*parts)
+        if hole_r > 0.5:
+            hr = float(hole_r)
+            cuts = [
+                self.cylinder(radius=hr, height=t + 8.0, segments=20, center=True).translate(sx * W * 0.30, D * 0.18, t * 0.5)
+                for sx in (-1.0, 1.0)
+            ] + [
+                self.cylinder(radius=hr, height=t + 8.0, segments=20, center=True).rotate(90, 0, 0).translate(sx * W * 0.30, -D * 0.5 + t * 0.5, H * 0.62)
+                for sx in (-1.0, 1.0)
+            ]
+            res = self.cut(res, *cuts)
+        return res
+
+    def duct_ring(
+        self,
+        outer_r: float = 44.0,
+        inner_r: float = 38.0,
+        height: float = 24.0,
+        *,
+        struts: int = 4,
+        hub_r: float = 11.0,
+    ) -> Solid:
+        """Aerodynamic circular ducted fan shroud with radial stator struts & center motor hub resting on z=0."""
+        ro = max(14.0, float(outer_r))
+        ri = max(8.0, min(float(inner_r), ro - 2.2))
+        h = max(6.0, float(height))
+        ring = self.cylinder(radius=ro, height=h, segments=48, center=False) - self.cylinder(radius=ri, height=h + 4.0, segments=48, center=True).translate(0, 0, h * 0.5)
+        parts: list[Solid] = [ring]
+        hr = max(3.5, min(float(hub_r), ri * 0.65))
+        if struts > 0:
+            parts.append(self.cylinder(radius=hr, height=h * 0.72, segments=28, center=False))
+            st_len = ri - hr + 3.0
+            strut = self.beveled_box(st_len, 3.2, max(4.0, h * 0.34), bevel=0.5).translate(hr + st_len * 0.5 - 1.5, 0.0, h * 0.25)
+            parts.append(self.circular_pattern(strut, max(2, min(int(struts), 12)), radius=0.0, axis="z"))
+        return self.union(*parts)
+
+    def pipe_elbow(
+        self,
+        radius: float = 6.0,
+        bend_r: float = 18.0,
+        angle_deg: float = 90.0,
+        segments: int = 18,
+    ) -> Solid:
+        """Smooth curved 3D pipe bend / exhaust elbow lying in the XZ plane."""
+        r = max(1.2, float(radius))
+        br = max(r + 2.0, float(bend_r))
+        ang = max(15.0, min(float(angle_deg), 180.0))
+        n = max(6, min(int(segments), 36))
+        seg_len = (math.radians(ang) * br / n) * 1.35
+        pieces: list[Solid] = []
+        for i in range(n + 1):
+            a = math.radians(ang * i / n)
+            px = br * math.sin(a)
+            pz = br * (1.0 - math.cos(a))
+            c = self.cylinder(radius=r, height=seg_len, segments=20, center=True).rotate(0.0, 90.0 - math.degrees(a), 0.0).translate(px, 0.0, pz)
+            pieces.append(c)
+        return self.union(*pieces)
+
+    def t_slot_table(
+        self,
+        width: float = 120.0,
+        depth: float = 85.0,
+        height: float = 12.0,
+        *,
+        slots: int = 3,
+        slot_w: float = 4.5,
+        slot_depth: float = 4.5,
+    ) -> Solid:
+        """CNC milling / router T-slot aluminum worktable resting on z=0."""
+        W, D, H = max(30.0, float(width)), max(24.0, float(depth)), max(6.0, float(height))
+        plate = self.rounded_box(W, D, H, r=2.0, center=False)
+        n_s = max(1, min(int(slots), 7))
+        sw = max(2.0, float(slot_w))
+        sd = max(2.0, min(float(slot_depth), H * 0.65))
+        cuts: list[Solid] = []
+        for i in range(n_s):
+            sy = -D * 0.34 + (D * 0.68 * i / max(n_s - 1, 1)) if n_s > 1 else 0.0
+            cuts.append(self.box(W + 6.0, sw, sd + 1.0, center=True).translate(0.0, sy, H - sd * 0.5 + 0.5))
+            cuts.append(self.box(W + 6.0, sw * 1.75, sd * 0.45, center=True).translate(0.0, sy, H - sd * 0.78))
+        return self.cut(plate, *cuts)
+
+    def serrated_jaw(
+        self,
+        width: float = 60.0,
+        height: float = 22.0,
+        thickness: float = 8.0,
+        *,
+        teeth: int = 10,
+    ) -> Solid:
+        """Machined serrated steel gripping jaw plate (for bench vises, clamps, robot grippers) facing +X."""
+        W, H, T = max(12.0, float(width)), max(8.0, float(height)), max(3.5, float(thickness))
+        plate = self.beveled_box(T, W, H, bevel=min(0.8, T * 0.15))
+        n_t = max(4, min(int(teeth), 20))
+        pitch = (W - 4.0) / n_t
+        cuts: list[Solid] = []
+        for i in range(n_t):
+            ty = -(W - 4.0) * 0.5 + pitch * (i + 0.5)
+            groove = self.box(2.2, pitch * 0.48, H + 4.0, center=True).rotate(0, 0, 45).translate(T * 0.5, ty, 0.0)
+            cuts.append(groove)
+        return self.cut(plate, *cuts)
+
+    def handwheel(
+        self,
+        outer_r: float = 18.0,
+        rim_r: float = 2.8,
+        *,
+        spokes: int = 3,
+        hub_r: float = 5.5,
+        handle_len: float = 12.0,
+    ) -> Solid:
+        """CNC spoked machine handwheel with hub and crank handle (axis along Z; rotate 90 deg for side crank)."""
+        ro = max(8.0, float(outer_r))
+        rr = max(1.5, min(float(rim_r), ro * 0.25))
+        hr = max(3.0, min(float(hub_r), ro * 0.45))
+        rim = self.torus(major_r=ro - rr, minor_r=rr)
+        hub = self.cylinder(radius=hr, height=rr * 2.6, segments=24, center=True)
+        n_s = max(2, min(int(spokes), 6))
+        sp = self.cylinder(radius=rr * 0.72, height=ro - rr, segments=14, center=False).rotate(0, 90, 0).translate(hr * 0.5, 0, 0)
+        spoke_set = self.circular_pattern(sp, n_s, radius=0.0, axis="z")
+        parts: list[Solid] = [rim, hub, spoke_set]
+        if handle_len > 2.0:
+            knob = self.cylinder(radius=rr * 0.95, height=float(handle_len), segments=18, center=False).translate(ro - rr, 0.0, 0.0)
+            parts.append(knob)
+        return self.union(*parts)
+
     # --- Functional Transforms & Booleans ---
 
     def union(self, *solids: Solid) -> Solid:
@@ -2938,6 +3418,7 @@ def _validate_cad_ast(code: str) -> None:
         raise CADExecutionError(f"Syntax error in CAD script (line {exc.lineno}): {exc.msg}") from exc
 
     banned_calls = {"eval", "exec", "compile", "open", "__import__", "input", "breakpoint"}
+    immutable_ops = {"translate", "rotate", "scale", "mirror", "fillet", "chamfer", "shell", "stack_z", "attach"}
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             raise CADSecurityError(
@@ -2948,6 +3429,42 @@ def _validate_cad_ast(code: str) -> None:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id in banned_calls:
                 raise CADSecurityError(f"Call to '{node.func.id}' is not allowed in CAD scripts.")
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr in immutable_ops
+        ):
+            op = node.value.func.attr
+            raise CADExecutionError(
+                f"Line {node.lineno}: `.{op}(...)` is IMMUTABLE and returns a NEW Solid (it does NOT modify in place)! "
+                f"You MUST assign the result, e.g. `part = part.{op}(...)`."
+            )
+        # Catch destructive overwrite bug: `base = cad.attach(base, ear, ...)` (without union=True)
+        # which throws away `base` and replaces it with ONLY the small `ear`!
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr in {"attach", "stack_z"}
+            and len(node.value.args) >= 2
+            and isinstance(node.value.args[0], ast.Name)
+            and node.value.args[0].id == node.targets[0].id
+        ):
+            has_union_true = any(
+                kw.arg == "union" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                for kw in node.value.keywords
+            )
+            if not has_union_true:
+                var = node.targets[0].id
+                fn = node.value.func.attr
+                raise CADExecutionError(
+                    f"Line {node.lineno}: `{var} = cad.{fn}({var}, part, ...)` OVERWRITES `{var}` with ONLY the "
+                    f"second part (destroying `{var}`)! Assign to a new variable (`placed = cad.{fn}({var}, part, ...); "
+                    f"{var} = {var} + placed`) OR pass `union=True`."
+                )
 
 
 def _extract_feature_edges(mesh: trimesh.Trimesh, max_edges: int = 1600) -> np.ndarray:
@@ -3258,11 +3775,31 @@ def execute_cad_script(
         "Mode", "Plane", "Axis", "Align", "GeomType", "Keep", "Select", "SortBy", "Transition",
         "Compound", "Part", "Solid", "Vector", "Location", "Pos", "Rot", "Rotation",
     )
-    safe_bd = (
-        _SimpleNamespace(**{k: getattr(_brep.bd, k) for k in _bd_allow if hasattr(_brep.bd, k)})
+    def _safe_bd_fillet(objects: Any, radius: float) -> Any:
+        for factor in (1.0, 0.65, 0.40, 0.20):
+            try:
+                return _brep.bd.fillet(objects, max(0.15, float(radius) * factor))
+            except Exception:
+                continue
+        return None
+
+    def _safe_bd_chamfer(objects: Any, length: float, *args: Any, **kwargs: Any) -> Any:
+        for factor in (1.0, 0.65, 0.40, 0.20):
+            try:
+                return _brep.bd.chamfer(objects, max(0.15, float(length) * factor), *args, **kwargs)
+            except Exception:
+                continue
+        return None
+
+    safe_bd_dict = (
+        {k: getattr(_brep.bd, k) for k in _bd_allow if hasattr(_brep.bd, k)}
         if (_brep.OPENCASCADE_AVAILABLE and _brep.bd is not None)
         else None
     )
+    if safe_bd_dict is not None:
+        safe_bd_dict["fillet"] = _safe_bd_fillet
+        safe_bd_dict["chamfer"] = _safe_bd_chamfer
+    safe_bd = _SimpleNamespace(**safe_bd_dict) if safe_bd_dict is not None else None
 
     env: dict[str, Any] = {
         "__builtins__": safe_builtins,
@@ -3320,7 +3857,7 @@ def execute_cad_script(
     # Build semantic material groups ONCE and share evaluated C++ manifolds across BOTH STL & GLB!
     labeled_to_export = list(cad._labeled_parts)
     if solid is not None and not any(s is solid for _, _, s in labeled_to_export):
-        labeled_to_export.insert(0, ("body_main", "paint", solid))
+        labeled_to_export.insert(0, ("body_main", "alloy", solid))
 
     grouped_by_mat: dict[str, Solid] = {}
     if labeled_to_export:
@@ -3426,16 +3963,16 @@ def execute_cad_script(
                     continue
         if len(scene.geometry) == 0:
             pm = mesh.copy()
-            m_spec = CAD_MATERIALS["paint"]
+            m_spec = CAD_MATERIALS["alloy"]
             pm.visual = trimesh.visual.TextureVisuals(
                 material=PBRMaterial(
-                    name="paint",
+                    name="alloy",
                     baseColorFactor=m_spec["rgba"],
                     metallicFactor=float(m_spec["metallic"]),
                     roughnessFactor=float(m_spec["roughness"]),
                 )
             )
-            scene.add_geometry(pm, node_name="paint", geom_name="paint")
+            scene.add_geometry(pm, node_name="alloy", geom_name="alloy")
 
         try:
             glb_bytes = bytes(scene.export(file_type="glb"))
@@ -3466,17 +4003,55 @@ def execute_cad_script(
         d_mm = round(float(size[1]), 2)
         h_mm = round(float(size[2]), 2)
 
-        # Native C++ Manifold3D exact metrics (0.4ms total vs 7.6ms pure-Python trimesh!)
+        # Native C++ Manifold3D exact metrics + disconnected shell diagnostics!
+        component_bboxes: list[list[float]] = []
         try:
             vol_cm3 = round(abs(float(solid._m.volume())) / 1000.0, 2)
             area_cm2 = round(float(solid._m.surface_area()) / 100.0, 2)
             is_wt = bool(solid._m.status() == mf.Error.NoError and not solid._m.is_empty())
-            comps = int(len(solid._m.decompose()))
+            decomposed = solid._m.decompose()
+            comps = int(len(decomposed))
+            if comps > 1:
+                for sub_m in decomposed[:10]:
+                    sbb = sub_m.bounding_box()
+                    component_bboxes.append(
+                        [
+                            round(float(sbb[0] + shift[0]), 1),
+                            round(float(sbb[1] + shift[1]), 1),
+                            round(float(sbb[2] + shift[2]), 1),
+                            round(float(sbb[3] + shift[0]), 1),
+                            round(float(sbb[4] + shift[1]), 1),
+                            round(float(sbb[5] + shift[2]), 1),
+                        ]
+                    )
         except Exception:
             vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
             area_cm2 = round(float(mesh.area) / 100.0, 2)
             is_wt = bool(mesh.is_watertight)
             comps = _count_connected_parts(mesh)
+
+        # True 3D-Print & CNC Manufacturability (DFM) Analysis
+        base_contact_mm2 = 0.0
+        overhang_pct = 0.0
+        try:
+            fn = mesh.face_normals
+            fa = mesh.area_faces
+            tri_z = mesh.triangles[:, :, 2]
+            total_area = max(float(np.sum(fa)), 1e-6)
+            # Flat bottom faces resting on z <= 0.4mm build plate
+            base_mask = (fn[:, 2] < -0.92) & (np.max(tri_z, axis=1) <= 0.45)
+            base_contact_mm2 = round(float(np.sum(fa[base_mask])), 1)
+            # Unsupported steep overhangs (>50 deg from vertical, elevated above z=0.6mm)
+            ov_mask = (fn[:, 2] < -0.64) & (np.min(tri_z, axis=1) > 0.6)
+            overhang_pct = round(100.0 * float(np.sum(fa[ov_mask])) / total_area, 1)
+        except Exception:
+            pass
+
+        has_step_flag = bool(step_bytes is not None or (defer_heavy_exports and _brep.OPENCASCADE_AVAILABLE))
+        fits_bed = bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0)
+        cnc_stock_mm = [int(math.ceil(w_mm + 4.0)), int(math.ceil(d_mm + 4.0)), int(math.ceil(h_mm + 4.0))]
+        print_ready = bool(is_wt and comps == 1 and fits_bed and len(mesh.faces) > 0)
+        cnc_ready = bool(is_wt and has_step_flag and vol_cm3 >= 0.2)
 
         # Engineering physics properties: Center of Mass & diagonal Inertia
         try:
@@ -3510,6 +4085,7 @@ def execute_cad_script(
                 "surface_area_cm2": area_cm2,
                 "watertight": is_wt,
                 "connected_components": comps,
+                "component_bboxes": component_bboxes,
                 "material_parts": len(scene.geometry),
                 "part_names": list(scene.geometry.keys()),
                 "center_of_mass_mm": com,
@@ -3518,8 +4094,13 @@ def execute_cad_script(
                 "pla_grams": pla_g,
                 "est_cost_usd": est_cost,
                 "est_print_min": est_min,
-                "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
-                "has_step": bool(step_bytes is not None or (defer_heavy_exports and _brep.OPENCASCADE_AVAILABLE)),
+                "fits_256_bed": fits_bed,
+                "has_step": has_step_flag,
+                "base_contact_mm2": base_contact_mm2,
+                "overhang_pct": overhang_pct,
+                "cnc_stock_mm": cnc_stock_mm,
+                "print_ready": print_ready,
+                "cnc_ready": cnc_ready,
             }
         )
 

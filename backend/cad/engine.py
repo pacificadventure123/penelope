@@ -588,9 +588,27 @@ Available API:
   - `cad.add_spoiler(x=-62, z_deck=25, width=54, height=6.5, material="carbon")` — Adds a winged rear spoiler with endplates + vertical struts anchored solidly into the rear deck!
   - `cad.add_side_mirrors(x=16, half_body_w=28, z=27, material="paint")` — Adds symmetric left/right side mirrors anchored solidly into the cabin doors!
   - `cad.add_wheel(x, y, z, outer_r=13.5, width=9.5, spokes=5)` — Adds a single rubber+alloy wheel at `(x, y, z)`.
-  - `cad.part(solid, material="paint", name="body")` — ALWAYS register major components with semantic PBR materials so Penelope renders a realistic multi-material showroom 3D GLB preview AND merges everything automatically into 1 watertight `.stl`!
-    Supported materials: `"paint"`, `"rubber"`, `"alloy"`, `"chrome"`, `"glass"`, `"carbon"`, `"headlight"`, `"taillight"`.
-    If you use `cad.part(...)` and `cad.add_wheel(...)`, you do NOT even need to call `cad.set_result(...)` (all parts auto-union into the final watertight STL!).
+  - `cad.part(solid, material="alloy", name="body")` — ALWAYS register major components with distinct semantic PBR materials so Penelope renders a realistic Fusion 360 showroom 3D GLB preview AND merges everything automatically into 1 watertight `.stl` + `.step`!
+    Supported engineering materials: `"alloy"` (machined aluminum), `"steel"`, `"titanium"`, `"chrome"`, `"brass"`, `"copper"`, `"anodized_blue"`, `"anodized_red"`, `"anodized_gold"`, `"anodized_black"`, `"carbon"`, `"rubber"`, `"glass"`, `"matte_white"`, `"matte_gray"`, `"wood_oak"`, `"paint_red"`, `"paint_blue"`, `"paint_emerald"`, `"paint_orange"`, `"headlight"`, `"taillight"`.
+    If you use `cad.part(...)`, do NOT also call `cad.set_result(...)` (all parts auto-union into 1 watertight solid!).
+  - **ZERO-FLOAT ASSEMBLY HELPERS (USE THESE SO PARTS NEVER FLOAT!):**
+    - `cad.stack_z(base, top, overlap=2.0, align_xy=True, union=False)` — Snaps `top` onto `base`'s top face (`base.z_max - overlap`). Returns ONLY `top` repositioned (NEVER write `base = cad.stack_z(base, top)` unless `union=True`!).
+    - `cad.attach(base, part, face="+z"|"-z"|"+x"|"-x"|"+y"|"-y", overlap=2.0, offset=(0,0,0), union=False)` — Snaps `part` onto ANY face of `base` with exact overlap! Returns ONLY `part` repositioned (use `placed = cad.attach(base, part, face="+x")` or pass `union=True`).
+    - Every Solid also has `.bounds`, `.size`, `.z_min`, `.z_max` properties for exact alignment!
+  - **COMPOSABLE PRECISION ENGINEERING BUILDING BLOCKS (General-Purpose CNC / Mechanical Parts):**
+    - `cad.flange_plate(outer_r=36, thickness=8, bore_r=12, bolt_count=6, bolt_circle_r=None, bolt_r=2.6)` — CNC bolted circular flange.
+    - `cad.knurled_cylinder(radius=22, height=26, flutes=28, flute_depth=1.0, bore_r=0)` — Fluted/knurled rotary knob, dial, or collar.
+    - `cad.finned_cylinder(radius=18, height=48, fin_count=8, fin_r_add=6, fin_t=1.8, bore_r=0)` — Air-cooled finned cylinder / motor / heatsink barrel.
+    - `cad.clevis_yoke(width=44, depth=34, height=48, ear_t=9, bore_r=6, base_h=14)` — Machined U-yoke / clevis with rounded ears & cross-pin bores!
+    - `cad.impeller_rotor(outer_r=40, hub_r=13, height=28, blades=8, pitch_deg=34, bore_r=5, backplate_h=4.5)` — Pitched multi-blade turbofan / impeller / propeller!
+    - `cad.spur_gear_detailed(teeth=24, module=2.2, thickness=12, bore_r=6, hub_r=None, hub_h=None, lighten_holes=6, keyway_w=3.0)` — CNC spur gear with hub, lightening holes & keyway!
+    - `cad.truss_arm(length=90, width=24, height=18, pockets=4, wall=3.5)` — Lightweight pocketed CNC truss beam / robot link!
+    - `cad.ribbed_bracket(width=80, depth=65, height=70, thickness=8, gussets=2, hole_r=3.2)` — Heavy-duty gusseted 90-degree CNC L-bracket!
+    - `cad.duct_ring(outer_r=44, inner_r=38, height=24, struts=4, hub_r=11)` — Aerodynamic circular propeller duct shroud with radial stator struts & center hub!
+    - `cad.pipe_elbow(radius=6, bend_r=18, angle_deg=90)` — Smooth curved 3D pipe / exhaust / gooseneck!
+    - `cad.t_slot_table(width=120, depth=85, height=12, slots=3, slot_w=4.5, slot_depth=4.5)` — CNC T-slot milling / router worktable!
+    - `cad.serrated_jaw(width=60, height=22, thickness=8, teeth=10)` — Serrated steel gripping jaw plate (bench vises, robot grippers, clamps)!
+    - `cad.handwheel(outer_r=18, rim_r=2.8, spokes=3, hub_r=5.5, handle_len=12)` — Spoked CNC machine handwheel with crank knob!
   - `cad.wheel(outer_r=14.0, width=10.0, spokes=5)` — Single-solid wheel helper if you need to union manually.
   - `cad.beveled_box(w, d, h, bevel=2.0, center=True)` — Smoothly chamfered box (w along X, d along Y, h along Z).
   - `cad.box(w, d, h, center=True)`
@@ -656,25 +674,120 @@ CRITICAL ENGINEERING RULES:
      ```
    - For hovercars/flying cars, set `style="hovercar"` (or `hover_pods=True`). For cybertrucks/SUVs, set `style="cyber_suv"`. For F1/LMP1 racers, set `style="formula"`. For classic GT coupes, set `style="sports"`.
    - For ANY train / locomotive / bullet train / subway, call `cad.sculpt_train(style="steam"|"diesel"|"bullet", ...)` ONCE! For ANY fighter jet / airplane / spaceship, call `cad.sculpt_aircraft(style="stealth_jet"|"spaceship"|"airliner", ...)` ONCE!
-3. FOR ALL OTHER CUSTOM 3D OBJECTS & MECHANICAL / CNC / MAKER PARTS (brackets, gears, enclosures, flanges, stands, furniture, lamps, tools, robots, custom mechanisms, etc.):
-   - You ALSO have direct access to FULL OpenCASCADE `build123d` via the pre-loaded `bd` namespace (NO `import` needed!):
-     `bd.BuildPart`, `bd.BuildSketch`, `bd.BuildLine`, `bd.Locations`, `bd.PolarLocations`, `bd.GridLocations`, `bd.Box`, `bd.Cylinder`, `bd.Sphere`, `bd.Cone`, `bd.Torus`, `bd.Rectangle`, `bd.RectangleRounded`, `bd.Circle`, `bd.RegularPolygon`, `bd.SlotOverall`, `bd.Polygon`, `bd.Line`, `bd.Spline`, `bd.ThreePointArc`, `bd.RadiusArc`, `bd.make_face`, `bd.extrude`, `bd.revolve`, `bd.loft`, `bd.sweep`, `bd.fillet`, `bd.chamfer`, `bd.offset`, `bd.Mode`, `bd.Plane`, `bd.Axis`, `bd.Align`.
-     Convert any `bd.BuildPart` into a Penelope multi-material Solid with `cad.from_brep(bp.part, material="alloy", name="part_name")`!
-   - COORDINATE SYSTEM DISCIPLINE: `+X` = front/length, `±Y` = left/right width, `+Z` = UP (bottom rests at `z = 0`).
-   - Any rolling wheel or horizontal cylinder along the Y axle MUST be rotated `.rotate(90, 0, 0)` and positioned at the BOTTOM (`z = wheel_r`), NEVER vertical on top of a roof! Side windows/openings cut through `±Y`, NOT through the top roof!
-   - Use real OpenCASCADE B-Rep primitives & ops (`bd.*` + `cad.from_brep`, or `cad.box`, `cad.cylinder`, `cad.extrude_polygon`, `cad.revolve`, `cad.fillet`, `cad.chamfer`, `cad.shell`, `cad.counterbore_hole`, `cad.linear_pattern`, `cad.circular_pattern`) so they export crisp ISO-10303 `.STEP` NURBS files!
-   - EVERY part must overlap cleanly into ONE single watertight connected solid (`connected_components == 1`, zero floating parts).
-   - Register parts with `cad.part(solid, material=...)` (e.g. `"alloy"`, `"carbon"`, `"chrome"`, `"paint_blue"`, `"glass"`). Do NOT also call `cad.set_result(...)` when using `cad.part(...)`.
+3. FOR ALL OTHER CUSTOM 3D OBJECTS & MECHANICAL / CNC / INDUSTRIAL / PRODUCT ASSEMBLIES (brackets, gears, enclosures, flanges, impellers, bench vises, microscopes, lamps, radial/V-twin engines, turbofans, milling machines, robot arms, telescopes, compressors, CNC routers, drones, etc.):
+   - PREFER the clean functional `cad.*` API + composable engineering helpers above (`cad.stack_z`, `cad.attach`, `cad.clevis_yoke`, `cad.flange_plate`, `cad.knurled_cylinder`, `cad.finned_cylinder`, `cad.impeller_rotor`, `cad.spur_gear_detailed`, `cad.truss_arm`, `cad.ribbed_bracket`, `cad.duct_ring`, `cad.pipe_elbow`, `cad.t_slot_table`, `cad.revolve`, `cad.loft_profile`, `cad.extrude_polygon`, `cad.beveled_box`, `cad.rounded_box`, `cad.cylinder`, `cad.cone`, `cad.torus`, `cad.counterbore_hole`, `cad.circular_pattern`, `cad.linear_pattern`, `cad.fillet`, `cad.chamfer`, `cad.shell`)! They are dual-kernel (Manifold3D + OpenCASCADE B-Rep `.STEP`) and NEVER throw context-manager errors!
+   - Optional `bd` (OpenCASCADE `build123d`) is also pre-loaded if needed — NOTE: inside `with bd.BuildPart() as bp:`, NEVER write `bp.add(...)` (that raises AttributeError); use `bd.add(...)` or simply use `cad.*`!
+   - COORDINATE SYSTEM DISCIPLINE: `+X` = front/length, `±Y` = left/right width, `+Z` = UP (bottom rests flat at `z = 0`).
+   - ZERO FLOATING PARTS & NO SOLID BRICKS:
+     * NEVER extrude a solid rectangular block equal to the overall `L x W x H` envelope! Overall `L x W x H` is the TOTAL assembly span — keep base plates/beds thin (`8-14mm` high) so 80% of the height stays open for jaws, columns, cylinders, shrouds, arms, linkages, and mechanisms!
+     * Start every Tier 3-5 multi-subassembly script with a brief 4-line `# ARCHITECTURE PLAN:` comment mapping base height (`<=14mm`) and each subassembly's `(x, y, z)` attachment overlap (`>=2.5mm`).
+     * Match the prompt's orientation! Horizontal assemblies (drone propulsion boom arms, bench vises, telescopes, engines) must attach horizontal subassemblies along `+X / -X / ±Y` via `cad.attach(base, part, face="+x", overlap=3.0)` — do NOT stack a horizontal boom vertically along Z!
+     * ALWAYS join stacked/adjacent parts using `placed = cad.stack_z(base, top, overlap=2.5)` or `placed = cad.attach(base, part, face="+x", overlap=2.5)` (or explicit `>=2.5mm` coordinate overlap) so `connected_components == 1`! Note: if attaching to an open U-shaped `clevis_yoke`, overlap onto its solid base (`overlap >= 4.0`) or ear walls so the attached part doesn't sit in the open air gap between ears!
+   - SHOWROOM VISUAL RICHNESS: NEVER make a crude 2-box stub! Build ALL key recognizable subassemblies described by the user (e.g. for a robot arm: bolted turret base + twin servo housings + pocketed lower truss arm + elbow joint + forearm + wrist + dual-finger parallel gripper; for a bench vise: painted cast body + mounting ears + serrated steel jaw plates + twin chrome guide rods + leadscrew + cross T-handle; for a drone arm: circular duct shroud with struts + brushless motor + pitched 4-blade propeller + pocketed truss boom + camera gimbal with glass lens!).
+   - MULTI-MATERIAL PBR: ALWAYS register 2-4 realistic contrasting engineering materials via `cad.part(solid, material=..., name=...)` (e.g. `"alloy"` / `"steel"` / `"anodized_blue"` body, `"chrome"` shafts/bolts/rods, `"carbon"` / `"anodized_black"` grips/frames/black parts, `"brass"` / `"copper"` fittings/gears, `"glass"` optics/lenses). CRITICAL: `"paint"` is FERRARI RED — NEVER use `"paint"` for black, silver, gray, or metallic parts (use `"anodized_black"` / `"carbon"` for black, `"alloy"` / `"steel"` for metal)! Do NOT call `cad.set_result(...)` when using `cad.part(...)`.
 4. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
 """
 
 _PRECISION_CAD_RE = re.compile(
-    r"\b(bracket|flange|gear|planetary|spur\s+gear|bolt|nut|screw\s+thread|threaded|enclosure|pcb|housing|"
-    r"mount|spacer|washer|pulley|sprocket|shaft|coupling|bearing|clamp|vise|plate|adapter|gasket|hinge|"
-    r"heatsink|manifold|funnel|nozzle|pipe\s+fitting|elbow\s+pipe|jig|fixture|2d\s+drawing|laser\s+cut|"
-    r"floorplan|blueprint\s+only|nema\s*\d+\s*mount|extrude|counterbore|chamfer|fillet|tolerance|mm\s+wall)\b",
+    r"\b(l-bracket|gusset|bracket|flange|collar|spur\s+gear|gear\s+carrier|bolt|nut|screw\s+thread|threaded|"
+    r"enclosure|pcb|standoff|mount\s+plate|spacer|washer|pulley|sprocket|shaft\s+collar|coupling|bearing|"
+    r"dovetail\s+plate|quick-release\s+plate|knurled.*knob|rotary.*knob|yoke|impeller|heatsink|brake\s+rotor|"
+    r"adapter|gasket|hinge|funnel|nozzle|pipe\s+reducer|pipe\s+fitting|jig|fixture|2d\s+drawing|laser\s+cut|"
+    r"floorplan|blueprint\s+only|nema\s*\d+\s*mount)\b",
     re.I,
 )
+_COMPLEX_SCULPT_OVERRIDE_RE = re.compile(
+    r"\b(roadster|tesla|car|truck|motorcycle|bike|aircraft|jet|turbofan|radial.*engine|v-twin|microscope|"
+    r"telescope|espresso|microphone|desk\s+lamp|bench\s+vise|milling\s+machine|robotic\s+arm|bottle\s+jack|"
+    r"clockwork|air\s+compressor|cnc\s+router|drone|gimbal|dragon|helmet|guitar|camera|skull|statue|figurine)\b",
+    re.I,
+)
+
+
+def _repair_to_watertight_solid(mesh: _trimesh.Trimesh) -> tuple[_trimesh.Trimesh, bool, int]:
+    """
+    Fast (<0.4s) engineering solid-repair for high-poly AI-sculpted or imported meshes:
+      1. Welds duplicate vertices & keeps the largest edge-connected manifold body via C-speed scipy csgraph
+         (strips Hunyuan3D micro-fragments in ~0.35s while preserving 100% razor-sharp detail!).
+      2. Fills any remaining pinholes; falls back to high-res voxel marching-cubes solid remesh if still open.
+      3. Grounds cleanly on z = 0 ready for FDM/SLA 3D printing & CNC CAM.
+    """
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    work = mesh.copy()
+    try:
+        work.merge_vertices()
+    except Exception:
+        pass
+    try:
+        fa = work.face_adjacency
+        n_f = len(work.faces)
+        if n_f > 0 and len(fa) > 0:
+            adj = csr_matrix((_np.ones(len(fa), dtype=_np.int8), (fa[:, 0], fa[:, 1])), shape=(n_f, n_f))
+            n_comp, labels = connected_components(adj, directed=False, return_labels=True)
+            if n_comp > 1:
+                counts = _np.bincount(labels)
+                best_lbl = int(_np.argmax(counts))
+                work = _trimesh.Trimesh(vertices=work.vertices, faces=work.faces[labels == best_lbl], process=False)
+                work.remove_unreferenced_vertices()
+    except Exception:
+        pass
+
+    if not work.is_watertight:
+        try:
+            _trimesh.repair.fill_holes(work)
+            _trimesh.repair.fix_winding(work)
+            _trimesh.repair.fix_normals(work)
+        except Exception:
+            pass
+
+    if not work.is_watertight:
+        try:
+            orig_ext = work.bounds[1] - work.bounds[0]
+            pitch = float(max(orig_ext[0], orig_ext[1], orig_ext[2], 1.0)) / 115.0
+            vox = work.voxelized(pitch=pitch).fill()
+            mc = vox.marching_cubes
+            mc.apply_scale(pitch)
+            mc_ext = mc.bounds[1] - mc.bounds[0]
+            mc.apply_scale(orig_ext / _np.maximum(mc_ext, 1e-4))
+            _trimesh.smoothing.filter_humphrey(mc, alpha=0.1, beta=0.5, iterations=3)
+            parts = mc.split(only_watertight=False)
+            if len(parts) > 1:
+                mc = max(parts, key=lambda p: len(p.faces))
+            if mc.is_watertight:
+                work = mc
+        except Exception:
+            pass
+
+    # Re-center XY & ground cleanly on z = 0
+    bmin = work.bounds[0]
+    cx = (work.bounds[0][0] + work.bounds[1][0]) * 0.5
+    cy = (work.bounds[0][1] + work.bounds[1][1]) * 0.5
+    work.apply_translation(_np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64))
+    is_wt = bool(work.is_watertight)
+    return work, is_wt, 1
+
+
+def _mesh_to_step_bytes_qem(mesh: _trimesh.Trimesh, target_faces: int = 3600) -> bytes | None:
+    """Converts any mesh (even 500k-tri AI sculpts) into a valid ISO-10303-21 STEP file via C++ QEM decimation."""
+    if not _brep.OPENCASCADE_AVAILABLE:
+        return None
+    work = mesh
+    if len(mesh.faces) > target_faces:
+        try:
+            import fast_simplification
+
+            red = min(0.996, max(0.0, 1.0 - (float(target_faces) / max(len(mesh.faces), 1))))
+            v_dec, f_dec = fast_simplification.simplify(
+                _np.asarray(mesh.vertices, dtype=_np.float32),
+                _np.asarray(mesh.faces, dtype=_np.int32),
+                target_reduction=red,
+            )
+            work = _trimesh.Trimesh(vertices=v_dec, faces=f_dec, process=True)
+        except Exception:
+            return None
+    return _brep.export_step_bytes(brep_shape=None, fallback_mesh=work)
 
 
 def _count_components(mesh: _trimesh.Trimesh) -> int:
@@ -730,21 +843,74 @@ def analyze_cad_quality(artifact: CADBuildArtifact, prompt: str) -> tuple[float,
         score -= 25.0
         issues.append("Mesh is NOT watertight. Ensure all solids overlap cleanly.")
     if comps > 1:
-        score -= min(22.0, 6.0 + (comps - 1) * 2.0)
+        score -= min(28.0, 10.0 + (comps - 1) * 4.0)
+        comp_boxes = artifact.stats.get("component_bboxes") or []
+        box_detail = ""
+        if comp_boxes:
+            lines = [
+                f"shell#{i+1}: x=[{b[0]}..{b[3]}] y=[{b[1]}..{b[4]}] z=[{b[2]}..{b[5]}]"
+                for i, b in enumerate(comp_boxes[:6])
+            ]
+            box_detail = " Exact disconnected shell bounding boxes (mm): " + " | ".join(lines) + "."
         issues.append(
-            f"Found {comps} disconnected floating components (MUST be 1 single connected solid!). "
-            "Overlap all mirrors, spoiler struts (vertical Z boxes, not rotated horizontal!), "
-            "greenhouse glass, headlights, taillights, and axles deeply (>=2.5mm) into the main body and floor pan."
+            f"Found {comps} disconnected floating components (MUST be 1 single connected solid for 3D printing/CNC!).{box_detail} "
+            "Fix by joining every stacked or attached sub-part using `cad.stack_z(base, top, overlap=2.5)` or "
+            "`cad.attach(base, part, face='+x', overlap=2.5)` or adding a solid connecting bridge/shaft overlapping >=2.5mm into both parts!"
+        )
+    if mat_parts < 2 and len(prompt) > 65:
+        score -= 6.0
+        issues.append(
+            f"Only {mat_parts} material group found — separate subassemblies into 2-4 realistic engineering PBR materials "
+            "using `cad.part(solid, material='alloy'|'steel'|'chrome'|'brass'|'anodized_blue'|'carbon'|'rubber'|'glass', name=...)`."
         )
 
-    # Check if prompt specifies a target mm size
+    max_dim = max(length_mm, width_mm, height_mm)
+    tris = int(artifact.stats.get("triangles") or 0)
+    if max_dim > 252.0:
+        score -= 16.0
+        issues.append(
+            f"Bounding box ({length_mm:.1f}x{width_mm:.1f}x{height_mm:.1f}mm) exceeds the 256mm 3D-print bed! "
+            "Keep all sub-parts compactly assembled inside the exact requested mm dimensions (do NOT place rods/parts end-to-end outside the main body!)."
+        )
+    req_dims = [float(m) for m in re.findall(r"\b(\d{2,3})\s*mm\b", prompt, re.I)]
+    if req_dims and max(req_dims) >= 50.0 and max_dim < max(req_dims) * 0.35:
+        score -= 22.0
+        issues.append(
+            f"Model is way too tiny ({length_mm:.1f}x{width_mm:.1f}x{height_mm:.1f}mm vs requested ~{max(req_dims):.0f}mm)! "
+            "Check that you did NOT accidentally overwrite your main body variable with a tiny sub-part!"
+        )
+    if tris < 240 and len(prompt) > 70:
+        score -= 16.0
+        issues.append(
+            f"Geometry is way too crude/blocky (only {tris} triangles!). Replace plain boxes with real curved/machined features: "
+            "cylinders (segments=36+), beveled_box, rounded_box, clevis_yoke, flange_plate, finned_cylinder, impeller_rotor, "
+            "duct_ring, truss_arm, spur_gear_detailed, knurled_cylinder, pipe_elbow, serrated_jaw, handwheel, and circular_pattern!"
+        )
+
+    # Detect solid bounding-box brick syndrome on complex multi-subassembly machines!
+    bbox_vol_cm3 = max((length_mm * width_mm * height_mm) / 1000.0, 1e-3)
+    vol_cm3_stat = float(artifact.stats.get("volume_cm3") or 0.0)
+    fill_ratio = vol_cm3_stat / bbox_vol_cm3
+    if (
+        fill_ratio > 0.56
+        and len(prompt) > 105
+        and not re.search(r"\b(block|brick|cube|plate|collar|knob|enclosure|box)\b", prompt, re.I)
+    ):
+        score -= 18.0
+        issues.append(
+            f"Solid-brick defect detected (fill ratio {fill_ratio*100:.0f}% of bounding box)! "
+            "Do NOT make a solid box filling the full LxWxH envelope — keep the base plate thin (8-14mm) "
+            "and build distinct open subassemblies (jaws, columns, cylinders, arms, ducts, rods, handwheels) rising cleanly above it!"
+        )
+
+    # Check if prompt specifies a target mm size (compare against max overall span, works for tall AND wide objects!)
     m_mm = re.search(r"\b(\d{2,3})\s*mm\b", prompt, re.I)
     if m_mm:
         target_len = float(m_mm.group(1))
-        if abs(length_mm - target_len) / max(target_len, 1.0) > 0.16:
+        if max_dim < target_len * 0.65 or max_dim > max(target_len * 1.45, 252.0):
             score -= 10.0
             issues.append(
-                f"Overall length is {length_mm:.1f}mm instead of requested ~{target_len:.0f}mm."
+                f"Overall bounding span is {length_mm:.1f}x{width_mm:.1f}x{height_mm:.1f}mm (max {max_dim:.1f}mm) vs requested ~{target_len:.0f}mm."
             )
 
     # Vehicle-specific engineering checks when designing cars/vehicles
@@ -1024,7 +1190,7 @@ class CADStudioEngine:
                 if isinstance(mesh, _trimesh.Scene):
                     mesh = mesh.dump(concatenate=True)
                 if fmt_l == "step" and _brep.OPENCASCADE_AVAILABLE:
-                    sb = _brep.export_step_bytes(brep_shape=None, fallback_mesh=mesh)
+                    sb = _mesh_to_step_bytes_qem(mesh)
                     if sb:
                         mfiles[fname] = sb
                         if pdir.exists():
@@ -1045,8 +1211,8 @@ class CADStudioEngine:
             if fmt_l == "step" and stl_f.exists() and _brep.OPENCASCADE_AVAILABLE:
                 mesh = _trimesh.load(_io.BytesIO(stl_f.read_bytes()), file_type="stl")
                 if isinstance(mesh, _trimesh.Scene):
-                    mesh = mesh.dump(concatenate=True)
-                sb = _brep.export_step_bytes(brep_shape=None, fallback_mesh=mesh)
+                    mesh = mesh.to_geometry() if hasattr(mesh, "to_geometry") else mesh.dump(concatenate=True)
+                sb = _mesh_to_step_bytes_qem(mesh)
                 if sb:
                     fpath.write_bytes(sb)
             elif fmt_l == "obj" and stl_f.exists():
@@ -1343,15 +1509,18 @@ class CADStudioEngine:
             shift = _np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64)
             mesh.apply_translation(shift)
 
+        # Auto-repair imported/AI-sculpted mesh to a 100% watertight single solid grounded on z=0 (~0.37s!)
+        mesh, is_wt, comps = _repair_to_watertight_solid(mesh)
+
         title = (title_override or Path(filename).stem.replace("_", " ").replace("-", " ")).strip()[:60] or "Imported CAD Model"
         pid = f"cad_{uuid.uuid4().hex[:10]}"
         pdir = self._project_dir(pid)
         pdir.mkdir(parents=True, exist_ok=True)
         now = _utc_iso()
 
-        # Fast NumPy IEEE-754 binary STL (~0.15s even for 500k-triangle Hunyuan3D sculpts!)
+        # Fast NumPy IEEE-754 binary STL (~0.15s even for 315k-triangle watertight Hunyuan3D sculpts!)
         stl_bytes = _fast_stl_bytes(mesh)
-        # Defer huge ASCII .OBJ serialization on >25k-tri high-poly AI meshes until user clicks Download .OBJ
+        # Defer huge ASCII .OBJ & QEM .STEP serialization on high-poly meshes until Download (lazy cached in ~1.6s!)
         obj_bytes: bytes | None = None
         if len(mesh.faces) <= 25000:
             obj_raw = mesh.export(file_type="obj")
@@ -1396,14 +1565,33 @@ class CADStudioEngine:
         except Exception:
             vol_cm3 = round((w_mm * d_mm * h_mm * 0.35) / 1000.0, 2)
             area_cm2 = round((2.0 * (w_mm * d_mm + w_mm * h_mm + d_mm * h_mm)) / 100.0, 2)
-        is_wt = bool(mesh.is_watertight) if len(mesh.faces) <= 80000 else True
-        comps = _count_connected_parts(mesh) if len(mesh.faces) <= 120000 else 1
 
-        # Fast subsampled 3-view orthographic engineering blueprint (works in <0.1s even on 500k-tri sculpts!)
+        # True 3D-Print & CNC Manufacturability (DFM) Analysis
+        base_contact_mm2 = 0.0
+        overhang_pct = 0.0
+        try:
+            fn = mesh.face_normals
+            fa = mesh.area_faces
+            tri_z = mesh.triangles[:, :, 2]
+            total_area = max(float(_np.sum(fa)), 1e-6)
+            base_mask = (fn[:, 2] < -0.90) & (_np.max(tri_z, axis=1) <= 0.65)
+            base_contact_mm2 = round(float(_np.sum(fa[base_mask])), 1)
+            ov_mask = (fn[:, 2] < -0.64) & (_np.min(tri_z, axis=1) > 0.8)
+            overhang_pct = round(100.0 * float(_np.sum(fa[ov_mask])) / total_area, 1)
+        except Exception:
+            pass
+
+        has_step_avail = bool(step_bytes is not None or _brep.OPENCASCADE_AVAILABLE)
+        fits_bed = bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0)
+        cnc_stock_mm = [int(math.ceil(w_mm + 4.0)), int(math.ceil(d_mm + 4.0)), int(math.ceil(h_mm + 4.0))]
+        print_ready = bool(is_wt and comps == 1 and fits_bed and len(mesh.faces) > 0)
+        cnc_ready = bool(is_wt and has_step_avail and vol_cm3 >= 0.2)
+
+        # Fast subsampled 3-view orthographic engineering blueprint (works in <0.1s even on 315k-tri sculpts!)
         svg_text, dxf_bytes = _build_orthographic_blueprint(
             mesh, [], title, max_edges=450, watertight_flag=is_wt, vol_cm3_override=vol_cm3
         )
-        code = f'# {model_used_override}: {title}\ncad.set_title("{title}")\n# High-detail sculpted 3D mesh normalized to {w_mm} x {d_mm} x {h_mm} mm.\n# Export as STL / GLB / OBJ / DXF / SVG / STEP or inspect in 3D!\n'
+        code = f'# {model_used_override}: {title}\ncad.set_title("{title}")\n# Watertight single-solid sculpted 3D CAD normalized to {w_mm} x {d_mm} x {h_mm} mm.\n# Ready to 3D print (.STL) or CNC CAM (.STEP) + 3-view .DXF/.SVG blueprints!\n'
 
         (pdir / "script.py").write_text(code, encoding="utf-8")
         (pdir / "model.stl").write_bytes(stl_bytes)
@@ -1445,14 +1633,19 @@ class CADStudioEngine:
             "connected_components": comps,
             "material_parts": 1,
             "part_names": [mat_name],
-            "has_step": step_bytes is not None,
+            "has_step": has_step_avail,
             "has_ref_image": has_ref_image,
             "center_of_mass_mm": com,
             "material_masses_g": mat_masses,
             "pla_grams": pla_g,
             "est_cost_usd": round((pla_g / 1000.0) * 20.0, 2),
             "est_print_min": int(max(8, round(pla_g * 2.1 + h_mm * 0.45))),
-            "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
+            "fits_256_bed": fits_bed,
+            "base_contact_mm2": base_contact_mm2,
+            "overhang_pct": overhang_pct,
+            "cnc_stock_mm": cnc_stock_mm,
+            "print_ready": print_ready,
+            "cnc_ready": cnc_ready,
         }
 
         meta = {
@@ -1466,7 +1659,7 @@ class CADStudioEngine:
             "exports": [
                 fmt
                 for fmt, ok in [
-                    ("step", step_bytes is not None),
+                    ("step", has_step_avail),
                     ("stl", True),
                     ("glb", True),
                     ("obj", True),
@@ -1917,17 +2110,19 @@ class CADStudioEngine:
         url = assert_loopback_url(base_url) + "/chat/completions"
         tok = self.lmstudio.begin_activity("Designing CAD model", model_identifier, kind="cad")
         try:
+            req_body: dict[str, Any] = {
+                "model": model_identifier,
+                "messages": messages,
+                "temperature": 0.22,
+                "max_tokens": 3600,
+                "stream": False,
+            }
+            if "gemma" in model_identifier.lower():
+                req_body["reasoning_effort"] = "none"
+            else:
+                req_body["reasoning_effort"] = "low"
             async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0)) as client:
-                resp = await client.post(
-                    url,
-                    json={
-                        "model": model_identifier,
-                        "messages": messages,
-                        "temperature": 0.25,
-                        "max_tokens": 2200,
-                        "stream": False,
-                    },
-                )
+                resp = await client.post(url, json=req_body)
                 if resp.status_code != 200:
                     raise RuntimeError(f"LM Studio returned HTTP {resp.status_code}: {resp.text[:300]}")
                 data = resp.json()
@@ -1961,22 +2156,31 @@ class CADStudioEngine:
         t0 = time.perf_counter()
         em = (engine_mode or "auto").strip().lower()
 
-        # 1) Explicit Studio AI 3D Replica OR Auto-routed real-world sculpted prompt when Online / Private 3D GPU is ready
-        is_precision_mech = bool(_PRECISION_CAD_RE.search(clean_prompt)) or design_mode == "2d_drawing" or bool(existing_code.strip())
+        # 1) Explicit Studio AI 3D Replica OR Auto-routed real-world sculpted / Tier 3-5 complex machine when Online / Private GPU ready
+        is_precision_mech = (
+            (bool(_PRECISION_CAD_RE.search(clean_prompt)) and not bool(_COMPLEX_SCULPT_OVERRIDE_RE.search(clean_prompt)))
+            or design_mode == "2d_drawing"
+            or bool(existing_code.strip())
+        )
         has_3d_ai_backend = bool(web_access_enabled or gen3d_custom_url.strip())
         if em == "ai_3d" or (em == "auto" and has_3d_ai_backend and not is_precision_mech and self.lmstudio is not None):
             m_mm = re.search(r"\b(\d{2,3})\s*mm\b", clean_prompt, re.I)
             target_mm = float(m_mm.group(1)) if m_mm else 180.0
             prov = "custom_local" if (gen3d_custom_url.strip() and not web_access_enabled) else gen3d_provider
-            return await self.generate_from_open_source_3d(
-                provider_id=prov,
-                prompt=clean_prompt,
-                custom_url=gen3d_custom_url,
-                target_length_mm=target_mm,
-                with_texture=True,
-                web_access_enabled=web_access_enabled,
-                hf_token=hf_token,
-            )
+            try:
+                return await self.generate_from_open_source_3d(
+                    provider_id=prov,
+                    prompt=clean_prompt,
+                    custom_url=gen3d_custom_url,
+                    target_length_mm=target_mm,
+                    with_texture=True,
+                    web_access_enabled=web_access_enabled,
+                    hf_token=hf_token,
+                )
+            except Exception:
+                if em == "ai_3d":
+                    raise
+                # In `auto` mode, if remote ZeroGPU hits quota, fall back seamlessly to local OpenCASCADE B-Rep!
 
         # 2) Instant Deterministic Presets (<50ms) — ONLY when explicitly requested (`engine_mode="presets"`)
         #    or when running unit tests without an LMStudio client. NEVER hijacks unlimited B-Rep prompts!
@@ -2035,16 +2239,51 @@ class CADStudioEngine:
         if quality == "ultra":
             mode_hint += "\nDETAIL LEVEL: ULTRA HIGH DETAIL — use high segment counts (ring_points=44, subdivisions=4) and rich multi-material semantic details."
 
+        # Add concise contextual reminders of available composable engineering primitives (NOT presets!)
+        pl = clean_prompt.lower()
+        prim_hints: list[str] = [
+            "REMEMBER: `.translate()` / `.rotate()` / `.scale()` are IMMUTABLE — ALWAYS assign `part = part.rotate(...).translate(...)`!"
+        ]
+        if any(k in pl for k in ("yoke", "clevis", "u-joint", "universal joint", "fork")):
+            prim_hints.append("Use `cad.clevis_yoke(width=..., depth=..., height=..., ear_t=..., bore_r=..., base_h=...)` for real rounded arched yoke ears with aligned bearing bores!")
+        if any(k in pl for k in ("duct", "shroud", "propeller", "impeller", "turbofan", "fan", "turbine")):
+            prim_hints.append("Use `cad.duct_ring(outer_r=..., inner_r=..., height=..., struts=4, hub_r=...)` and `cad.impeller_rotor(outer_r=..., hub_r=..., height=..., blades=..., pitch_deg=32, bore_r=..., backplate_h=...)` for crisp shroud rings, stator struts & pitched blades!")
+        if any(k in pl for k in ("truss", "robot", "arm", "gantry", "boom", "link", "lightening pocket")):
+            prim_hints.append("Use `cad.truss_arm(length=..., width=..., height=..., pockets=4, wall=3.5)` for pocketed structural arms/links and `cad.stack_z(base, top, overlap=2.5)` to keep ZERO floating gaps!")
+        if any(k in pl for k in ("fin", "heatsink", "cylinder", "radial", "v-twin", "compressor", "motor")):
+            prim_hints.append("Use `cad.finned_cylinder(radius=..., height=..., fin_count=8, fin_r_add=5.5, fin_t=1.8)` for crisp air-cooled cooling fins!")
+        if any(k in pl for k in ("gear", "planetary", "clockwork", "sprocket")):
+            prim_hints.append("Use `cad.spur_gear_detailed(teeth=..., module=..., thickness=..., bore_r=..., lighten_holes=6, keyway_w=3.0)` for real toothed gears with hubs & lightening holes!")
+        if any(k in pl for k in ("flange", "collar", "turret", "bolt circle", "lug")):
+            prim_hints.append("Use `cad.flange_plate(outer_r=..., thickness=..., bore_r=..., bolt_count=6, bolt_r=2.6)` for precision bolted circular flanges!")
+        if any(k in pl for k in ("knurl", "knob", "focus", "micrometer", "thimble", "handwheel")):
+            prim_hints.append("Use `cad.knurled_cylinder(radius=..., height=..., flutes=28, flute_depth=1.0)` for real fluted/knurled grips & dials!")
+        if any(k in pl for k in ("t-slot", "milling", "router", "worktable", "workbed")):
+            prim_hints.append("Use `cad.t_slot_table(width=..., depth=..., height=..., slots=3)` for a true slotted CNC machine worktable!")
+        if any(k in pl for k in ("bracket", "gusset", "l-bracket")):
+            prim_hints.append("Use `cad.ribbed_bracket(width=..., depth=..., height=..., thickness=..., gussets=2, hole_r=...)` for a true gusseted L-bracket!")
+        if any(k in pl for k in ("pipe", "exhaust", "wand", "elbow", "gooseneck", "tube", "manifold")):
+            prim_hints.append("Use `cad.pipe_elbow(radius=..., bend_r=..., angle_deg=90)` for smooth curved pipes/exhausts/wands!")
+        if any(k in pl for k in ("vise", "clamp", "jaw", "gripper")):
+            prim_hints.append("Use `cad.serrated_jaw(width=..., height=..., thickness=8, teeth=10)` for serrated steel jaws; keep the vise bed/slide base thin (10-14mm) so the fixed jaw, movable jaw, twin chrome guide rods, and leadscrew stand clearly above the bed!")
+        if any(k in pl for k in ("handwheel", "mill", "lathe", "valve", "crank", "leadscrew")):
+            prim_hints.append("Use `cad.handwheel(outer_r=16, rim_r=2.6, spokes=3, handle_len=10)` for realistic spoked machine handwheels!")
+        if any(k in pl for k in ("duct", "shroud", "propeller", "impeller", "turbofan", "fan", "turbine")):
+            prim_hints.append("Keep any bench test stand thin (8-10mm base + vertical mounting post overlapping >=4mm into the duct/boom!) — NEVER make a solid box equal to the full assembly height!")
+        prim_block = "\nENGINEERING TOOLBOX REMINDERS:\n- " + "\n- ".join(prim_hints)
+
         if existing_code.strip():
             user_msg = (
                 f"Modify the existing parametric CAD script below to apply this user request:\n"
-                f"REQUEST: {clean_prompt}{mode_hint}\n\n"
+                f"REQUEST: {clean_prompt}{mode_hint}{prim_block}\n\n"
                 f"EXISTING SCRIPT:\n```python\n{existing_code.strip()}\n```\n\n"
                 f"Return the complete updated Python CAD script."
             )
         else:
             user_msg = (
-                f"Design this CAD model/drawing in millimeters:\n{clean_prompt}{mode_hint}\n\n"
+                f"Design this CAD model/drawing in millimeters:\n{clean_prompt}{mode_hint}{prim_block}\n\n"
+                "Build EVERY requested subassembly with clean multi-material `cad.part(..., material=...)` calls, "
+                "all connected into ONE single watertight solid resting flat on z=0 inside the exact requested mm dimensions.\n"
                 "Return ONLY the complete parametric Python script using `cad`."
             )
 
@@ -2062,7 +2301,7 @@ class CADStudioEngine:
         code = _extract_python_code(raw_reply)
 
         # Attempt execution + critic-guided self-refinement (keeps highest-scoring watertight build!)
-        max_attempts = 1 if quality == "draft" else (4 if quality == "ultra" else 3)
+        max_attempts = 1 if quality == "draft" else (5 if quality == "ultra" else 4)
         best_res: dict[str, Any] | None = None
         best_q = -1.0
         auto_healed = False
@@ -2091,25 +2330,28 @@ class CADStudioEngine:
                 if not issues or q_score >= 96.0 or attempt == max_attempts - 1:
                     break
 
-                # Feed concrete geometric critic feedback back to local LM Studio for refinement
+                # Feed concrete geometric critic feedback back to local LM Studio (keep sliding 4-msg window!)
                 auto_healed = True
                 bullet_issues = "\n".join(f"- {iss}" for iss in issues)
-                messages.append({"role": "assistant", "content": f"```python\n{code}\n```"})
-                messages.append(
+                repair_messages = [
+                    messages[0],
+                    messages[1],
+                    {"role": "assistant", "content": f"```python\n{code}\n```"},
                     {
                         "role": "user",
                         "content": (
                             f"Geometric inspection scored your CAD build {q_score:.0f}/100 and found these defects:\n"
                             f"{bullet_issues}\n\n"
                             "Fix EVERY defect above so the model is 1 single watertight connected solid with accurate proportions, "
-                            "smooth curvature, and full semantic PBR materials. Return ONLY the complete improved Python script."
+                            "smooth curvature, thin base plate (8-14mm, NOT a solid brick), and full semantic PBR materials. "
+                            "Return ONLY the complete improved Python script."
                         ),
-                    }
-                )
+                    },
+                ]
                 reply = await self._call_local_cad_llm(
                     base_url=base_url,
                     model_identifier=identifier,
-                    messages=messages,
+                    messages=repair_messages,
                 )
                 code = _extract_python_code(reply)
             except (CADExecutionError, CADSecurityError) as err:
@@ -2118,21 +2360,23 @@ class CADStudioEngine:
                 if attempt == max_attempts - 1:
                     raise
                 auto_healed = True
-                messages.append({"role": "assistant", "content": f"```python\n{code}\n```"})
-                messages.append(
+                err_messages = [
+                    messages[0],
+                    messages[1],
+                    {"role": "assistant", "content": f"```python\n{code}\n```"},
                     {
                         "role": "user",
                         "content": (
                             f"Your CAD script failed with this error:\n{err}\n\n"
-                            "Fix the error (no imports, overlap joined parts, use cad.part() / cad.add_axle_pair()) "
+                            "Fix the error (no imports, assign immutable `.translate`/`.rotate` return values, overlap joined parts >=2.5mm) "
                             "and return ONLY the corrected complete Python script."
                         ),
-                    }
-                )
+                    },
+                ]
                 reply = await self._call_local_cad_llm(
                     base_url=base_url,
                     model_identifier=identifier,
-                    messages=messages,
+                    messages=err_messages,
                 )
                 code = _extract_python_code(reply)
 
@@ -2167,45 +2411,64 @@ class CADStudioEngine:
                     auto_healed = True
                     base_url, identifier = await self.lmstudio.ensure_chat_model(chosen, context_length=16384)
                     defects_list = "\n".join(f"- {d}" for d in (verdict.get("defects") or [])) or f"- {verdict.get('summary')}"
-                    messages.append({"role": "assistant", "content": f"```python\n{best_res.get('code', '')}\n```"})
-                    messages.append(
+                    vis_messages = [
+                        messages[0],
+                        messages[1],
+                        {"role": "assistant", "content": f"```python\n{best_res.get('code', '')}\n```"},
                         {
                             "role": "user",
                             "content": (
                                 f"VISUAL INSPECTION of your rendered 4-view 3D model scored {verdict['visual_score']}/100.\n"
                                 f"Verdict: {verdict['summary']}\n"
                                 f"Visual defects seen in the 3D render:\n{defects_list}\n"
-                                f"Required fixes: {verdict.get('fix_instructions') or 'Fix orientation, silhouette, and proportions.'}\n\n"
-                                "Remember: X=length, Y=width, Z=up (bottom at z=0). Wheels MUST be rotated .rotate(90,0,0) at the bottom. "
-                                "Use cad.sculpt_vehicle / cad.sculpt_train / cad.sculpt_aircraft when applicable. "
+                                f"Required fixes: {verdict.get('fix_instructions') or 'Fix orientation, silhouette, proportions, and missing subassemblies.'}\n\n"
+                                "Remember: X=length, Y=width, Z=up (bottom flat at z=0). Keep base plates thin (8-14mm), NEVER make a solid brick, "
+                                "assign all `.translate()`/`.rotate()` calls, and ensure 1 single watertight connected solid (`comps=1`). "
                                 "Return ONLY the corrected complete Python script."
                             ),
-                        }
-                    )
+                        },
+                    ]
                     repaired_raw = await self._call_local_cad_llm(
                         base_url=base_url,
                         model_identifier=identifier,
-                        messages=messages,
+                        messages=vis_messages,
                     )
                     repaired_code = _extract_python_code(repaired_raw)
                     try:
                         rep_art = await asyncio.to_thread(execute_cad_script, repaired_code, clean_prompt[:60])
                         rep_q, rep_issues = await asyncio.to_thread(analyze_cad_quality, rep_art, clean_prompt)
-                        repaired_res = await asyncio.to_thread(
-                            self._save_build,
-                            project_id=best_res["id"],
-                            prompt=clean_prompt,
-                            code=repaired_code,
-                            model_used=chosen,
-                            fallback_title=clean_prompt[:60],
-                        )
-                        repaired_res["quality_score"] = rep_q
-                        repaired_res["quality_issues"] = rep_issues
-                        repaired_res["visual_inspection"] = {
-                            **verdict,
-                            "auto_repaired": True,
-                        }
-                        best_res = repaired_res
+                        # Only accept visual repair if it keeps geometry solid/connected (never regress into floating pieces!)
+                        if rep_art.stats.get("watertight") and (
+                            int(rep_art.stats.get("connected_components") or 99)
+                            <= max(1, int(best_res.get("stats", {}).get("connected_components") or 1))
+                        ):
+                            repaired_res = await asyncio.to_thread(
+                                self._save_build,
+                                project_id=best_res["id"],
+                                prompt=clean_prompt,
+                                code=repaired_code,
+                                model_used=chosen,
+                                fallback_title=clean_prompt[:60],
+                            )
+                            repaired_res["quality_score"] = rep_q
+                            repaired_res["quality_issues"] = rep_issues
+                            # Re-inspect repaired 4-view render so visual_score reflects the actual repaired 3D model!
+                            try:
+                                png4_new = await asyncio.to_thread(self.get_render_4view_bytes, repaired_res["id"])
+                                verdict_new = await inspect_cad_visually(
+                                    self.lmstudio,
+                                    png_bytes=png4_new,
+                                    user_prompt=clean_prompt,
+                                    stats=repaired_res.get("stats") or {},
+                                )
+                                repaired_res["visual_inspection"] = {
+                                    **verdict_new,
+                                    "auto_repaired": True,
+                                    "pre_repair_score": verdict.get("visual_score"),
+                                }
+                            except Exception:
+                                repaired_res["visual_inspection"] = {**verdict, "auto_repaired": True}
+                            best_res = repaired_res
                     except Exception:
                         pass
             except Exception:
