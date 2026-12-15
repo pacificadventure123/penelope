@@ -299,6 +299,7 @@ def test_release_date_sorting_and_live_meta_parser() -> None:
     from backend.videos.service import _apply_release_sort, _extract_release_year
 
     assert _extract_release_year("Classic Sci-Fi Movie (1998) Full HD", "2 years ago") == 1998
+    assert _extract_release_year("Home Alone (1990) Full Movie New 2027", "2 days ago") == 1990
     assert _extract_release_year("New Action Movie 2026 Full Movie", "3 days ago") == 2026
 
     sample = [

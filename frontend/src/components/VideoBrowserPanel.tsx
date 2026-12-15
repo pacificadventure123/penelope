@@ -109,6 +109,7 @@ export function VideoBrowserPanel({
   // Live Networks with health check & auto-healing
   const [networks, setNetworks] = useState<LiveNetworkEntry[]>([])
   const [networkCategoryFilter, setNetworkCategoryFilter] = useState<string>('All')
+  const [networkSearch, setNetworkSearch] = useState<string>('')
   const [checkingNetworks, setCheckingNetworks] = useState(false)
   const [resolvingNetId, setResolvingNetId] = useState<string | null>(null)
   const [networkNotice, setNetworkNotice] = useState<string | null>(null)
@@ -119,13 +120,18 @@ export function VideoBrowserPanel({
     return ['All', ...cats]
   }, [networks])
 
-  const filteredNetworks = useMemo(
-    () =>
-      networkCategoryFilter === 'All'
-        ? networks
-        : networks.filter((n) => n.category === networkCategoryFilter),
-    [networks, networkCategoryFilter],
-  )
+  const filteredNetworks = useMemo(() => {
+    const q = networkSearch.trim().toLowerCase()
+    return networks.filter((n) => {
+      if (networkCategoryFilter !== 'All' && n.category !== networkCategoryFilter) return false
+      if (!q) return true
+      return (
+        n.name.toLowerCase().includes(q) ||
+        n.category.toLowerCase().includes(q) ||
+        (n.video?.title || '').toLowerCase().includes(q)
+      )
+    })
+  }, [networks, networkCategoryFilter, networkSearch])
 
   const [bookmarks, setBookmarks] = useState<VideoItem[]>([])
   const [history, setHistory] = useState<VideoItem[]>([])
@@ -1089,24 +1095,33 @@ export function VideoBrowserPanel({
               )}
 
               {networks.length > 0 && (
-                <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[11px]">
-                  {networkCategories.map((cat) => (
-                    <button
-                      key={cat}
-                      onClick={() => setNetworkCategoryFilter(cat)}
-                      className={`rounded-full px-2.5 py-0.5 font-medium transition ${
-                        networkCategoryFilter === cat
-                          ? 'bg-rose-500 text-white'
-                          : 'border border-white/10 bg-[#151a2b] text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {cat} (
-                      {cat === 'All'
-                        ? networks.filter((n) => n.status === 'live').length
-                        : networks.filter((n) => n.category === cat && n.status === 'live').length}
-                      )
-                    </button>
-                  ))}
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {networkCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        onClick={() => setNetworkCategoryFilter(cat)}
+                        className={`rounded-full px-2.5 py-0.5 font-medium transition ${
+                          networkCategoryFilter === cat
+                            ? 'bg-rose-500 text-white'
+                            : 'border border-white/10 bg-[#151a2b] text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {cat} (
+                        {cat === 'All'
+                          ? networks.filter((n) => n.status === 'live').length
+                          : networks.filter((n) => n.category === cat && n.status === 'live').length}
+                        )
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="text"
+                    value={networkSearch}
+                    onChange={(e) => setNetworkSearch(e.target.value)}
+                    placeholder={`Filter ${networks.length} networks...`}
+                    className="w-48 rounded-lg border border-white/10 bg-[#0b0e18] px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-rose-400/50"
+                  />
                 </div>
               )}
 

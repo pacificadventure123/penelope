@@ -42,13 +42,20 @@ def _parse_duration_seconds(text: str) -> int | None:
 
 
 def _extract_release_year(title: str, published: str = "") -> int | None:
-    """Extracts a plausible release year (1920–2027) from a movie/show title or published text."""
+    """
+    Extracts a plausible release year (1920–2026) from a movie/show title or published text.
+    Prefers explicit parenthesized years like '(1990)' over trailing clickbait years.
+    """
+    paren = [int(y) for y in re.findall(r"\((19[2-9]\d|20[0-2]\d)\)", title)]
+    valid_paren = [y for y in paren if 1920 <= y <= 2026]
+    if valid_paren:
+        return valid_paren[0]
+
     years = [int(y) for y in re.findall(r"\b(19[2-9]\d|20[0-2]\d)\b", title)]
-    if years:
-        # Prefer the most recent plausible year mentioned in title
-        valid = [y for y in years if 1920 <= y <= 2027]
-        if valid:
-            return max(valid)
+    valid = [y for y in years if 1920 <= y <= 2026]
+    if valid:
+        return max(valid)
+
     # Fallback estimate from relative published date (e.g., '2 years ago')
     m = re.search(r"(\d+)\s+year", published.lower())
     if m:

@@ -39,6 +39,9 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         "handle": "CBSNews",
         "fallback_query": "CBS News 24/7 live",
         "match_terms": ["cbs news"],
+        "hls_urls": [
+            "https://cbsn-us.cbsnstream.cbsnews.com/out/v1/55a8648e8f134e82a470f83d562deeca/master.m3u8"
+        ],
         "badge_color": "#60a5fa",
     },
     {
@@ -93,6 +96,9 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         "handle": "DWNews",
         "fallback_query": "DW News livestream english",
         "match_terms": ["dw news"],
+        "hls_urls": [
+            "https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/index.m3u8"
+        ],
         "badge_color": "#22d3ee",
     },
     {
@@ -102,6 +108,9 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         "handle": "FRANCE24English",
         "fallback_query": "FRANCE 24 English live",
         "match_terms": ["france 24"],
+        "hls_urls": [
+            "https://static.france24.com/live/F24_EN_HI_HLS/live_web.m3u8"
+        ],
         "badge_color": "#38bdf8",
     },
     {
@@ -224,6 +233,72 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         "fallback_query": "Arirang TV live english",
         "match_terms": ["arirang"],
         "badge_color": "#34d399",
+    },
+    # --- Cycle 2 Expansion (+7 Verified English Satellite & Direct HLS Networks) ---
+    {
+        "id": "newsmax",
+        "name": "Newsmax2 TV",
+        "category": "US News",
+        "handle": "NewsmaxTV",
+        "fallback_query": "Newsmax live stream",
+        "match_terms": ["newsmax"],
+        "badge_color": "#3b82f6",
+    },
+    {
+        "id": "reuters",
+        "name": "Reuters Live",
+        "category": "World News",
+        "handle": "Reuters",
+        "fallback_query": "Reuters live news",
+        "match_terms": ["reuters"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "talk_tv",
+        "name": "TalkTV UK 24/7",
+        "category": "UK & Europe",
+        "handle": "TalkTV",
+        "fallback_query": "TalkTV live stream UK",
+        "match_terms": ["talktv", "talk"],
+        "badge_color": "#e11d48",
+    },
+    {
+        "id": "ndtv_24x7",
+        "name": "NDTV 24x7 English",
+        "category": "Asia-Pacific",
+        "handle": "NDTV",
+        "fallback_query": "NDTV 24x7 live english",
+        "match_terms": ["ndtv"],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "cgtn",
+        "name": "CGTN English 24/7",
+        "category": "World News",
+        "handle": "CGTN",
+        "fallback_query": "CGTN live english",
+        "match_terms": ["cgtn"],
+        "badge_color": "#2563eb",
+    },
+    {
+        "id": "nsf_space",
+        "name": "NASASpaceflight 24/7",
+        "category": "Science & Space",
+        "handle": "NASASpaceflight",
+        "fallback_query": "NASASpaceflight Starbase Live 24/7",
+        "match_terms": ["nasaspaceflight", "starbase", "space coast"],
+        "badge_color": "#6366f1",
+    },
+    {
+        "id": "cgtn_doc",
+        "name": "CGTN Documentary",
+        "category": "Documentaries",
+        "fallback_query": "CGTN Documentary live english",
+        "match_terms": ["cgtn documentary"],
+        "hls_urls": [
+            "https://news.cgtn.com/resource/live/document/cgtn-doc.m3u8"
+        ],
+        "badge_color": "#14b8a6",
     },
 ]
 
