@@ -27,18 +27,26 @@ SITE_MATRIX: list[dict[str, Any]] = [
     # 3. News & Journalism
     {"category": "News", "name": "NPR News Feed", "target": "https://feeds.npr.org/1001/rss.xml", "min_chars": 400},
     {"category": "News", "name": "BBC News", "target": "https://www.bbc.com/news", "min_chars": 400},
-    {"category": "News", "name": "The Guardian", "target": "https://www.theguardian.com/us", "min_chars": 400},
+    {"category": "News", "name": "Al Jazeera Feed", "target": "https://www.aljazeera.com/xml/rss/all.xml", "min_chars": 400},
     # 4. Tech & Developer Hubs
     {"category": "Tech & Dev", "name": "Hacker News", "target": "https://news.ycombinator.com/", "min_chars": 500},
     {"category": "Tech & Dev", "name": "GitHub Repo", "target": "https://github.com/fastapi/fastapi", "min_chars": 400},
     # 5. Forums & Communities
-    {"category": "Communities", "name": "Reddit LocalLLaMA", "target": "https://www.reddit.com/r/LocalLLaMA/", "min_chars": 300},
+    {"category": "Communities", "name": "Lobste.rs Tech", "target": "https://lobste.rs/", "min_chars": 400},
+    {"category": "Communities", "name": "Slashdot", "target": "https://slashdot.org/", "min_chars": 400},
     # 6. Weather & Public Data
     {"category": "Weather", "name": "National Weather Service", "target": "https://www.weather.gov/", "min_chars": 200},
     # 7. Private Search
     {"category": "Search", "name": "Penelope Private Search", "target": "AMD Radeon RX 7800 XT", "min_chars": 150},
     # 8. Science & Space
     {"category": "Science", "name": "NASA News Feed", "target": "https://www.nasa.gov/news-release/feed/", "min_chars": 300},
+    # 9. Books & Literature
+    {"category": "Books & Culture", "name": "Project Gutenberg", "target": "https://www.gutenberg.org/", "min_chars": 300},
+    # 10. Finance & Markets
+    {"category": "Finance", "name": "Yahoo Finance Feed", "target": "https://finance.yahoo.com/news/rssindex", "min_chars": 300},
+    # 11. Open Source & Linux
+    {"category": "Open Source", "name": "LWN.net Linux", "target": "https://lwn.net/", "min_chars": 400},
+    {"category": "Open Source", "name": "Arch Linux News", "target": "https://archlinux.org/", "min_chars": 300},
 ]
 
 

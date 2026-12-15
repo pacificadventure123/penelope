@@ -803,6 +803,202 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         ],
         "badge_color": "#c084fc",
     },
+    # --- Cycle 6 Expansion: +6 Verified 1080p HD Channels ---
+    {
+        "id": "bloomberg_originals_hd",
+        "name": "Bloomberg Originals",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://bloomberg.com/media-manifest/streams/qt.m3u8"],
+        "badge_color": "#34d399",
+    },
+    {
+        "id": "documentary_plus_hd",
+        "name": "Documentary+",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://ef79b15c8c7c46c7a9de9d33001dbd07.mediatailor.us-west-2.amazonaws.com/v1/master/ba62fe743df0fe93366eba3a257d792884136c7f/LINEAR-859-DOCUMENTARYPLUS-DOCUMENTARYPLUS/mt/documentaryplus/859/hls/master/playlist.m3u8"
+        ],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "docubay_hd",
+        "name": "DocuBay TV",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://cc-mgr91yrk4pehy.akamaized.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-mgr91yrk4pehy/playlist.m3u8"
+        ],
+        "badge_color": "#fb923c",
+    },
+    {
+        "id": "et_live_hd",
+        "name": "Entertainment Tonight",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://enterbcef94b.airspace-cdn.cbsivideo.com/master.m3u8"],
+        "badge_color": "#e879f9",
+    },
+    {
+        "id": "bon_appetit_hd",
+        "name": "Bon Appétit",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://bonappetit-samsung.amagi.tv/playlist.m3u8"],
+        "badge_color": "#f43f5e",
+    },
+    {
+        "id": "dronetv_hd",
+        "name": "DroneTV Aerials",
+        "category": "HD 1080p",
+        "quality": "1080p",
+        "hls_urls": ["https://airvuz-dronetv-1-us.ohlscdn.wurl.tv/playlist.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    # --- Cycle 6 Expansion: +6 Verified 24/7 Movie Channels ---
+    {
+        "id": "movies_24h_free",
+        "name": "24 Hour Free Movies",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://d1j2u714xk898n.cloudfront.net/scheduler/scheduleMaster/145.m3u8"],
+        "badge_color": "#60a5fa",
+    },
+    {
+        "id": "classic_movies_30a",
+        "name": "30A Classic Movies",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://30a-tv.com/feeds/pzaz/30atvmovies.m3u8"],
+        "badge_color": "#fbbf24",
+    },
+    {
+        "id": "pluto_crime_movies",
+        "name": "Pluto TV Crime Movies",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5f4d8594eb979c0007706de7.m3u8"],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "pluto_fantasy_horror",
+        "name": "Pluto TV Fantasy & Horror",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-685041d936c9361b1921c26c.m3u8"],
+        "badge_color": "#9333ea",
+    },
+    {
+        "id": "cinema_70s",
+        "name": "70s Cinema",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5f4d878d3d19b30007d2e782.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "rewind_80s",
+        "name": "80s Rewind Movies",
+        "category": "Movies 24/7",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5ca525b650be2571e3943c63.m3u8"],
+        "badge_color": "#ec4899",
+    },
+    # --- Cycle 6 Expansion: +5 Verified British TV Channels ---
+    {
+        "id": "bbc_two_uk",
+        "name": "BBC Two HD UK",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://n-5-1.eu.cdn-redge.media/livehls/oeu/mt/live/bbc_two/live.livx/playlist.m3u8"
+        ],
+        "badge_color": "#2dd4bf",
+    },
+    {
+        "id": "bbc_food_uk",
+        "name": "BBC Food",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://d1e9r0b71zfwk7.cloudfront.net/playlist.m3u8"],
+        "badge_color": "#fb7185",
+    },
+    {
+        "id": "bbc_home_garden",
+        "name": "BBC Home & Garden",
+        "category": "British TV",
+        "quality": "1080p",
+        "hls_urls": ["https://d11r33s5i066xh.cloudfront.net/playlist.m3u8"],
+        "badge_color": "#4ade80",
+    },
+    {
+        "id": "pluto_crime_gb",
+        "name": "British Crime Drama GB",
+        "category": "British TV",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5d767790d0438aceb41d03ae.m3u8"],
+        "badge_color": "#f43f5e",
+    },
+    {
+        "id": "pluto_movies_gb",
+        "name": "British Movies GB",
+        "category": "British TV",
+        "quality": "720p",
+        "hls_urls": ["https://jmp2.uk/plu-5ad8d3a31b95267e225e4e09.m3u8"],
+        "badge_color": "#818cf8",
+    },
+    # --- Cycle 6 Expansion: +5 Major Satellite / Broadcast / Sports Networks ---
+    {
+        "id": "cbc_news_network_hd",
+        "name": "CBC News Network HD",
+        "category": "Canada",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://aka-live1050.delivery.roku.com/0c24a9ef-e9c3-485c-bf68-3f1ae5ef3e85/t2-origin/out/v1/live.m3u8"
+        ],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "draftkings_network",
+        "name": "DraftKings Network",
+        "category": "Sports",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://na.linear.zype.com/e0bd0e23-a958-4e43-8164-4f2fef8876a8/fd3614bd-90bf-4530-a277-65ae3a1720c8-zype/live.m3u8"
+        ],
+        "badge_color": "#22c55e",
+    },
+    {
+        "id": "flohockey_live",
+        "name": "FloHockey",
+        "category": "Sports",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://amg02278-amg02278c2-flosports-worldwide-9916.playouts.now.amagi.tv/playlist.m3u8"
+        ],
+        "badge_color": "#0ea5e9",
+    },
+    {
+        "id": "bounce_xl",
+        "name": "Bounce XL",
+        "category": "Entertainment",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://cdn-uw2-prod.tsv2.amagi.tv/linear/amg01438-ewscrippscompan-bouncexl-tablo/playlist.m3u8"
+        ],
+        "badge_color": "#f59e0b",
+    },
+    {
+        "id": "grit_xtra",
+        "name": "Grit Xtra Westerns",
+        "category": "Entertainment",
+        "quality": "1080p",
+        "hls_urls": [
+            "https://cdn-uw2-prod.tsv2.amagi.tv/linear/amg01438-ewscrippscompan-gritxtra-tablo/playlist.m3u8"
+        ],
+        "badge_color": "#d97706",
+    },
 ]
 
 _CACHE_TTL_SECONDS = 900  # 15 minutes before automatic re-check on list
@@ -835,6 +1031,8 @@ _OFFICIAL_CDN_HOSTS = (
     "amazonaws.com",
     "klowdtv.com",
     "streamhoster.com",
+    "bloomberg.com",
+    "zype.com",
 )
 
 _PUBLIC_RELAY_HOSTS = (
