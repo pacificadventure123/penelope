@@ -547,6 +547,22 @@ export const api = {
       method: 'POST',
     }),
 
+  enhanceCadPrompt: (payload: {
+    prompt: string
+    design_mode?: '3d_solid' | '3d_print' | '2d_drawing'
+    existing_code?: string
+    model_key?: string
+  }) =>
+    jsonFetch<{
+      enhanced_prompt: string
+      original_prompt: string
+      model_used: string
+      elapsed_ms: number
+    }>('/api/cad/enhance-prompt', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   generateCadFromPrompt: (payload: {
     prompt: string
     existing_code?: string

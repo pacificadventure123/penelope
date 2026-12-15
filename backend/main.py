@@ -1898,6 +1898,29 @@ async def api_cad_from_template(template_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+class CADEnhancePromptRequest(BaseModel):
+    prompt: str
+    design_mode: str = "3d_solid"
+    existing_code: str = ""
+    model_key: str = ""
+
+
+@app.post("/api/cad/enhance-prompt")
+async def api_cad_enhance_prompt(req: CADEnhancePromptRequest) -> dict[str, Any]:
+    """Converts a casual idea into a precision CAD Studio engineering specification using the local LLM."""
+    try:
+        return await cad_studio.enhance_prompt(
+            prompt=req.prompt,
+            design_mode=req.design_mode,
+            existing_code=req.existing_code,
+            model_key=req.model_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Prompt enhancement failed: {exc}") from exc
+
+
 @app.post("/api/cad/generate")
 async def api_cad_generate(req: CADGenerateRequest) -> dict[str, Any]:
     try:

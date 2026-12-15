@@ -986,6 +986,133 @@ class CADStudioEngine:
             fallback_title=title,
         )
 
+    async def enhance_prompt(
+        self,
+        *,
+        prompt: str,
+        design_mode: str = "3d_solid",
+        existing_code: str = "",
+        model_key: str = "",
+    ) -> dict[str, Any]:
+        """Rewrites a casual user description into a precision CAD engineering spec optimized for Penelope CAD Studio."""
+        clean_prompt = prompt.strip()
+        if not clean_prompt:
+            raise ValueError("Enter a short idea first (e.g. 'future looking sports car') to enhance.")
+
+        installed = await self.lmstudio.list_installed_models()
+        llms = [m for m in installed if m.model_type != "embedding"]
+        chosen = model_key.strip()
+        if not chosen:
+            # Prefer fast loaded/smart model for snappy prompt rewriting
+            chosen = next(
+                (m.model_key for m in llms if "gpt-oss" in m.model_key.lower()),
+                next(
+                    (m.model_key for m in llms if "qwen" in m.model_key.lower()),
+                    llms[0].model_key if llms else "",
+                ),
+            )
+        if not chosen:
+            raise RuntimeError("No local LLM found in LM Studio.")
+
+        base_url, identifier = await self.lmstudio.ensure_chat_model(chosen, context_length=16384)
+
+        mode_rules = {
+            "3d_solid": (
+                "Target: 3D watertight engineering CAD assembly (.STEP + .STL + .GLB + 2D blueprint). "
+                "Specify realistic millimeter dimensions, clean OpenCASCADE edge fillets/chamfers/shells/revolve where suitable, "
+                "semantic PBR materials (paint, glass, carbon, alloy, chrome, rubber, headlight, taillight), "
+                "and 3-5 named top-level parametric variables for live sliders."
+            ),
+            "3d_print": (
+                "Target: 3D-print-ready FDM/SLA watertight single solid resting flat on z=0. "
+                "Specify millimeter dimensions fitting within 256x256mm, minimum wall thickness >= 2.2mm, "
+                "printable chamfers/fillets, zero floating overhangs, and 3-5 parametric slider variables."
+            ),
+            "2d_drawing": (
+                "Target: 2D technical CAD drawing / laser-cut DXF pattern. "
+                "Specify exact millimeter outer profile dimensions, hole coordinates/diameters, slots, "
+                "centerlines, and text callouts."
+            ),
+        }.get(design_mode, "Target: 3D watertight parametric CAD solid in millimeters.")
+
+        sys_prompt = (
+            "You are Penelope's CAD Prompt Architect. Your job is to convert a casual user request into ONE crisp, "
+            "high-precision engineering prompt that Penelope's local CAD code generator understands immediately.\n\n"
+            "Penelope CAD Studio supports:\n"
+            "- OpenCASCADE B-Rep + Manifold3D solids: box, cylinder, sphere, cone, torus, extrude_polygon, "
+            "fillet, chamfer, shell, revolve (lathe), loft_profile (smooth aerodynamic vehicles/shells), "
+            "wheel / add_axle_pair (cars/rovers), counterbore_hole, linear_pattern, circular_pattern.\n"
+            "- Semantic multi-material PBR tags: paint, glass, carbon, alloy, chrome, rubber, headlight, taillight.\n"
+            "- Top-level numeric variables automatically become live parametric sliders.\n\n"
+            "STRICT OUTPUT RULES:\n"
+            "1. Output ONLY the enhanced prompt paragraph (3 to 5 dense sentences, ~55-110 words). No markdown headers, "
+            "no bullet lists, no code blocks, no preamble like 'Here is your enhanced prompt:'.\n"
+            "2. ALWAYS use millimeters (mm) exclusively — NEVER meters or centimeters. For large real-world subjects "
+            "(cars, planes, rockets, buildings), default to crisp tabletop/scale-model dimensions (130-180mm long) unless the user specifies otherwise.\n"
+            "3. Preserve the user's exact creative intent with realistic, cohesive proportions and clean functional features "
+            "(no odd extra parts). Include exact mm dimensions, material finishes, watertight/connected requirements, "
+            "and 3-5 lowercase parametric variable names (e.g. car_length, car_width, wing_height).\n"
+            f"4. {mode_rules}"
+        )
+
+        if existing_code.strip():
+            user_msg = (
+                f"The user wants to REFINE their currently active CAD model with this casual request:\n"
+                f"\"{clean_prompt}\"\n\n"
+                f"Active model script excerpt (for context on existing dimensions/variables):\n"
+                f"{existing_code.strip()[:1200]}\n\n"
+                "Rewrite their request into a precise, actionable CAD refinement instruction."
+            )
+        else:
+            user_msg = (
+                f"Rewrite this casual idea into a precision CAD Studio engineering prompt:\n"
+                f"\"{clean_prompt}\""
+            )
+
+        t0 = time.perf_counter()
+        url = assert_loopback_url(base_url) + "/chat/completions"
+        tok = self.lmstudio.begin_activity("Enhancing CAD prompt", identifier, kind="cad")
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
+                resp = await client.post(
+                    url,
+                    json={
+                        "model": identifier,
+                        "messages": [
+                            {"role": "system", "content": sys_prompt},
+                            {"role": "user", "content": user_msg},
+                        ],
+                        "temperature": 0.35,
+                        "max_tokens": 360,
+                        "stream": False,
+                    },
+                )
+                if resp.status_code != 200:
+                    raise RuntimeError(f"LM Studio returned HTTP {resp.status_code}: {resp.text[:250]}")
+                data = resp.json()
+                choices = data.get("choices") or []
+                if not choices:
+                    raise RuntimeError("LM Studio returned an empty response.")
+                enhanced = str((choices[0].get("message") or {}).get("content") or "").strip()
+        finally:
+            self.lmstudio.end_activity(tok)
+
+        # Strip accidental surrounding quotes, markdown fences, and normalize unicode dashes/spaces
+        enhanced = re.sub(r"^```[a-zA-Z]*\s*", "", enhanced)
+        enhanced = re.sub(r"\s*```$", "", enhanced)
+        enhanced = re.sub(r"[\u2010-\u2015]", "-", enhanced)
+        enhanced = re.sub(r"[\u00a0\u202f\u2009]", " ", enhanced)
+        enhanced = enhanced.strip().strip('"').strip()
+        if not enhanced:
+            raise RuntimeError("Local model returned an empty enhanced prompt.")
+
+        return {
+            "enhanced_prompt": enhanced,
+            "original_prompt": clean_prompt,
+            "model_used": chosen,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000),
+        }
+
     async def build_from_sketch(
         self,
         *,

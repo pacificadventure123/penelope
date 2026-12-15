@@ -164,3 +164,12 @@ def test_sketch_to_3d_extrude_and_revolve() -> None:
         assert "step" in rev["exports"]
     finally:
         eng.delete_project(rev["id"])
+
+
+def test_enhance_prompt_rejects_empty_input() -> None:
+    import asyncio
+    from backend.cad.engine import CADStudioEngine
+
+    eng = CADStudioEngine(lmstudio=None)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        asyncio.run(eng.enhance_prompt(prompt="   "))

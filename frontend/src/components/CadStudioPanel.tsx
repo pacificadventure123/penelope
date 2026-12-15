@@ -94,6 +94,8 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
   const [applyingParams, setApplyingParams] = useState(false)
 
   const [generating, setGenerating] = useState(false)
+  const [enhancing, setEnhancing] = useState(false)
+  const [rawPromptBackup, setRawPromptBackup] = useState<string | null>(null)
   const [rebuilding, setRebuilding] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -178,6 +180,32 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
     }
   }
 
+  const handleEnhancePrompt = async () => {
+    const q = prompt.trim()
+    if (!q) return
+    setEnhancing(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const isRefine = refineMode && Boolean(activeProject && editorCode.trim())
+      const res = await api.enhanceCadPrompt({
+        prompt: q,
+        design_mode: designMode,
+        existing_code: isRefine ? editorCode : '',
+        model_key: selectedModel,
+      })
+      setRawPromptBackup(q)
+      setPrompt(res.enhanced_prompt)
+      setNotice(
+        `Enhanced prompt into a CAD engineering spec locally (${res.model_used}, ${(res.elapsed_ms / 1000).toFixed(1)}s) — tweak anything or click Generate CAD.`,
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Prompt enhancement failed')
+    } finally {
+      setEnhancing(false)
+    }
+  }
+
   const handleGenerate = async (overridePrompt?: string, forceRefine?: boolean) => {
     const q = (overridePrompt ?? prompt).trim()
     if (!q) return
@@ -197,6 +225,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
       })
       syncProjectState(built)
       setPrompt('')
+      setRawPromptBackup(null)
       setNotice(
         `${isRefine ? 'Refined' : 'Designed'} "${built.title}" locally (${built.model_used})` +
           (built.generation_ms ? ` in ${(built.generation_ms / 1000).toFixed(1)}s` : '') +
@@ -467,23 +496,56 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                 e.preventDefault()
                 handleGenerate()
               }}
-              className="flex flex-wrap items-center gap-2"
+              className="flex flex-wrap items-start gap-2"
             >
               <div className="relative min-w-[260px] flex-1">
                 <Sparkles className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-cyan-400" />
-                <input
-                  type="text"
+                <textarea
+                  rows={prompt.length > 110 ? 3 : 1}
                   value={prompt}
-                  disabled={generating}
+                  disabled={generating || enhancing}
                   onChange={(e) => setPrompt(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      if (prompt.trim() && !generating && !enhancing) handleGenerate()
+                    }
+                  }}
                   placeholder={
                     refineMode && activeProject
                       ? `Refine "${activeProject.title}" (e.g. "Make wheels 20% larger and add roof scoop")...`
-                      : 'Describe any 3D CAD model or 2D engineering drawing (e.g. "140mm sports car with 4 wheels and spoiler")...'
+                      : 'Describe any 3D CAD model or 2D drawing in plain English — click Enhance to auto-convert into a CAD spec...'
                   }
-                  className="w-full rounded-lg border border-white/12 bg-[#0b0f1b] py-2 pl-8 pr-3 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-400/60"
+                  className="w-full resize-none rounded-lg border border-white/12 bg-[#0b0f1b] py-2 pl-8 pr-3 text-xs leading-relaxed text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-400/60"
                 />
               </div>
+
+              {rawPromptBackup && (
+                <button
+                  type="button"
+                  disabled={generating || enhancing}
+                  onClick={() => {
+                    setPrompt(rawPromptBackup)
+                    setRawPromptBackup(null)
+                  }}
+                  title="Revert to your original short prompt"
+                  className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#151b2d] px-2.5 py-2 text-xs font-medium text-slate-300 transition hover:text-white disabled:opacity-45"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Original
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={generating || enhancing || !prompt.trim()}
+                onClick={handleEnhancePrompt}
+                title="Convert casual plain-English description into a precision CAD Studio engineering specification (100% local)"
+                className="flex items-center gap-1.5 rounded-lg border border-violet-400/45 bg-violet-500/18 px-3 py-2 text-xs font-bold text-violet-200 transition hover:border-violet-300/70 hover:bg-violet-500/28 disabled:opacity-45"
+              >
+                <Wand2 className={`h-3.5 w-3.5 ${enhancing ? 'animate-spin' : ''}`} />
+                {enhancing ? 'Enhancing...' : 'Enhance'}
+              </button>
 
               {activeProject && (
                 <button
@@ -501,7 +563,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
 
               <button
                 type="submit"
-                disabled={generating || !prompt.trim()}
+                disabled={generating || enhancing || !prompt.trim()}
                 className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-indigo-500 px-4 py-2 text-xs font-bold text-white shadow shadow-cyan-500/20 transition hover:from-cyan-400 hover:to-indigo-400 disabled:opacity-45"
               >
                 <Sparkles className={`h-3.5 w-3.5 ${generating ? 'animate-spin' : ''}`} />
