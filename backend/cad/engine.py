@@ -765,14 +765,30 @@ def analyze_cad_quality(artifact: CADBuildArtifact, prompt: str) -> tuple[float,
             "using `cad.part(solid, material='alloy'|'steel'|'chrome'|'brass'|'anodized_blue'|'carbon'|'rubber'|'glass', name=...)`."
         )
 
-    # Check if prompt specifies a target mm size
+    max_dim = max(length_mm, width_mm, height_mm)
+    tris = int(artifact.stats.get("triangles") or 0)
+    if max_dim > 252.0:
+        score -= 16.0
+        issues.append(
+            f"Bounding box ({length_mm:.1f}x{width_mm:.1f}x{height_mm:.1f}mm) exceeds the 256mm 3D-print bed! "
+            "Keep all sub-parts compactly assembled inside the exact requested mm dimensions (do NOT place rods/parts end-to-end outside the main body!)."
+        )
+    if tris < 240 and len(prompt) > 70:
+        score -= 16.0
+        issues.append(
+            f"Geometry is way too crude/blocky (only {tris} triangles!). Replace plain boxes with real curved/machined features: "
+            "cylinders (segments=36+), beveled_box, rounded_box, clevis_yoke, flange_plate, finned_cylinder, impeller_rotor, "
+            "duct_ring, truss_arm, spur_gear_detailed, knurled_cylinder, pipe_elbow, and circular_pattern!"
+        )
+
+    # Check if prompt specifies a target mm size (compare against max overall span, works for tall AND wide objects!)
     m_mm = re.search(r"\b(\d{2,3})\s*mm\b", prompt, re.I)
     if m_mm:
         target_len = float(m_mm.group(1))
-        if abs(length_mm - target_len) / max(target_len, 1.0) > 0.16:
+        if max_dim < target_len * 0.65 or max_dim > max(target_len * 1.45, 252.0):
             score -= 10.0
             issues.append(
-                f"Overall length is {length_mm:.1f}mm instead of requested ~{target_len:.0f}mm."
+                f"Overall bounding span is {length_mm:.1f}x{width_mm:.1f}x{height_mm:.1f}mm (max {max_dim:.1f}mm) vs requested ~{target_len:.0f}mm."
             )
 
     # Vehicle-specific engineering checks when designing cars/vehicles
@@ -2064,16 +2080,45 @@ class CADStudioEngine:
         if quality == "ultra":
             mode_hint += "\nDETAIL LEVEL: ULTRA HIGH DETAIL — use high segment counts (ring_points=44, subdivisions=4) and rich multi-material semantic details."
 
+        # Add concise contextual reminders of available composable engineering primitives (NOT presets!)
+        pl = clean_prompt.lower()
+        prim_hints: list[str] = [
+            "REMEMBER: `.translate()` / `.rotate()` / `.scale()` are IMMUTABLE — ALWAYS assign `part = part.rotate(...).translate(...)`!"
+        ]
+        if any(k in pl for k in ("yoke", "clevis", "u-joint", "universal joint", "fork")):
+            prim_hints.append("Use `cad.clevis_yoke(width=..., depth=..., height=..., ear_t=..., bore_r=..., base_h=...)` for real rounded arched yoke ears with aligned bearing bores!")
+        if any(k in pl for k in ("duct", "shroud", "propeller", "impeller", "turbofan", "fan", "turbine")):
+            prim_hints.append("Use `cad.duct_ring(outer_r=..., inner_r=..., height=..., struts=4, hub_r=...)` and `cad.impeller_rotor(outer_r=..., hub_r=..., height=..., blades=..., pitch_deg=32, bore_r=..., backplate_h=...)` for crisp shroud rings, stator struts & pitched blades!")
+        if any(k in pl for k in ("truss", "robot", "arm", "gantry", "boom", "link", "lightening pocket")):
+            prim_hints.append("Use `cad.truss_arm(length=..., width=..., height=..., pockets=4, wall=3.5)` for pocketed structural arms/links and `cad.stack_z(base, top, overlap=2.5)` to keep ZERO floating gaps!")
+        if any(k in pl for k in ("fin", "heatsink", "cylinder", "radial", "v-twin", "compressor", "motor")):
+            prim_hints.append("Use `cad.finned_cylinder(radius=..., height=..., fin_count=8, fin_r_add=5.5, fin_t=1.8)` for crisp air-cooled cooling fins!")
+        if any(k in pl for k in ("gear", "planetary", "clockwork", "sprocket")):
+            prim_hints.append("Use `cad.spur_gear_detailed(teeth=..., module=..., thickness=..., bore_r=..., lighten_holes=6, keyway_w=3.0)` for real toothed gears with hubs & lightening holes!")
+        if any(k in pl for k in ("flange", "collar", "turret", "bolt circle", "lug")):
+            prim_hints.append("Use `cad.flange_plate(outer_r=..., thickness=..., bore_r=..., bolt_count=6, bolt_r=2.6)` for precision bolted circular flanges!")
+        if any(k in pl for k in ("knurl", "knob", "focus", "micrometer", "thimble", "handwheel")):
+            prim_hints.append("Use `cad.knurled_cylinder(radius=..., height=..., flutes=28, flute_depth=1.0)` for real fluted/knurled grips & dials!")
+        if any(k in pl for k in ("t-slot", "milling", "router", "worktable", "workbed")):
+            prim_hints.append("Use `cad.t_slot_table(width=..., depth=..., height=..., slots=3)` for a true slotted CNC machine worktable!")
+        if any(k in pl for k in ("bracket", "gusset", "l-bracket")):
+            prim_hints.append("Use `cad.ribbed_bracket(width=..., depth=..., height=..., thickness=..., gussets=2, hole_r=...)` for a true gusseted L-bracket!")
+        if any(k in pl for k in ("pipe", "exhaust", "wand", "elbow", "gooseneck", "tube", "manifold")):
+            prim_hints.append("Use `cad.pipe_elbow(radius=..., bend_r=..., angle_deg=90)` for smooth curved pipes/exhausts/wands!")
+        prim_block = "\nENGINEERING TOOLBOX REMINDERS:\n- " + "\n- ".join(prim_hints)
+
         if existing_code.strip():
             user_msg = (
                 f"Modify the existing parametric CAD script below to apply this user request:\n"
-                f"REQUEST: {clean_prompt}{mode_hint}\n\n"
+                f"REQUEST: {clean_prompt}{mode_hint}{prim_block}\n\n"
                 f"EXISTING SCRIPT:\n```python\n{existing_code.strip()}\n```\n\n"
                 f"Return the complete updated Python CAD script."
             )
         else:
             user_msg = (
-                f"Design this CAD model/drawing in millimeters:\n{clean_prompt}{mode_hint}\n\n"
+                f"Design this CAD model/drawing in millimeters:\n{clean_prompt}{mode_hint}{prim_block}\n\n"
+                "Build EVERY requested subassembly with clean multi-material `cad.part(..., material=...)` calls, "
+                "all connected into ONE single watertight solid resting flat on z=0 inside the exact requested mm dimensions.\n"
                 "Return ONLY the complete parametric Python script using `cad`."
             )
 

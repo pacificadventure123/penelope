@@ -2787,7 +2787,10 @@ class PenelopeCAD:
         pmin, pmax = part.bounds
         bc = [(bmin[i] + bmax[i]) * 0.5 for i in range(3)]
         pc = [(pmin[i] + pmax[i]) * 0.5 for i in range(3)]
-        dx, dy, dz = bc[0] - pc[0], bc[1] - pc[1], bc[2] - pc[2]
+        # Preserve intentional off-center coordinates on orthogonal axes; center if part is still at origin
+        dx = (bc[0] - pc[0]) if abs(pc[0]) < 0.05 else 0.0
+        dy = (bc[1] - pc[1]) if abs(pc[1]) < 0.05 else 0.0
+        dz = (bc[2] - pc[2]) if abs(pc[2]) < 0.05 else 0.0
         ov = float(overlap)
         f = face.strip().lower()
         if f == "+z":
@@ -3320,6 +3323,7 @@ def _validate_cad_ast(code: str) -> None:
         raise CADExecutionError(f"Syntax error in CAD script (line {exc.lineno}): {exc.msg}") from exc
 
     banned_calls = {"eval", "exec", "compile", "open", "__import__", "input", "breakpoint"}
+    immutable_ops = {"translate", "rotate", "scale", "mirror", "fillet", "chamfer", "shell"}
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             raise CADSecurityError(
@@ -3330,6 +3334,17 @@ def _validate_cad_ast(code: str) -> None:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id in banned_calls:
                 raise CADSecurityError(f"Call to '{node.func.id}' is not allowed in CAD scripts.")
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr in immutable_ops
+        ):
+            op = node.value.func.attr
+            raise CADExecutionError(
+                f"Line {node.lineno}: `.{op}(...)` is IMMUTABLE and returns a NEW Solid (it does NOT modify in place)! "
+                f"You MUST assign the result, e.g. `part = part.{op}(...)`."
+            )
 
 
 def _extract_feature_edges(mesh: trimesh.Trimesh, max_edges: int = 1600) -> np.ndarray:
