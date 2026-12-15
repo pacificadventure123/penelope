@@ -1,0 +1,63 @@
+from backend.operator.actions import is_sensitive_action, resolve_action_target
+from backend.operator.brains import parse_uitars_output
+from backend.operator.screen import ScreenSnapshot, UIElement
+
+
+def _fake_snapshot() -> ScreenSnapshot:
+    return ScreenSnapshot(
+        width=1920,
+        height=1080,
+        monitor_left=0,
+        monitor_top=0,
+        active_window="Calculator",
+        elements=[
+            UIElement(id=1, name="Seven", control_type="Button", x=100, y=200, w=60, h=40, cx=130, cy=220),
+            UIElement(id=2, name="Delete All Files", control_type="Button", x=300, y=400, w=120, h=40, cx=360, cy=420),
+        ],
+        raw_jpeg=b"",
+        annotated_jpeg=b"",
+        vlm_width=1280,
+        vlm_height=720,
+        vlm_raw_b64="",
+        vlm_annotated_b64="",
+        captured_at=0.0,
+    )
+
+
+def test_uitars_output_parser_click_and_type() -> None:
+    raw_click = "Thought: Click the Start button.\nAction: click(start_box='<|box_start|>(640,360)<|box_end|>')"
+    plan = parse_uitars_output(raw_click, 1280, 720)
+    assert plan["action"] == "click"
+    assert plan["x"] == 640.0
+    assert plan["y"] == 360.0
+    assert plan["coord_space"] == "vlm"
+
+    snap = _fake_snapshot()
+    tx, ty, _ = resolve_action_target(plan, snap)
+    assert tx == 960
+    assert ty == 540
+
+    raw_type = "Thought: Type query.\nAction: type(content='hello world\\n')"
+    tplan = parse_uitars_output(raw_type, 1280, 720)
+    assert tplan["action"] == "type_text"
+    assert tplan["text"] == "hello world\n"
+    assert tplan["press_enter"] is True
+
+    raw_done = "Thought: All set.\nAction: finished(content='Done!')"
+    dplan = parse_uitars_output(raw_done, 1280, 720)
+    assert dplan["action"] == "done"
+    assert dplan["summary"] == "Done!"
+
+
+def test_uia_element_resolution_and_sensitivity_guard() -> None:
+    snap = _fake_snapshot()
+    tx, ty, el = resolve_action_target({"action": "click", "element_id": 1}, snap)
+    assert (tx, ty) == (130, 220)
+    assert el is not None and el.name == "Seven"
+    sens, _ = is_sensitive_action({"action": "click", "element_id": 1}, el, "Calculator")
+    assert sens is False
+
+    _, _, del_el = resolve_action_target({"action": "click", "element_id": 2}, snap)
+    sens_del, reason = is_sensitive_action({"action": "click", "element_id": 2}, del_el, "Explorer")
+    assert sens_del is True
+    assert "delete" in reason.lower()

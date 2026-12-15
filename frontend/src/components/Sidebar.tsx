@@ -1,6 +1,7 @@
 import {
   BookOpen,
   Brain,
+  Crosshair,
   Film,
   Globe,
   Home,
@@ -46,6 +47,7 @@ export function Sidebar({
   }> = [
     { id: 'home', label: 'Home', icon: Home },
     { id: 'chat', label: 'Chats', icon: MessageSquare },
+    { id: 'pilot', label: 'Pilot', icon: Crosshair },
     { id: 'browser', label: 'Browser', icon: Globe },
     { id: 'videos', label: 'Videos', icon: Film },
     {

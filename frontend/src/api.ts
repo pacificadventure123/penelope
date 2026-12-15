@@ -9,6 +9,8 @@ import type {
   KBSource,
   LiveNetworkEntry,
   MemoryItem,
+  OperatorInspectElement,
+  OperatorStatus,
   Settings,
   SystemStatus,
   VPNStatus,
@@ -416,6 +418,53 @@ export const api = {
     jsonFetch<{ summary: string; model_used: string }>('/api/browser/summarize', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // Penelope Pilot (Local Windows Desktop Operator + UI-TARS)
+  getOperatorStatus: () => jsonFetch<OperatorStatus>('/api/operator/status'),
+
+  inspectDesktop: (monitorIndex = 1, includeUia = true) =>
+    jsonFetch<{
+      width: number
+      height: number
+      active_window: string
+      element_count: number
+      elements: OperatorInspectElement[]
+      captured_at: number
+    }>(
+      `/api/operator/inspect?monitor_index=${monitorIndex}&include_uia=${includeUia ? 'true' : 'false'}`,
+      { method: 'POST' },
+    ),
+
+  startOperator: (payload: {
+    goal: string
+    brain: 'hybrid' | 'ui_tars'
+    model_key?: string
+    confirm_mode?: 'sensitive' | 'every_step' | 'auto'
+    show_overlay?: boolean
+    dry_run?: boolean
+    max_steps?: number
+    monitor_index?: number
+  }) =>
+    jsonFetch<OperatorStatus>('/api/operator/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  stopOperator: () =>
+    jsonFetch<{ ok: boolean; status: string; reason: string }>('/api/operator/stop', {
+      method: 'POST',
+    }),
+
+  approveOperator: (decision: 'approve' | 'skip' | 'abort') =>
+    jsonFetch<{ ok: boolean; decision?: string; detail?: string }>('/api/operator/approve', {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
+
+  installUiTars: () =>
+    jsonFetch<OperatorStatus['uitars_install']>('/api/operator/ui-tars/install', {
+      method: 'POST',
     }),
 }
 

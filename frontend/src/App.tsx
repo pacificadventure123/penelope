@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, streamChat } from './api'
 import { ChatView, type StreamingDraft } from './components/ChatView'
+import { DesktopOperatorPanel } from './components/DesktopOperatorPanel'
 import { FloatingVideoPip, type FloatingPipPayload } from './components/FloatingVideoPip'
 import { HomeDashboard } from './components/HomeDashboard'
 import { KnowledgePanel } from './components/KnowledgePanel'
@@ -392,6 +393,7 @@ export default function App() {
               onResolveApproval={handleResolveApproval}
             />
           )}
+          {activeTab === 'pilot' && <DesktopOperatorPanel />}
           {activeTab === 'browser' && (
             <PrivateBrowserPanel
               onPopOutPip={(payload) => setFloatingPip(payload)}

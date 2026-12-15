@@ -29,6 +29,7 @@ from backend.google_workspace.auth import GoogleAuthError, GoogleAuthManager
 from backend.llm.lmstudio import LMStudioClient, LMStudioError
 from backend.llm.router import ModelRouter
 from backend.memory.store import MemoryStore
+from backend.operator.engine import DesktopOperatorEngine
 from backend.rag.ingest import KnowledgeIngestor
 from backend.rag.retriever import HybridRetriever
 from backend.tools.registry import ApprovalManager, ToolExecutor, get_tool_schemas
@@ -49,6 +50,7 @@ google_auth = GoogleAuthManager()
 vpn_manager = VPNManager()
 private_browser = PrivateBrowserEngine(vpn_manager)
 live_networks = LiveNetworkManager()
+desktop_operator = DesktopOperatorEngine(lmstudio, db)
 tool_executor = ToolExecutor(db, retriever, memory_store, approvals, google_auth=google_auth)
 
 # Always OFF on startup — user must explicitly flip the toggle in the UI
@@ -1716,6 +1718,97 @@ async def api_browser_summarize(req: BrowserSummarizeRequest) -> dict[str, Any]:
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Local AI summary failed: {exc}") from exc
+
+
+# ---------- Penelope Pilot (Local Windows Desktop Operator + UI-TARS) ----------
+
+
+class OperatorStartRequest(BaseModel):
+    goal: str
+    brain: str = "hybrid"  # "hybrid" (Windows UIA + Gemma 4 Vision) | "ui_tars"
+    model_key: str = ""
+    confirm_mode: str = "sensitive"  # "sensitive" | "every_step" | "auto"
+    show_overlay: bool = True
+    dry_run: bool = False
+    max_steps: int = 12
+    monitor_index: int = 1
+
+
+class OperatorApprovalRequest(BaseModel):
+    decision: str  # "approve" | "skip" | "abort"
+
+
+@app.get("/api/operator/status")
+async def api_operator_status() -> dict[str, Any]:
+    return await desktop_operator.get_status()
+
+
+@app.post("/api/operator/inspect")
+async def api_operator_inspect(monitor_index: int = 1, include_uia: bool = True) -> dict[str, Any]:
+    """Captures the desktop + Windows UIA Set-of-Mark elements without moving the mouse."""
+    try:
+        return await desktop_operator.inspect_screen(
+            monitor_index=monitor_index,
+            include_uia=include_uia,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Desktop inspect failed: {exc}") from exc
+
+
+@app.get("/api/operator/screenshot")
+async def api_operator_screenshot(annotated: bool = True, refresh: bool = False) -> Response:
+    try:
+        img_bytes = await desktop_operator.get_latest_screenshot(
+            annotated=annotated,
+            refresh=refresh,
+        )
+        return Response(
+            content=img_bytes,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "no-store, max-age=0"},
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Screenshot failed: {exc}") from exc
+
+
+@app.post("/api/operator/start")
+async def api_operator_start(req: OperatorStartRequest) -> dict[str, Any]:
+    try:
+        return await desktop_operator.start_task(
+            goal=req.goal,
+            brain=req.brain,
+            model_key=req.model_key,
+            confirm_mode=req.confirm_mode,
+            show_overlay=req.show_overlay,
+            dry_run=req.dry_run,
+            max_steps=req.max_steps,
+            monitor_index=req.monitor_index,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/operator/stop")
+async def api_operator_stop() -> dict[str, Any]:
+    return desktop_operator.stop_task("Stopped by user from Penelope UI.")
+
+
+@app.post("/api/operator/approve")
+async def api_operator_approve(req: OperatorApprovalRequest) -> dict[str, Any]:
+    try:
+        return desktop_operator.resolve_approval(req.decision)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/operator/ui-tars/install")
+async def api_operator_install_uitars() -> dict[str, Any]:
+    """Starts local LM Studio download of UI-TARS-1.5-7B (Q4_K_M + mmproj vision projector)."""
+    return desktop_operator.start_uitars_install()
 
 
 # ---------- Audit Log ----------

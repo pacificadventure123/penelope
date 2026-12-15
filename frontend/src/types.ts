@@ -296,4 +296,99 @@ export interface BrowserPageResponse {
   inspector?: BrowserInspector | null
 }
 
-export type SidebarTab = 'home' | 'chat' | 'browser' | 'videos' | 'knowledge' | 'memory' | 'settings'
+export interface OperatorStep {
+  step: number
+  thought: string
+  action: string
+  target?: string
+  x?: number | null
+  y?: number | null
+  detail: string
+  ms: number
+  status: 'ok' | 'done' | 'paused' | 'skipped' | 'error' | string
+  dry_run?: boolean
+  raw_uitars?: string
+}
+
+export interface OperatorPendingApproval {
+  step: number
+  action: string
+  thought: string
+  target: string
+  text: string
+  keys: string[]
+  reason: string
+  sensitive: boolean
+}
+
+export interface OperatorStatus {
+  status: 'idle' | 'running' | 'waiting_approval' | 'completed' | 'stopped' | 'error' | string
+  task_id: string | null
+  goal: string
+  brain: 'hybrid' | 'ui_tars' | string
+  model_key: string
+  confirm_mode: 'sensitive' | 'every_step' | 'auto' | string
+  show_overlay: boolean
+  dry_run: boolean
+  max_steps: number
+  current_step: number
+  status_message: string
+  summary: string
+  error: string | null
+  started_at: string | null
+  finished_at: string | null
+  active_window: string
+  detected_elements: number
+  steps: OperatorStep[]
+  pending_approval: OperatorPendingApproval | null
+  models: {
+    vision_models: InstalledModel[]
+    uitars_models: InstalledModel[]
+    uitars_installed: boolean
+    default_hybrid_model: string
+    default_uitars_model: string
+    loaded_llm_keys: string[]
+    uitars_hf_spec: string
+  }
+  monitors: Array<{
+    index: number
+    left: number
+    top: number
+    width: number
+    height: number
+    primary: boolean
+  }>
+  uitars_install: {
+    running: boolean
+    done: boolean
+    ok: boolean
+    repo: string
+    log: string
+    error: string | null
+  }
+  has_frame: boolean
+  frame_ts: number
+}
+
+export interface OperatorInspectElement {
+  id: number
+  name: string
+  control_type: string
+  x: number
+  y: number
+  w: number
+  h: number
+  cx: number
+  cy: number
+  window: string
+}
+
+export type SidebarTab =
+  | 'home'
+  | 'chat'
+  | 'pilot'
+  | 'browser'
+  | 'videos'
+  | 'knowledge'
+  | 'memory'
+  | 'settings'
