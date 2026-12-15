@@ -132,6 +132,7 @@ class PenelopeCAD:
         """
         Registers a semantic colored/PBR solid part (e.g., material='paint'|'rubber'|'alloy'|'glass'|'headlight'|'taillight'|'carbon'|'chrome').
         All registered parts automatically combine into BOTH the single watertight STL and the multi-material PBR GLB preview!
+        Calling with an existing `name` replaces that part cleanly.
         """
         if not isinstance(solid, Solid):
             raise CADExecutionError("cad.part() expects a Solid object.")
@@ -139,8 +140,13 @@ class PenelopeCAD:
         if mat_key not in CAD_MATERIALS:
             mat_key = "paint"
         part_name = str(name or f"{mat_key}_{len(self._labeled_parts) + 1}")
-        self._parts.append(solid)
+        for idx, (existing_name, _, _) in enumerate(self._labeled_parts):
+            if name and existing_name == part_name:
+                self._labeled_parts[idx] = (part_name, mat_key, solid)
+                self._parts = [s for _, _, s in self._labeled_parts]
+                return solid
         self._labeled_parts.append((part_name, mat_key, solid))
+        self._parts.append(solid)
         return solid
 
     # --- 3D Primitives ---
@@ -289,10 +295,12 @@ class PenelopeCAD:
         self,
         stations: list[tuple[float, ...]] | list[list[float]],
         *,
-        ring_points: int = 24,
+        ring_points: int = 36,
+        subdivisions: int = 3,
     ) -> Solid:
         """
-        Builds a smooth, watertight 3D lofted solid along the X axis from cross-section stations.
+        Builds a smooth, watertight 3D lofted solid along the X axis using Catmull-Rom
+        cubic spline interpolation across cross-section stations.
         Each station is `(x, width, z_bot, z_top)` or `(x, width, z_bot, z_top, top_width_ratio)`.
         `top_width_ratio` (default 0.86) controls upper tumblehome/taper for curved automotive roofs,
         fenders, hulls, or ergonomic housings.
@@ -314,13 +322,47 @@ class PenelopeCAD:
 
         parsed.sort(key=lambda item: item[0])
         # Ensure strictly increasing X spacing
-        clean_stations: list[tuple[float, float, float, float, float]] = []
+        base_stations: list[tuple[float, float, float, float, float]] = []
         for st in parsed:
-            if clean_stations and abs(st[0] - clean_stations[-1][0]) < 1e-3:
+            if base_stations and abs(st[0] - base_stations[-1][0]) < 1e-3:
                 continue
-            clean_stations.append(st)
-        if len(clean_stations) < 2:
+            base_stations.append(st)
+        if len(base_stations) < 2:
             raise CADExecutionError("loft_profile needs stations with distinct X coordinates.")
+
+        # Catmull-Rom cubic spline subdivision along X for silky-smooth aerodynamic curvature
+        sub = max(1, min(int(subdivisions), 6))
+        if sub > 1 and len(base_stations) >= 3:
+            def _cr(p0: float, p1: float, p2: float, p3: float, t: float) -> float:
+                t2 = t * t
+                t3 = t2 * t
+                return 0.5 * (
+                    (2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+                )
+
+            clean_stations: list[tuple[float, float, float, float, float]] = []
+            m = len(base_stations)
+            for i in range(m - 1):
+                s0 = base_stations[max(0, i - 1)]
+                s1 = base_stations[i]
+                s2 = base_stations[i + 1]
+                s3 = base_stations[min(m - 1, i + 2)]
+                steps = sub if i < m - 2 else sub + 1
+                for j in range(steps):
+                    t = j / float(sub)
+                    if i == m - 2 and j == sub:
+                        t = 1.0
+                    ix = s1[0] + (s2[0] - s1[0]) * t
+                    iw = max(1.0, _cr(s0[1], s1[1], s2[1], s3[1], t))
+                    izb = _cr(s0[2], s1[2], s2[2], s3[2], t)
+                    izt = max(izb + 0.8, _cr(s0[3], s1[3], s2[3], s3[3], t))
+                    itr = max(0.25, min(1.0, _cr(s0[4], s1[4], s2[4], s3[4], t)))
+                    clean_stations.append((ix, iw, izb, izt, itr))
+        else:
+            clean_stations = base_stations
 
         k = max(16, int(ring_points))
         # Rounded superellipse cross-section parameterized counter-clockwise from +Y toward +Z
@@ -488,6 +530,96 @@ class PenelopeCAD:
         self.part(tire, material="rubber", name=f"tire_{len(self._labeled_parts) + 1}")
         self.part(alloy_rim, material="alloy", name=f"rim_{len(self._labeled_parts) + 1}")
         return tire + alloy_rim
+
+    def add_axle_pair(
+        self,
+        x: float,
+        track: float = 58.0,
+        wheel_r: float = 13.5,
+        wheel_w: float = 9.5,
+        *,
+        axle_r: float = 3.6,
+        spokes: int = 5,
+    ) -> Solid:
+        """
+        Adds a complete mechanical axle + left & right multi-material spoked wheels at X=`x`,
+        strictly symmetric at `y = ±track/2` and grounded at `z = wheel_r` (tire bottom touches z=0).
+        """
+        half_t = float(track) / 2.0
+        axle = (
+            self.cylinder(radius=float(axle_r), height=float(track) + 2.0, segments=28, center=True)
+            .rotate(90, 0, 0)
+            .translate(float(x), 0.0, float(wheel_r))
+        )
+        # Vertical axle saddle struts rising slightly to merge cleanly into any chassis floor pan
+        saddle = self.box(float(axle_r) * 2.4, float(track) * 0.55, 6.0, center=True).translate(
+            float(x), 0.0, float(wheel_r) + 2.0
+        )
+        self.part(axle + saddle, material="carbon", name=f"axle_{len(self._labeled_parts) + 1}")
+        wl = self.add_wheel(float(x), half_t, float(wheel_r), outer_r=wheel_r, width=wheel_w, spokes=spokes)
+        wr = self.add_wheel(float(x), -half_t, float(wheel_r), outer_r=wheel_r, width=wheel_w, spokes=spokes)
+        return axle + saddle + wl + wr
+
+    def add_symmetric_pair(
+        self,
+        solid: Solid,
+        x: float,
+        y_offset: float,
+        z: float,
+        *,
+        material: str = "paint",
+        name: str = "",
+    ) -> Solid:
+        """
+        Places a strictly left/right symmetric pair at `(x, +y_offset, z)` and `(x, -y_offset, z)`
+        and registers both with the given PBR material. Prevents X/Y swaps and guarantees perfect symmetry.
+        """
+        yo = abs(float(y_offset))
+        left = solid.translate(float(x), yo, float(z))
+        right = solid.mirror(0.0, 1.0, 0.0).translate(float(x), -yo, float(z))
+        pair = left + right
+        return self.part(pair, material=material, name=name)
+
+    def add_spoiler(
+        self,
+        x: float = -62.0,
+        z_deck: float = 25.0,
+        width: float = 54.0,
+        height: float = 6.5,
+        *,
+        material: str = "carbon",
+    ) -> Solid:
+        """
+        Adds an aerodynamic rear wing + endplates + dual vertical struts anchored 3.5mm into the rear deck.
+        """
+        wing_z = float(z_deck) + float(height)
+        w = max(20.0, float(width))
+        wing = self.beveled_box(11.0, w, 2.8, bevel=0.7).rotate(0.0, -7.0, 0.0).translate(float(x), 0.0, wing_z)
+        endplate = self.beveled_box(13.0, 2.0, 6.0, bevel=0.4)
+        ep_l = endplate.translate(float(x), w / 2.0, wing_z)
+        ep_r = endplate.translate(float(x), -w / 2.0, wing_z)
+        strut_h = float(height) + 4.5
+        strut_z = float(z_deck) - 3.5 + strut_h / 2.0
+        strut = self.box(5.5, 3.2, strut_h, center=True)
+        st_l = strut.translate(float(x) + 1.0, w * 0.30, strut_z)
+        st_r = strut.translate(float(x) + 1.0, -w * 0.30, strut_z)
+        return self.part(wing + ep_l + ep_r + st_l + st_r, material=material, name="rear_spoiler")
+
+    def add_side_mirrors(
+        self,
+        x: float = 16.0,
+        half_body_w: float = 29.0,
+        z: float = 27.5,
+        *,
+        material: str = "paint",
+    ) -> Solid:
+        """
+        Adds symmetric left/right aerodynamic side mirrors anchored 5mm deep into the cabin doors.
+        """
+        stalk = self.box(3.5, 8.5, 2.4, center=True).translate(0.0, 1.0, 0.0)
+        cap = self.beveled_box(6.5, 5.5, 4.0, bevel=1.0).translate(-0.8, 4.2, 1.0)
+        mirror = stalk + cap
+        return self.add_symmetric_pair(mirror, x=float(x), y_offset=float(half_body_w), z=float(z), material=material, name="side_mirrors")
 
     # --- Functional Transforms & Booleans ---
 

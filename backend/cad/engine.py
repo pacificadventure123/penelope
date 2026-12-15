@@ -12,8 +12,11 @@ from typing import Any
 import httpx
 
 from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
-from backend.cad.dsl import CADExecutionError, CADSecurityError, execute_cad_script
+from backend.cad.dsl import CADBuildArtifact, CADExecutionError, CADSecurityError, execute_cad_script
 from backend.llm.lmstudio import LMStudioClient
+import io as _io
+import numpy as _np
+import trimesh as _trimesh
 
 CAD_PROJECTS_DIR = DATA_DIR / "cad_projects"
 
@@ -178,7 +181,11 @@ Available API:
   - `cad.loft_profile(stations, ring_points=28)` — BEST for smooth curved vehicle bodies, hoods, cabins, fenders, and housings!
     Each station is `(x, width, z_bot, z_top, top_width_ratio)` sorted along X.
     Example sports car body: 7+ stations along X from `-70` (rear) to `+70` (front nose), smoothly varying width, `z_bot` (ground clearance ~7-9mm), `z_top` (hood ~22mm, cabin roof ~41mm, rear deck ~27mm), and `top_width_ratio` (`0.88` at fenders, `0.68` at cabin).
-  - `cad.add_wheel(x, y, z, outer_r=13.5, width=9.5, spokes=5)` — BEST way to add wheels! Automatically registers BOTH a matte dark `rubber` beveled tire AND metallic `alloy` multi-spoke rim at `(x, y, z)`, oriented along Y (rolling along X) so `z = outer_r` touches `z = 0`.
+  - `cad.add_axle_pair(x, track=58.0, wheel_r=13.5, wheel_w=9.5, spokes=5)` — BEST way to add front & rear wheels! Adds ONE solid carbon axle + saddle + BOTH left (`+track/2`) and right (`-track/2`) multi-material rubber/alloy wheels touching `z = 0`! Call twice: `cad.add_axle_pair(42, track=58)` (front) and `cad.add_axle_pair(-42, track=58)` (rear).
+  - `cad.add_symmetric_pair(solid, x, y_offset, z, material="headlight", name="headlights")` — Places a strictly symmetric left/right pair at `(x, +y_offset, z)` and `(x, -y_offset, z)`! ALWAYS use this for headlights (`x ≈ +66, y_offset ≈ 17`), taillights (`x ≈ -67, y_offset ≈ 16`), exhaust tips, etc. so X and Y are NEVER swapped!
+  - `cad.add_spoiler(x=-62, z_deck=25, width=54, height=6.5, material="carbon")` — Adds a winged rear spoiler with endplates + vertical struts anchored solidly into the rear deck!
+  - `cad.add_side_mirrors(x=16, half_body_w=28, z=27, material="paint")` — Adds symmetric left/right side mirrors anchored solidly into the cabin doors!
+  - `cad.add_wheel(x, y, z, outer_r=13.5, width=9.5, spokes=5)` — Adds a single rubber+alloy wheel at `(x, y, z)`.
   - `cad.part(solid, material="paint", name="body")` — ALWAYS register major components with semantic PBR materials so Penelope renders a realistic multi-material showroom 3D GLB preview AND merges everything automatically into 1 watertight `.stl`!
     Supported materials: `"paint"`, `"rubber"`, `"alloy"`, `"chrome"`, `"glass"`, `"carbon"`, `"headlight"`, `"taillight"`.
     If you use `cad.part(...)` and `cad.add_wheel(...)`, you do NOT even need to call `cad.set_result(...)` (all parts auto-union into the final watertight STL!).
@@ -207,15 +214,175 @@ Available API:
 
 CRITICAL ENGINEERING RULES:
 1. Honor the user's exact requested dimensions (e.g. for a 140mm sports car: X span `-70..+70` = 140mm, Y width `~62..66mm`, Z height `~40..44mm`, wheel_r `~13.5mm`, track `~58mm`, wheelbase `~84mm`).
-2. EVERY SINGLE PART MUST BE PHYSICALLY CONNECTED into ONE single watertight solid (`1` connected component, ZERO floating parts!):
-   - For wheels/axles: ONE axle per front/rear (`cad.cylinder(radius=3.5, height=track + 2, center=True).rotate(90, 0, 0).translate(±wb/2, 0, wheel_r)`), centered at `y = 0` with length `track + 2` (NEVER `2 * track`!), PLUS a solid floor pan (`cad.beveled_box(wb + 24, track - 12, 6, bevel=1.5).translate(0, 0, 10)`) connecting front/rear axles into the lower body!
-   - Wheel arch cuts MUST be rotated 90° around X (`cad.cylinder(radius=wheel_r + 2.5, height=track + 20, center=True).rotate(90, 0, 0).translate(±wb/2, 0, wheel_r)`), NEVER vertical Z cylinders!
-   - Side mirrors MUST be symmetric at `y = ±(body_w/2)` with stalks penetrating 4mm into the cabin walls.
-   - Rear spoiler wing MUST be centered at `y = 0` at the rear (`x ≈ -62`) and anchored to the rear deck with 2 vertical struts at `y = ±16`.
-3. ALWAYS use `cad.part(solid, material=...)` for semantic coloring (at least 5 materials on a car: `"paint"` for body/mirrors, `"carbon"` for chassis/spoiler/grille/diffuser, `"glass"` for cabin greenhouse, `"headlight"` for front lights, `"taillight"` for rear lights) + `cad.add_wheel(...)` for the 4 rubber+alloy wheels!
-4. Keep the center chassis underbody raised off the floor (`z_bot >= 8mm`) while the 4 wheel centers sit at `z = wheel_r` so ONLY the 4 tires touch `z = 0`.
+2. SILHOUETTE SHAPE FOR SPORTS CARS: In `cad.loft_profile(stations)` (auto Catmull-Rom curved!):
+   - Rear bumper/tail (`x=-70`): `z_top ≈ 23..25mm`, width `~56mm`
+   - Rear deck/fender (`x=-50`): `z_top ≈ 26..28mm`, width `~64mm` (keep rear spoiler wing top `<= 32mm` so it stays well below the 42mm cabin roof!)
+   - Cabin roof (`x=-24..+10`): COMPACT tallest peak `z_top ≈ 40..42mm`, `top_width_ratio ≈ 0.64..0.68`
+   - Sloped front windshield (`x=+10..+32`): drops smoothly from `40mm` down to `24mm`
+   - Front hood (`x=+34..+56`): LOW sleek hood `z_top ≈ 19..22mm`
+   - Front nose (`x=+70`): LOWEST nose `z_top ≈ 13..16mm`, width `~50mm`
+   - Keep `z_bot ≈ 8..9mm` along the whole body so the underbody clears the floor while the 4 tires touch `z = 0`!
+   - Keep cabin glass compact (`x ∈ [-28..+22]`) and strictly symmetric across `y = 0`!
+3. EVERY SINGLE PART MUST BE PHYSICALLY CONNECTED into ONE single watertight solid (`1` connected component, ZERO floating parts!):
+   - Use `cad.add_axle_pair(42, track=58, wheel_r=13.5)` and `cad.add_axle_pair(-42, track=58, wheel_r=13.5)` PLUS a solid floor pan (`cad.beveled_box(110, 44, 6, bevel=1.5).translate(0, 0, 11)`) so axles + body merge solidly!
+   - Cut wheel arches BEFORE calling `cad.part(body, material="paint", name="body")` (never register uncut body separately!).
+   - Glass greenhouse MUST be a sleek lofted or rounded solid overlapping INSIDE the upper cabin (`x ∈ [-28..+20]`, `z ∈ [26..40]`) — NEVER floating!
+   - Use `cad.add_symmetric_pair(...)` for headlights (`x ≈ +66`, `y_offset ≈ 17`, `z ≈ 16`), taillights (`x ≈ -67`, `y_offset ≈ 16`, `z ≈ 21`), `cad.add_spoiler(...)` for the spoiler, and `cad.add_side_mirrors(...)` for mirrors. Front grille sits at `x ≈ +68, y = 0, z ≈ 12` (NEVER at `y = -68`!).
+4. ALWAYS register all parts with `cad.part(solid, material=...)` using semantic materials (`"paint"`, `"carbon"`, `"glass"`, `"headlight"`, `"taillight"`) + `cad.add_axle_pair(...)` (`"rubber"` + `"alloy"`). Do NOT call `cad.set_result(...)` separately when using `cad.part(...)` (all registered parts auto-union cleanly!).
 5. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
 """
+
+
+def _count_components(mesh: _trimesh.Trimesh) -> int:
+    n_v = len(mesh.vertices)
+    if n_v == 0 or len(mesh.faces) == 0:
+        return 0
+    parent = list(range(n_v))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    used = set()
+    for a, b, c in mesh.faces:
+        ia, ib, ic = int(a), int(b), int(c)
+        used.add(ia)
+        used.add(ib)
+        used.add(ic)
+        ra, rb = find(ia), find(ib)
+        if ra != rb:
+            parent[rb] = ra
+        ra, rc = find(ia), find(ic)
+        if ra != rc:
+            parent[rc] = ra
+    return len({find(v) for v in used})
+
+
+def analyze_cad_quality(artifact: CADBuildArtifact, prompt: str) -> tuple[float, list[str]]:
+    """
+    Fast (<40ms) local geometric quality critic that inspects built STL/GLB artifacts
+    and returns (quality_score_0_100, list_of_actionable_issues).
+    """
+    issues: list[str] = []
+    if not artifact.stl_bytes:
+        return (80.0 if artifact.stats.get("has_2d") else 0.0), []
+
+    mesh = _trimesh.load(_io.BytesIO(artifact.stl_bytes), file_type="stl")
+    if isinstance(mesh, _trimesh.Scene):
+        mesh = mesh.dump(concatenate=True)
+
+    score = 100.0
+    is_wt = bool(mesh.is_watertight)
+    comps = _count_components(mesh)
+    bmin, bmax = mesh.bounds
+    ext = bmax - bmin
+    horiz = sorted([float(ext[0]), float(ext[1])], reverse=True)
+    length_mm, width_mm, height_mm = horiz[0], horiz[1], float(ext[2])
+    mat_parts = int(artifact.stats.get("material_parts") or 0)
+
+    if not is_wt:
+        score -= 25.0
+        issues.append("Mesh is NOT watertight. Ensure all solids overlap cleanly.")
+    if comps > 1:
+        score -= min(22.0, 6.0 + (comps - 1) * 2.0)
+        issues.append(
+            f"Found {comps} disconnected floating components (MUST be 1 single connected solid!). "
+            "Overlap all mirrors, spoiler struts (vertical Z boxes, not rotated horizontal!), "
+            "greenhouse glass, headlights, taillights, and axles deeply (>=2.5mm) into the main body and floor pan."
+        )
+
+    # Check if prompt specifies a target mm size
+    m_mm = re.search(r"\b(\d{2,3})\s*mm\b", prompt, re.I)
+    if m_mm:
+        target_len = float(m_mm.group(1))
+        if abs(length_mm - target_len) / max(target_len, 1.0) > 0.16:
+            score -= 10.0
+            issues.append(
+                f"Overall length is {length_mm:.1f}mm instead of requested ~{target_len:.0f}mm."
+            )
+
+    # Vehicle-specific engineering checks when designing cars/vehicles
+    if re.search(r"\b(car|vehicle|coupe|sedan|suv|truck|racer|sports car|buggy)\b", prompt, re.I):
+        w_ratio = width_mm / max(length_mm, 1e-3)
+        h_ratio = height_mm / max(length_mm, 1e-3)
+        if not (0.38 <= w_ratio <= 0.56):
+            score -= 12.0
+            issues.append(
+                f"Width/length ratio is {w_ratio:.2f} ({length_mm:.1f}x{width_mm:.1f}mm); target ~0.44..0.50 (width ~62..66mm for 140mm car). "
+                "CHECK FOR SWAPPED X AND Y! Front/rear positions (±60..70) MUST be the FIRST coordinate `x`, and left/right (±15..30) MUST be the SECOND coordinate `y`! "
+                "Use cad.add_symmetric_pair(solid, x=..., y_offset=..., z=...), cad.add_spoiler(...), and cad.add_side_mirrors(...)."
+            )
+        if not (0.24 <= h_ratio <= 0.38):
+            score -= 8.0
+            issues.append(
+                f"Height/length ratio is {h_ratio:.2f} (height {height_mm:.1f}mm); target ~0.28..0.34 (~40..44mm for 140mm car)."
+            )
+
+        # Check 4-wheel outer ground contact & silhouette
+        long_ax = 0 if ext[0] >= ext[1] else 1
+        lat_ax = 1 - long_ax
+        pts, _ = _trimesh.sample.sample_surface(mesh, 2400)
+        u = (pts[:, long_ax] - bmin[long_ax]) / max(float(ext[long_ax]), 1e-3)
+        v = (pts[:, lat_ax] - bmin[lat_ax]) / max(float(ext[lat_ax]), 1e-3)
+        z = (pts[:, 2] - bmin[2]) / max(float(ext[2]), 1e-3)
+
+        gmask = z <= 0.08
+        q_hits = sum(
+            bool(x)
+            for x in [
+                _np.any(gmask & (u < 0.42) & (v < 0.35)),
+                _np.any(gmask & (u < 0.42) & (v > 0.65)),
+                _np.any(gmask & (u > 0.58) & (v < 0.35)),
+                _np.any(gmask & (u > 0.58) & (v > 0.65)),
+            ]
+        )
+        if q_hits < 4:
+            score -= 18.0
+            issues.append(
+                f"Only {q_hits}/4 outer wheel quadrants touch the ground! Use cad.add_axle_pair(42, track=58, wheel_r=13.5) and cad.add_axle_pair(-42, track=58, wheel_r=13.5) so all 4 wheels sit at y=±29mm and touch z=0."
+            )
+
+        bands = [
+            float(_np.max(z[(u >= i / 9.0) & (u < (i + 1) / 9.0)]))
+            if _np.any((u >= i / 9.0) & (u < (i + 1) / 9.0))
+            else 0.0
+            for i in range(9)
+        ]
+        mid_peak = max(bands[3:6])
+        end_a = max(bands[0:2])
+        end_b = max(bands[7:9])
+        nose_drop = mid_peak - min(end_a, end_b)
+        tail_drop = mid_peak - max(end_a, end_b)
+        if mid_peak < 0.92 or nose_drop < 0.30 or tail_drop < 0.20:
+            score -= 14.0
+            issues.append(
+                f"Sports car silhouette is too tall at the front hood or rear deck/spoiler (9-band Z profile={[round(b,2) for b in bands]}). "
+                "Keep the middle cabin roof (x in [-24..+10]) as the ONLY peak at ~42mm; drop the front hood (x >= +34) down to <=22mm "
+                "and keep the rear deck & rear spoiler top <= 31mm (never near cabin height!). Keep cabin glass compact inside x in [-28..+22]."
+            )
+
+        # Check bilateral Y symmetry
+        center_m = (bmin + bmax) / 2.0
+        pts_c = pts[:800] - center_m
+        mir = pts_c.copy()
+        mir[:, lat_ax] = -mir[:, lat_ax]
+        diff = mir[:, None, :] - pts_c[None, :, :]
+        asym = float(_np.mean(_np.sqrt(_np.min(_np.sum(diff * diff, axis=2), axis=1)))) / max(float(ext[lat_ax]), 1e-3)
+        if asym > 0.025:
+            score -= 8.0
+            issues.append(
+                f"Model has slight left-right asymmetry ({asym:.3f}). Make every left/right pair strictly symmetric at +y and -y."
+            )
+
+        if mat_parts < 5:
+            score -= 8.0
+            issues.append(
+                f"Only {mat_parts} PBR materials registered; use cad.part(..., material=...) for paint, carbon, glass, headlight, taillight plus cad.add_axle_pair() for rubber+alloy."
+            )
+
+    return max(0.0, round(score, 2)), issues
 
 
 def _utc_iso() -> str:
@@ -488,44 +655,83 @@ class CADStudioEngine:
         )
         code = _extract_python_code(raw_reply)
 
-        # Attempt execution; if local LLM makes a geometry/syntax typo, auto-heal once!
-        try:
-            res = await asyncio.to_thread(
-                self._save_build,
-                project_id=project_id,
-                prompt=clean_prompt,
-                code=code,
-                model_used=chosen,
-                fallback_title=clean_prompt[:60],
-            )
-            res["generation_ms"] = round((time.perf_counter() - t0) * 1000)
-            return res
-        except (CADExecutionError, CADSecurityError) as first_err:
-            messages.append({"role": "assistant", "content": f"```python\n{code}\n```"})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        f"Your CAD script failed with this error:\n{first_err}\n\n"
-                        "Fix the error (remember: no imports, overlap joined parts, end with cad.set_result(solid)) "
-                        "and return ONLY the corrected complete Python script."
-                    ),
-                }
-            )
-            fixed_reply = await self._call_local_cad_llm(
-                base_url=base_url,
-                model_identifier=identifier,
-                messages=messages,
-            )
-            fixed_code = _extract_python_code(fixed_reply)
-            res = await asyncio.to_thread(
-                self._save_build,
-                project_id=project_id,
-                prompt=clean_prompt,
-                code=fixed_code,
-                model_used=chosen,
-                fallback_title=clean_prompt[:60],
-            )
-            res["generation_ms"] = round((time.perf_counter() - t0) * 1000)
-            res["auto_healed"] = True
-            return res
+        # Attempt execution + critic-guided self-refinement (keeps highest-scoring watertight build!)
+        best_res: dict[str, Any] | None = None
+        best_q = -1.0
+        best_artifact: CADBuildArtifact | None = None
+        auto_healed = False
+
+        for attempt in range(3):
+            try:
+                artifact = await asyncio.to_thread(
+                    execute_cad_script, code, clean_prompt[:60]
+                )
+                q_score, issues = await asyncio.to_thread(
+                    analyze_cad_quality, artifact, clean_prompt
+                )
+                if q_score > best_q:
+                    best_q = q_score
+                    best_artifact = artifact
+                    best_res = await asyncio.to_thread(
+                        self._save_build,
+                        project_id=project_id or (best_res["id"] if best_res else None),
+                        prompt=clean_prompt,
+                        code=code,
+                        model_used=chosen,
+                        fallback_title=clean_prompt[:60],
+                    )
+                    best_res["quality_score"] = q_score
+                    best_res["quality_issues"] = issues
+
+                if not issues or q_score >= 96.0 or attempt == 2:
+                    break
+
+                # Feed concrete geometric critic feedback back to local LM Studio for refinement
+                auto_healed = True
+                bullet_issues = "\n".join(f"- {iss}" for iss in issues)
+                messages.append({"role": "assistant", "content": f"```python\n{code}\n```"})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Geometric inspection scored your CAD build {q_score:.0f}/100 and found these defects:\n"
+                            f"{bullet_issues}\n\n"
+                            "Fix EVERY defect above so the model is 1 single watertight connected solid with accurate proportions, "
+                            "smooth curvature, and full semantic PBR materials. Return ONLY the complete improved Python script."
+                        ),
+                    }
+                )
+                reply = await self._call_local_cad_llm(
+                    base_url=base_url,
+                    model_identifier=identifier,
+                    messages=messages,
+                )
+                code = _extract_python_code(reply)
+            except (CADExecutionError, CADSecurityError) as err:
+                if attempt == 2 and best_res is not None:
+                    break
+                if attempt == 2:
+                    raise
+                auto_healed = True
+                messages.append({"role": "assistant", "content": f"```python\n{code}\n```"})
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Your CAD script failed with this error:\n{err}\n\n"
+                            "Fix the error (no imports, overlap joined parts, use cad.part() / cad.add_axle_pair()) "
+                            "and return ONLY the corrected complete Python script."
+                        ),
+                    }
+                )
+                reply = await self._call_local_cad_llm(
+                    base_url=base_url,
+                    model_identifier=identifier,
+                    messages=messages,
+                )
+                code = _extract_python_code(reply)
+
+        assert best_res is not None
+        best_res["generation_ms"] = round((time.perf_counter() - t0) * 1000)
+        best_res["auto_healed"] = auto_healed
+        return best_res
