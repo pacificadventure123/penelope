@@ -592,8 +592,8 @@ Available API:
     Supported engineering materials: `"alloy"` (machined aluminum), `"steel"`, `"titanium"`, `"chrome"`, `"brass"`, `"copper"`, `"anodized_blue"`, `"anodized_red"`, `"anodized_gold"`, `"anodized_black"`, `"carbon"`, `"rubber"`, `"glass"`, `"matte_white"`, `"matte_gray"`, `"wood_oak"`, `"paint_red"`, `"paint_blue"`, `"paint_emerald"`, `"paint_orange"`, `"headlight"`, `"taillight"`.
     If you use `cad.part(...)`, do NOT also call `cad.set_result(...)` (all parts auto-union into 1 watertight solid!).
   - **ZERO-FLOAT ASSEMBLY HELPERS (USE THESE SO PARTS NEVER FLOAT!):**
-    - `cad.stack_z(base, top, overlap=2.0, align_xy=True)` — Snaps `top` strictly onto `base`'s top face (`base.z_max - overlap`)!
-    - `cad.attach(base, part, face="+z"|"-z"|"+x"|"-x"|"+y"|"-y", overlap=2.0, offset=(0,0,0))` — Snaps `part` onto ANY face of `base` with exact overlap!
+    - `cad.stack_z(base, top, overlap=2.0, align_xy=True, union=False)` — Snaps `top` onto `base`'s top face (`base.z_max - overlap`). Returns ONLY `top` repositioned (NEVER write `base = cad.stack_z(base, top)` unless `union=True`!).
+    - `cad.attach(base, part, face="+z"|"-z"|"+x"|"-x"|"+y"|"-y", overlap=2.0, offset=(0,0,0), union=False)` — Snaps `part` onto ANY face of `base` with exact overlap! Returns ONLY `part` repositioned (use `placed = cad.attach(base, part, face="+x")` or pass `union=True`).
     - Every Solid also has `.bounds`, `.size`, `.z_min`, `.z_max` properties for exact alignment!
   - **COMPOSABLE PRECISION ENGINEERING BUILDING BLOCKS (General-Purpose CNC / Mechanical Parts):**
     - `cad.flange_plate(outer_r=36, thickness=8, bore_r=12, bolt_count=6, bolt_circle_r=None, bolt_r=2.6)` — CNC bolted circular flange.
@@ -681,9 +681,10 @@ CRITICAL ENGINEERING RULES:
    - ZERO FLOATING PARTS & NO SOLID BRICKS:
      * NEVER extrude a solid rectangular block equal to the overall `L x W x H` envelope! Overall `L x W x H` is the TOTAL assembly span — keep base plates/beds thin (`8-14mm` high) so 80% of the height stays open for jaws, columns, cylinders, shrouds, arms, linkages, and mechanisms!
      * Start every Tier 3-5 multi-subassembly script with a brief 4-line `# ARCHITECTURE PLAN:` comment mapping base height (`<=14mm`) and each subassembly's `(x, y, z)` attachment overlap (`>=2.5mm`).
-     * ALWAYS join stacked/adjacent parts using `cad.stack_z(base, top, overlap=2.5)` or `cad.attach(base, part, face="+x", overlap=2.5)` (or explicit `>=2.5mm` coordinate overlap) so `connected_components == 1`!
+     * Match the prompt's orientation! Horizontal assemblies (drone propulsion boom arms, bench vises, telescopes, engines) must attach horizontal subassemblies along `+X / -X / ±Y` via `cad.attach(base, part, face="+x", overlap=3.0)` — do NOT stack a horizontal boom vertically along Z!
+     * ALWAYS join stacked/adjacent parts using `placed = cad.stack_z(base, top, overlap=2.5)` or `placed = cad.attach(base, part, face="+x", overlap=2.5)` (or explicit `>=2.5mm` coordinate overlap) so `connected_components == 1`! Note: if attaching to an open U-shaped `clevis_yoke`, overlap onto its solid base (`overlap >= 4.0`) or ear walls so the attached part doesn't sit in the open air gap between ears!
    - SHOWROOM VISUAL RICHNESS: NEVER make a crude 2-box stub! Build ALL key recognizable subassemblies described by the user (e.g. for a robot arm: bolted turret base + twin servo housings + pocketed lower truss arm + elbow joint + forearm + wrist + dual-finger parallel gripper; for a bench vise: painted cast body + mounting ears + serrated steel jaw plates + twin chrome guide rods + leadscrew + cross T-handle; for a drone arm: circular duct shroud with struts + brushless motor + pitched 4-blade propeller + pocketed truss boom + camera gimbal with glass lens!).
-   - MULTI-MATERIAL PBR: ALWAYS register 2-4 realistic contrasting engineering materials via `cad.part(solid, material=..., name=...)` (e.g. `"alloy"` / `"steel"` / `"anodized_blue"` body, `"chrome"` shafts/bolts/rods, `"carbon"` / `"anodized_black"` grips/frames, `"brass"` / `"copper"` fittings/gears, `"glass"` optics/lenses). NEVER use `"paint"` red on a metallic CNC part unless the user asked for red! Do NOT call `cad.set_result(...)` when using `cad.part(...)`.
+   - MULTI-MATERIAL PBR: ALWAYS register 2-4 realistic contrasting engineering materials via `cad.part(solid, material=..., name=...)` (e.g. `"alloy"` / `"steel"` / `"anodized_blue"` body, `"chrome"` shafts/bolts/rods, `"carbon"` / `"anodized_black"` grips/frames/black parts, `"brass"` / `"copper"` fittings/gears, `"glass"` optics/lenses). CRITICAL: `"paint"` is FERRARI RED — NEVER use `"paint"` for black, silver, gray, or metallic parts (use `"anodized_black"` / `"carbon"` for black, `"alloy"` / `"steel"` for metal)! Do NOT call `cad.set_result(...)` when using `cad.part(...)`.
 4. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
 """
 
@@ -870,6 +871,13 @@ def analyze_cad_quality(artifact: CADBuildArtifact, prompt: str) -> tuple[float,
         issues.append(
             f"Bounding box ({length_mm:.1f}x{width_mm:.1f}x{height_mm:.1f}mm) exceeds the 256mm 3D-print bed! "
             "Keep all sub-parts compactly assembled inside the exact requested mm dimensions (do NOT place rods/parts end-to-end outside the main body!)."
+        )
+    req_dims = [float(m) for m in re.findall(r"\b(\d{2,3})\s*mm\b", prompt, re.I)]
+    if req_dims and max(req_dims) >= 50.0 and max_dim < max(req_dims) * 0.35:
+        score -= 22.0
+        issues.append(
+            f"Model is way too tiny ({length_mm:.1f}x{width_mm:.1f}x{height_mm:.1f}mm vs requested ~{max(req_dims):.0f}mm)! "
+            "Check that you did NOT accidentally overwrite your main body variable with a tiny sub-part!"
         )
     if tris < 240 and len(prompt) > 70:
         score -= 16.0

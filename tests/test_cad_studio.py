@@ -285,3 +285,98 @@ def test_fast_compiler_multidomain_and_lazy_step_export(tmp_path, monkeypatch):
     assert obj_bytes and len(obj_bytes) > 200
     eng.delete_project(proj["id"])
 
+
+def test_composable_engineering_primitives_watertight_and_dfm_ready() -> None:
+    """All 13 general-purpose engineering primitives + stack_z/attach produce 100% print & CNC ready solids."""
+    primitives = [
+        ("flange_plate", "cad.part(cad.flange_plate(outer_r=36, thickness=8, bore_r=12, bolt_count=6), material='alloy')"),
+        ("knurled_cylinder", "cad.part(cad.knurled_cylinder(radius=22, height=26, flutes=24, bore_r=4), material='anodized_black')"),
+        ("finned_cylinder", "cad.part(cad.finned_cylinder(radius=18, height=44, fin_count=7), material='alloy')"),
+        ("clevis_yoke", "cad.part(cad.clevis_yoke(width=44, depth=34, height=48), material='steel')"),
+        ("impeller_rotor", "cad.part(cad.impeller_rotor(outer_r=38, hub_r=12, height=26, blades=7), material='titanium')"),
+        ("spur_gear_detailed", "cad.part(cad.spur_gear_detailed(teeth=20, module=2.0, thickness=12), material='steel')"),
+        ("truss_arm", "cad.part(cad.truss_arm(length=90, width=24, height=18, pockets=4), material='anodized_blue')"),
+        ("ribbed_bracket", "cad.part(cad.ribbed_bracket(width=80, depth=60, height=65, gussets=2), material='alloy')"),
+        ("duct_ring", "cad.part(cad.duct_ring(outer_r=42, inner_r=36, height=22, struts=4), material='carbon')"),
+        ("pipe_elbow", "cad.part(cad.pipe_elbow(radius=6, bend_r=18, angle_deg=90), material='copper')"),
+        ("t_slot_table", "cad.part(cad.t_slot_table(width=110, depth=80, height=12, slots=3), material='steel')"),
+        ("serrated_jaw", "cad.part(cad.serrated_jaw(width=55, height=20, thickness=8, teeth=8), material='steel')"),
+        ("handwheel", "cad.part(cad.handwheel(outer_r=20, spokes=3), material='chrome')"),
+    ]
+    for name, snippet in primitives:
+        art = execute_cad_script(f'cad.set_title("{name}")\n{snippet}\n', defer_heavy_exports=True)
+        assert art.stats["watertight"] is True, f"{name} not watertight"
+        assert art.stats["connected_components"] == 1, f"{name} has {art.stats['connected_components']} components"
+        assert art.stats["print_ready"] is True, f"{name} not print_ready"
+        assert art.stats["cnc_ready"] is True, f"{name} not cnc_ready"
+        assert len(art.stats["cnc_stock_mm"]) == 3 and all(v > 0 for v in art.stats["cnc_stock_mm"])
+        assert art.stats["base_contact_mm2"] >= 0.0
+
+    # Verify stack_z / attach with union=True builds a single-component multi-material CNC assembly + STEP
+    asm_code = """
+cad.set_title("Stacked Flange & Yoke Assembly")
+base = cad.flange_plate(outer_r=36, thickness=10, bore_r=0, bolt_count=6)
+post = cad.stack_z(base, cad.finned_cylinder(radius=16, height=34, fin_count=6), overlap=2.5)
+ear = cad.box(12, 16, 10, center=True)
+base = cad.attach(base, ear, face="+x", overlap=3.0, union=True)
+cad.part(base, material="steel", name="base_flange")
+cad.part(post, material="alloy", name="finned_column")
+"""
+    asm = execute_cad_script(asm_code)
+    assert asm.stats["watertight"] is True
+    assert asm.stats["connected_components"] == 1
+    assert asm.stats["print_ready"] is True
+    assert asm.stats["cnc_ready"] is True
+    assert asm.step_bytes and b"ISO-10303-21;" in asm.step_bytes[:200]
+
+
+def test_ast_guards_block_discarded_transforms_and_attach_overwrite() -> None:
+    from backend.cad.dsl import CADExecutionError
+
+    # Bare immutable transform must raise clear error
+    with pytest.raises(CADExecutionError, match="IMMUTABLE"):
+        execute_cad_script("p = cad.box(20, 20, 20)\np.rotate(90, 0, 0)\ncad.set_result(p)\n")
+
+    # Destructive overwrite of base via attach() without union=True must raise clear error
+    with pytest.raises(CADExecutionError, match="OVERWRITES"):
+        execute_cad_script(
+            "shell = cad.box(80, 60, 24)\n"
+            "ear = cad.box(10, 8, 6)\n"
+            "shell = cad.attach(shell, ear, face='+y', overlap=2.0)\n"
+            "cad.set_result(shell)\n"
+        )
+
+    # Same call with union=True MUST succeed and preserve the full 80x60+ ear span!
+    art = execute_cad_script(
+        "shell = cad.box(80, 60, 24)\n"
+        "ear = cad.box(10, 8, 6)\n"
+        "shell = cad.attach(shell, ear, face='+y', overlap=2.0, union=True)\n"
+        "cad.set_result(shell)\n",
+        defer_heavy_exports=True,
+    )
+    assert art.stats["watertight"] is True
+    assert art.stats["connected_components"] == 1
+    assert art.stats["width_mm"] >= 79.0 and art.stats["depth_mm"] >= 65.0
+
+
+def test_watertight_solid_repair_and_qem_step_export() -> None:
+    import trimesh
+    from backend.cad.engine import _mesh_to_step_bytes_qem, _repair_to_watertight_solid
+
+    # Create main solid + stray micro-fragment floating far away (mimics raw Hunyuan3D output)
+    main_box = trimesh.creation.box(extents=(60.0, 40.0, 25.0))
+    main_box.apply_translation((0.0, 0.0, 20.0))
+    stray_frag = trimesh.creation.icosphere(subdivisions=1, radius=1.2)
+    stray_frag.apply_translation((120.0, 80.0, 50.0))
+    dirty = trimesh.util.concatenate([main_box, stray_frag])
+
+    repaired, is_wt, comps = _repair_to_watertight_solid(dirty)
+    assert is_wt is True
+    assert comps == 1
+    assert abs(float(repaired.bounds[0][2])) < 0.05  # Grounded cleanly on z=0
+    assert float(repaired.extents[0]) < 65.0  # Stray fragment stripped
+
+    step_bytes = _mesh_to_step_bytes_qem(repaired, target_faces=400)
+    assert step_bytes is not None and b"ISO-10303-21;" in step_bytes[:200]
+
+

@@ -160,8 +160,20 @@ class Solid:
                 nb = None
         return Solid(self._m.mirror((float(nx), float(ny), float(nz))), brep=nb)
 
+    @staticmethod
+    def _brep_face_count(shape: Any) -> int:
+        try:
+            return len(shape.faces())
+        except Exception:
+            return 9999
+
     def fillet(self, radius: float, axis: str | None = None) -> "Solid":
-        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+        if (
+            self._brep is not None
+            and _brep.OPENCASCADE_AVAILABLE
+            and self._m.num_tri() <= 6000
+            and self._brep_face_count(self._brep) <= 120
+        ):
             try:
                 nb = _brep.brep_fillet(self._brep, float(radius), axis=axis)
                 return Solid(_brep.brep_to_manifold(nb), brep=nb)
@@ -170,7 +182,12 @@ class Solid:
         return self
 
     def chamfer(self, length: float, axis: str | None = None) -> "Solid":
-        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+        if (
+            self._brep is not None
+            and _brep.OPENCASCADE_AVAILABLE
+            and self._m.num_tri() <= 6000
+            and self._brep_face_count(self._brep) <= 120
+        ):
             try:
                 nb = _brep.brep_chamfer(self._brep, float(length), axis=axis)
                 return Solid(_brep.brep_to_manifold(nb), brep=nb)
@@ -179,7 +196,12 @@ class Solid:
         return self
 
     def shell(self, thickness: float = 2.5, open_face: str = "top") -> "Solid":
-        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+        if (
+            self._brep is not None
+            and _brep.OPENCASCADE_AVAILABLE
+            and self._m.num_tri() <= 4000
+            and self._brep_face_count(self._brep) <= 80
+        ):
             try:
                 nb = _brep.brep_shell(self._brep, thickness=float(thickness), open_face=open_face)
                 return Solid(_brep.brep_to_manifold(nb), brep=nb)
@@ -193,7 +215,12 @@ class Solid:
         for o in others:
             if isinstance(o, Solid):
                 m = m + o._m
-                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                if (
+                    nb is not None
+                    and o._brep is not None
+                    and _brep.OPENCASCADE_AVAILABLE
+                    and (self._brep_face_count(nb) + self._brep_face_count(o._brep)) <= 160
+                ):
                     try:
                         nb = nb + o._brep
                     except Exception:
@@ -208,7 +235,12 @@ class Solid:
         for o in others:
             if isinstance(o, Solid):
                 m = m - o._m
-                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                if (
+                    nb is not None
+                    and o._brep is not None
+                    and _brep.OPENCASCADE_AVAILABLE
+                    and (self._brep_face_count(nb) + self._brep_face_count(o._brep)) <= 160
+                ):
                     try:
                         nb = nb - o._brep
                     except Exception:
@@ -223,7 +255,12 @@ class Solid:
         for o in others:
             if isinstance(o, Solid):
                 m = m ^ o._m
-                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                if (
+                    nb is not None
+                    and o._brep is not None
+                    and _brep.OPENCASCADE_AVAILABLE
+                    and (self._brep_face_count(nb) + self._brep_face_count(o._brep)) <= 160
+                ):
                     try:
                         nb = nb & o._brep
                     except Exception:
@@ -2765,14 +2802,24 @@ class PenelopeCAD:
 
     # --- General-Purpose Composable Precision Engineering Primitives ---
 
-    def stack_z(self, base: Solid, top: Solid, overlap: float = 1.5, *, align_xy: bool = True) -> Solid:
-        """Places `top` solidly onto `base`'s top face (`base.z_max - overlap`) so parts NEVER float!"""
+    def stack_z(
+        self,
+        base: Solid,
+        top: Solid,
+        overlap: float = 1.5,
+        *,
+        align_xy: bool = True,
+        union: bool = False,
+    ) -> Solid:
+        """Places `top` solidly onto `base`'s top face (`base.z_max - overlap`) so parts NEVER float!
+        Returns ONLY the repositioned `top` unless `union=True` (which returns `base + placed`)."""
         bmin, bmax = base.bounds
         tmin, tmax = top.bounds
         dx = ((bmin[0] + bmax[0]) - (tmin[0] + tmax[0])) * 0.5 if align_xy else 0.0
         dy = ((bmin[1] + bmax[1]) - (tmin[1] + tmax[1])) * 0.5 if align_xy else 0.0
         dz = (bmax[2] - float(overlap)) - tmin[2]
-        return top.translate(dx, dy, dz)
+        placed = top.translate(dx, dy, dz)
+        return (base + placed) if union else placed
 
     def attach(
         self,
@@ -2781,8 +2828,11 @@ class PenelopeCAD:
         face: str = "+z",
         overlap: float = 1.5,
         offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        *,
+        union: bool = False,
     ) -> Solid:
-        """Snaps `part` flush onto any face ('+z','-z','+x','-x','+y','-y') of `base` with exact overlap."""
+        """Snaps `part` flush onto any face ('+z','-z','+x','-x','+y','-y') of `base` with exact overlap.
+        Returns ONLY the repositioned `part` unless `union=True` (which returns `base + placed`)."""
         bmin, bmax = base.bounds
         pmin, pmax = part.bounds
         bc = [(bmin[i] + bmax[i]) * 0.5 for i in range(3)]
@@ -2805,7 +2855,8 @@ class PenelopeCAD:
             dy = (bmax[1] - ov) - pmin[1]
         elif f == "-y":
             dy = (bmin[1] + ov) - pmax[1]
-        return part.translate(dx + float(offset[0]), dy + float(offset[1]), dz + float(offset[2]))
+        placed = part.translate(dx + float(offset[0]), dy + float(offset[1]), dz + float(offset[2]))
+        return (base + placed) if union else placed
 
     def flange_plate(
         self,
@@ -2961,7 +3012,7 @@ class PenelopeCAD:
         keyway_w: float = 3.0,
     ) -> Solid:
         """Machined spur gear with raised central hub, web lightening holes, and bore keyway resting on z=0."""
-        t = max(8, int(teeth))
+        t = max(8, min(int(teeth), 64))
         m = max(0.8, float(module))
         th = max(3.0, float(thickness))
         pitch_r = (m * t) * 0.5
@@ -3367,7 +3418,7 @@ def _validate_cad_ast(code: str) -> None:
         raise CADExecutionError(f"Syntax error in CAD script (line {exc.lineno}): {exc.msg}") from exc
 
     banned_calls = {"eval", "exec", "compile", "open", "__import__", "input", "breakpoint"}
-    immutable_ops = {"translate", "rotate", "scale", "mirror", "fillet", "chamfer", "shell"}
+    immutable_ops = {"translate", "rotate", "scale", "mirror", "fillet", "chamfer", "shell", "stack_z", "attach"}
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             raise CADSecurityError(
@@ -3389,6 +3440,31 @@ def _validate_cad_ast(code: str) -> None:
                 f"Line {node.lineno}: `.{op}(...)` is IMMUTABLE and returns a NEW Solid (it does NOT modify in place)! "
                 f"You MUST assign the result, e.g. `part = part.{op}(...)`."
             )
+        # Catch destructive overwrite bug: `base = cad.attach(base, ear, ...)` (without union=True)
+        # which throws away `base` and replaces it with ONLY the small `ear`!
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and node.value.func.attr in {"attach", "stack_z"}
+            and len(node.value.args) >= 2
+            and isinstance(node.value.args[0], ast.Name)
+            and node.value.args[0].id == node.targets[0].id
+        ):
+            has_union_true = any(
+                kw.arg == "union" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                for kw in node.value.keywords
+            )
+            if not has_union_true:
+                var = node.targets[0].id
+                fn = node.value.func.attr
+                raise CADExecutionError(
+                    f"Line {node.lineno}: `{var} = cad.{fn}({var}, part, ...)` OVERWRITES `{var}` with ONLY the "
+                    f"second part (destroying `{var}`)! Assign to a new variable (`placed = cad.{fn}({var}, part, ...); "
+                    f"{var} = {var} + placed`) OR pass `union=True`."
+                )
 
 
 def _extract_feature_edges(mesh: trimesh.Trimesh, max_edges: int = 1600) -> np.ndarray:
