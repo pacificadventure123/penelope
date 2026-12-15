@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import time
 import uuid
@@ -12,15 +13,21 @@ from typing import Any
 import httpx
 
 from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
+from backend.cad import brep as _brep
 from backend.cad.dsl import (
+    CAD_MATERIALS,
+    ENGINEERING_MATERIALS,
     CADBuildArtifact,
     CADExecutionError,
     CADSecurityError,
+    _build_orthographic_blueprint,
+    _count_connected_parts,
     apply_script_parameters,
     execute_cad_script,
     extract_script_parameters,
 )
 from backend.llm.lmstudio import LMStudioClient
+from trimesh.visual.material import PBRMaterial as _PBRMaterial
 import io as _io
 import numpy as _np
 import trimesh as _trimesh
@@ -353,6 +360,13 @@ Available API:
   - `cad.torus(major_r, minor_r)`
   - `cad.extrude_polygon([(x1,y1), (x2,y2), ...], height, center=False)`
   - `cad.gear(teeth=20, module=2.0, thickness=8.0, bore_r=4.0)`
+- True OpenCASCADE B-Rep Engineering Operations (Fusion 360 Class — exported directly to ISO-10303 `.STEP`!):
+  - `cad.fillet(solid, radius=2.0, axis=None)` — true NURBS edge filleting (`axis="x"|"y"|"z"` or all edges).
+  - `cad.chamfer(solid, length=1.5, axis=None)` — true NURBS edge chamfering.
+  - `cad.shell(solid, thickness=2.5, open_face="top")` — true 3D hollowing (`open_face="top"|"bottom"|"front"|"back"|"none"`).
+  - `cad.revolve([(r1, z1), (r2, z2), ...], angle=360)` — true lathe revolution around Z axis.
+  - `cad.linear_pattern(solid, count, dx, dy=0, dz=0)` & `cad.circular_pattern(solid, count, radius=0, axis="z")`
+  - `cad.counterbore_hole(bore_r, cbore_r, cbore_depth, total_depth=20)`
 - Transforms (method chaining on Solid):
   - `s.translate(x, y, z)`
   - `s.rotate(rx, ry, rz)`  (degrees!)
@@ -572,6 +586,58 @@ class CADStudioEngine:
             raise ValueError("Invalid CAD project ID.")
         return CAD_PROJECTS_DIR / safe
 
+    def list_materials(self) -> list[dict[str, Any]]:
+        return list(ENGINEERING_MATERIALS)
+
+    async def apply_direct_op(
+        self,
+        project_id: str,
+        *,
+        op: str,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Appends a clean parametric Direct Modeling op (`cad.transform_all(...)`) and rebuilds immediately."""
+        proj = self.get_project(project_id)
+        code = str(proj.get("code") or "").rstrip()
+        if not code:
+            raise ValueError("Project has no parametric script to modify.")
+
+        allowed_ops = {
+            "scale",
+            "mirror",
+            "fillet",
+            "chamfer",
+            "shell",
+            "linear_pattern",
+            "circular_pattern",
+            "hole_center",
+        }
+        op_l = str(op).strip().lower()
+        if op_l not in allowed_ops:
+            raise ValueError(f"Unsupported direct CAD operation '{op}'.")
+
+        # Format clean keyword arguments for the appended script line
+        kw_parts: list[str] = []
+        for k, v in params.items():
+            if v is None or k == "op":
+                continue
+            if isinstance(v, str):
+                safe_s = re.sub(r"[^a-zA-Z0-9_-]", "", v)
+                kw_parts.append(f'{k}="{safe_s}"')
+            elif isinstance(v, (int, float, bool)):
+                kw_parts.append(f"{k}={v}")
+
+        kw_str = (", " + ", ".join(kw_parts)) if kw_parts else ""
+        new_code = f'{code}\n\n# Direct Modeling Op: {op_l}\ncad.transform_all("{op_l}"{kw_str})\n'
+        return await asyncio.to_thread(
+            self._save_build,
+            project_id=project_id,
+            prompt=f"Direct Op: {op_l}({', '.join(kw_parts)})",
+            code=new_code,
+            model_used=f"direct-op:{op_l}",
+            fallback_title=str(proj.get("title") or "CAD Model"),
+        )
+
     def list_templates(self) -> list[dict[str, str]]:
         return [
             {
@@ -639,6 +705,7 @@ class CADStudioEngine:
         pdir = self._project_dir(project_id)
         fmt_l = fmt.strip().lower()
         mapping = {
+            "step": ("model.step", "application/step", ".step"),
             "stl": ("model.stl", "model/stl", ".stl"),
             "obj": ("model.obj", "text/plain", ".obj"),
             "glb": ("model.glb", "model/gltf-binary", ".glb"),
@@ -693,6 +760,10 @@ class CADStudioEngine:
             (pdir / "model.glb").write_bytes(artifact.glb_bytes)
         elif (pdir / "model.glb").exists():
             (pdir / "model.glb").unlink()
+        if artifact.step_bytes:
+            (pdir / "model.step").write_bytes(artifact.step_bytes)
+        elif (pdir / "model.step").exists():
+            (pdir / "model.step").unlink()
 
         # Append version snapshot to project history.json (up to 15 versions for instant undo)
         hist_f = pdir / "history.json"
@@ -726,6 +797,7 @@ class CADStudioEngine:
             "exports": [
                 fmt
                 for fmt, exists in [
+                    ("step", artifact.step_bytes is not None),
                     ("stl", artifact.stl_bytes is not None),
                     ("glb", artifact.glb_bytes is not None),
                     ("obj", artifact.obj_bytes is not None),
@@ -783,6 +855,107 @@ class CADStudioEngine:
             fallback_title="Restored CAD Model",
         )
 
+    def _import_sync(self, raw_bytes: bytes, filename: str) -> dict[str, Any]:
+        mesh, brep_shape = _brep.import_cad_bytes(raw_bytes, filename)
+        bmin = mesh.bounds[0]
+        cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
+        cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
+        shift = _np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64)
+        mesh.apply_translation(shift)
+
+        title = Path(filename).stem.replace("_", " ").replace("-", " ").strip()[:60] or "Imported CAD Model"
+        pid = f"cad_{uuid.uuid4().hex[:10]}"
+        pdir = self._project_dir(pid)
+        pdir.mkdir(parents=True, exist_ok=True)
+        now = _utc_iso()
+
+        stl_bytes = bytes(mesh.export(file_type="stl"))
+        obj_raw = mesh.export(file_type="obj")
+        obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
+        step_bytes = (
+            raw_bytes
+            if Path(filename).suffix.lower() in {".step", ".stp"}
+            else _brep.export_step_bytes(brep_shape=brep_shape, fallback_mesh=mesh, shift=shift)
+        )
+
+        # Build PBR GLB scene
+        scene = _trimesh.Scene()
+        pm = mesh.copy()
+        m_spec = CAD_MATERIALS["alloy"]
+        pm.visual = _trimesh.visual.TextureVisuals(
+            material=_PBRMaterial(
+                name="alloy",
+                baseColorFactor=m_spec["rgba"],
+                metallicFactor=float(m_spec["metallic"]),
+                roughnessFactor=float(m_spec["roughness"]),
+            )
+        )
+        scene.add_geometry(pm, node_name="alloy", geom_name="alloy")
+        glb_bytes = bytes(scene.export(file_type="glb"))
+
+        svg_text, dxf_bytes = _build_orthographic_blueprint(mesh, [], title)
+        code = f'# Imported CAD file: {filename}\ncad.set_title("{title}")\n# Re-export as STEP / STL / GLB / DXF or refine with prompts!\n'
+
+        (pdir / "script.py").write_text(code, encoding="utf-8")
+        (pdir / "model.stl").write_bytes(stl_bytes)
+        (pdir / "model.obj").write_bytes(obj_bytes)
+        (pdir / "model.glb").write_bytes(glb_bytes)
+        (pdir / "drawing.dxf").write_bytes(dxf_bytes)
+        (pdir / "blueprint.svg").write_text(svg_text, encoding="utf-8")
+        if step_bytes:
+            (pdir / "model.step").write_bytes(step_bytes)
+
+        size = mesh.bounds[1] - mesh.bounds[0]
+        w_mm, d_mm, h_mm = round(float(size[0]), 2), round(float(size[1]), 2), round(float(size[2]), 2)
+        vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
+        area_cm2 = round(float(mesh.area) / 100.0, 2)
+        pla_g = round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1)
+        stats = {
+            "has_3d": True,
+            "has_2d": False,
+            "entities_2d": 0,
+            "width_mm": w_mm,
+            "depth_mm": d_mm,
+            "height_mm": h_mm,
+            "triangles": int(len(mesh.faces)),
+            "vertices": int(len(mesh.vertices)),
+            "volume_cm3": vol_cm3,
+            "surface_area_cm2": area_cm2,
+            "watertight": bool(mesh.is_watertight),
+            "connected_components": _count_connected_parts(mesh),
+            "material_parts": 1,
+            "pla_grams": pla_g,
+            "est_cost_usd": round((pla_g / 1000.0) * 20.0, 2),
+            "est_print_min": int(max(8, round(pla_g * 2.1 + h_mm * 0.45))),
+            "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
+        }
+        meta = {
+            "id": pid,
+            "title": title,
+            "prompt": f"Imported {filename}",
+            "model_used": "cad-file-import",
+            "stats": stats,
+            "created_at": now,
+            "updated_at": now,
+            "exports": [
+                fmt
+                for fmt, ok in [
+                    ("step", step_bytes is not None),
+                    ("stl", True),
+                    ("glb", True),
+                    ("obj", True),
+                    ("dxf", True),
+                    ("svg", True),
+                ]
+                if ok
+            ],
+        }
+        (pdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return {**meta, "code": code, "parameters": [], "blueprint_svg": svg_text, "history": []}
+
+    async def import_uploaded_file(self, raw_bytes: bytes, filename: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self._import_sync, raw_bytes, filename)
+
     async def build_from_template(self, template_id: str) -> dict[str, Any]:
         tpl = CAD_TEMPLATES.get(template_id)
         if not tpl:
@@ -811,6 +984,175 @@ class CADStudioEngine:
             code=code,
             model_used="manual-script",
             fallback_title=title,
+        )
+
+    async def build_from_sketch(
+        self,
+        *,
+        title: str = "2D Sketch Extrusion",
+        plane: str = "XY",
+        operation: str = "extrude",
+        depth: float = 16.0,
+        bevel: float = 0.0,
+        shapes: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Compiles an interactive 2D sketch (rects, circles, polygons, slots, add/cut) into parametric OpenCASCADE 3D CAD."""
+        if not shapes:
+            raise ValueError("Sketch must contain at least one 2D shape.")
+
+        clean_title = (title or "2D Sketch Extrusion").replace('"', "'").strip()[:64]
+        plane_u = (plane or "XY").strip().upper()
+        if plane_u not in {"XY", "XZ", "YZ"}:
+            plane_u = "XY"
+        op_l = (operation or "extrude").strip().lower()
+        depth_v = max(1.0, min(float(depth or 16.0), 400.0))
+        bevel_v = max(0.0, min(float(bevel or 0.0), 20.0))
+
+        add_shapes = [s for s in shapes if str(s.get("mode", "add")).lower() != "cut"]
+        cut_shapes = [s for s in shapes if str(s.get("mode", "add")).lower() == "cut"]
+        if not add_shapes:
+            raise ValueError("Sketch requires at least one 'add' (solid) shape before cutting holes.")
+
+        lines: list[str] = [
+            f'cad.set_title("{clean_title}")',
+            f"extrude_depth = {depth_v:.2f}  # Extrusion depth (mm)",
+            f"edge_fillet = {bevel_v:.2f}  # OpenCASCADE edge fillet radius (mm)",
+            "",
+        ]
+
+        if op_l == "revolve":
+            # Build a closed positive-radius (r, z) profile for OpenCASCADE 360-degree lathe revolve
+            profile_pts: list[tuple[float, float]] = []
+            for s in add_shapes:
+                stype = str(s.get("type", "rect")).lower()
+                if stype == "rect":
+                    x = float(s.get("x", 0.0))
+                    y = float(s.get("y", 0.0))
+                    w = max(1.0, abs(float(s.get("w", 15.0))))
+                    h = max(1.0, abs(float(s.get("h", 25.0))))
+                    r0 = max(1.0, abs(x) if abs(x) > 0.5 else 4.0)
+                    r1 = r0 + w
+                    profile_pts.extend([(r0, y), (r1, y), (r1, y + h), (r0, y + h)])
+                elif stype == "circle":
+                    cx = float(s.get("cx", 15.0))
+                    cy = float(s.get("cy", 15.0))
+                    r = max(1.5, abs(float(s.get("r", 8.0))))
+                    r_center = max(r + 2.0, abs(cx))
+                    for k in range(16):
+                        ang = 2.0 * math.pi * k / 16.0
+                        profile_pts.append((r_center + r * math.cos(ang), cy + r * math.sin(ang)))
+                elif stype == "profile" and isinstance(s.get("points"), list):
+                    for pt in s["points"]:
+                        if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                            profile_pts.append((max(0.5, abs(float(pt[0]))), float(pt[1])))
+            if len(profile_pts) < 3:
+                profile_pts = [(5.0, 0.0), (22.0, 0.0), (22.0, 10.0), (14.0, 14.0), (14.0, 28.0), (5.0, 28.0)]
+            pts_repr = ", ".join(f"({p[0]:.2f}, {p[1]:.2f})" for p in profile_pts)
+            lines.append(f"solid = cad.revolve([{pts_repr}], angle=360)")
+        else:
+            def _shape_expr(idx: int, s: dict[str, Any], is_cut: bool) -> list[str]:
+                stype = str(s.get("type", "rect")).lower()
+                h_expr = "extrude_depth + 6.0" if is_cut else "extrude_depth"
+                z_expr = "-3.0" if is_cut else "0.0"
+                var = f"{'cut' if is_cut else 'add'}_{idx}"
+                out: list[str] = []
+                if stype == "rect":
+                    x = float(s.get("x", -20.0))
+                    y = float(s.get("y", -15.0))
+                    w = max(1.0, abs(float(s.get("w", 40.0))))
+                    h = max(1.0, abs(float(s.get("h", 30.0))))
+                    cx = x + w / 2.0
+                    cy = y + h / 2.0
+                    out.append(
+                        f"{var} = cad.box({w:.2f}, {h:.2f}, {h_expr}, center=False)"
+                        f".translate({x:.2f}, {y:.2f}, {z_expr})"
+                    )
+                    if not is_cut:
+                        out.append(f"cad.rect2d({x:.2f}, {y:.2f}, {w:.2f}, {h:.2f}, layer='OUTLINE')")
+                    else:
+                        out.append(f"cad.rect2d({x:.2f}, {y:.2f}, {w:.2f}, {h:.2f}, layer='HIDDEN')")
+                elif stype == "circle":
+                    cx = float(s.get("cx", 0.0))
+                    cy = float(s.get("cy", 0.0))
+                    r = max(0.8, abs(float(s.get("r", 10.0))))
+                    out.append(
+                        f"{var} = cad.cylinder({r:.2f}, {h_expr}, segments=48, center=False)"
+                        f".translate({cx:.2f}, {cy:.2f}, {z_expr})"
+                    )
+                    layer = "HIDDEN" if is_cut else "OUTLINE"
+                    out.append(f"cad.circle2d({cx:.2f}, {cy:.2f}, {r:.2f}, layer='{layer}')")
+                elif stype == "polygon":
+                    cx = float(s.get("cx", 0.0))
+                    cy = float(s.get("cy", 0.0))
+                    r = max(1.5, abs(float(s.get("r", 15.0))))
+                    sides = max(3, min(12, int(s.get("sides", 6))))
+                    pts = [
+                        (
+                            round(cx + r * math.cos(2.0 * math.pi * k / sides), 2),
+                            round(cy + r * math.sin(2.0 * math.pi * k / sides), 2),
+                        )
+                        for k in range(sides)
+                    ]
+                    out.append(
+                        f"{var} = cad.extrude_polygon({pts!r}, height={h_expr}).translate(0, 0, {z_expr})"
+                    )
+                    layer = "HIDDEN" if is_cut else "OUTLINE"
+                    out.append(f"cad.polyline2d({(pts + [pts[0]])!r}, closed=True, layer='{layer}')")
+                elif stype == "slot":
+                    cx = float(s.get("cx", 0.0))
+                    cy = float(s.get("cy", 0.0))
+                    length = max(4.0, abs(float(s.get("length", 24.0))))
+                    width = max(2.0, abs(float(s.get("width", 8.0))))
+                    r = width / 2.0
+                    span = max(0.5, length - width)
+                    out.append(
+                        f"{var} = cad.union(["
+                        f"cad.box({span:.2f}, {width:.2f}, {h_expr}, center=False).translate({cx - span/2:.2f}, {cy - r:.2f}, {z_expr}), "
+                        f"cad.cylinder({r:.2f}, {h_expr}, segments=32, center=False).translate({cx - span/2:.2f}, {cy:.2f}, {z_expr}), "
+                        f"cad.cylinder({r:.2f}, {h_expr}, segments=32, center=False).translate({cx + span/2:.2f}, {cy:.2f}, {z_expr})"
+                        f"])"
+                    )
+                    out.append(f"cad.rect2d({cx - length/2:.2f}, {cy - r:.2f}, {length:.2f}, {width:.2f}, layer='{'HIDDEN' if is_cut else 'OUTLINE'}')")
+                else:
+                    out.append(f"{var} = cad.box(20.0, 20.0, {h_expr}, center=False).translate(-10.0, -10.0, {z_expr})")
+                return out
+
+            add_vars: list[str] = []
+            for idx, sh in enumerate(add_shapes, start=1):
+                lines.extend(_shape_expr(idx, sh, is_cut=False))
+                add_vars.append(f"add_{idx}")
+
+            if len(add_vars) == 1:
+                lines.append(f"solid = {add_vars[0]}")
+            else:
+                lines.append(f"solid = cad.union([{', '.join(add_vars)}])")
+
+            if cut_shapes:
+                cut_vars: list[str] = []
+                for idx, sh in enumerate(cut_shapes, start=1):
+                    lines.extend(_shape_expr(idx, sh, is_cut=True))
+                    cut_vars.append(f"cut_{idx}")
+                if len(cut_vars) == 1:
+                    lines.append(f"solid = solid - {cut_vars[0]}")
+                else:
+                    lines.append(f"solid = solid - cad.union([{', '.join(cut_vars)}])")
+
+        lines.append("if edge_fillet > 0.05:")
+        lines.append("    solid = cad.fillet(solid, edge_fillet)")
+        if plane_u == "XZ":
+            lines.append("solid = solid.rotate(90, 0, 0)")
+        elif plane_u == "YZ":
+            lines.append("solid = solid.rotate(0, 90, 0)")
+        lines.append('cad.part(solid, material="alloy", name="sketch_solid")')
+
+        code = "\n".join(lines) + "\n"
+        return await asyncio.to_thread(
+            self._save_build,
+            project_id=None,
+            prompt=f"2D Sketch {op_l} on {plane_u} plane ({len(shapes)} shapes, depth {depth_v:.1f}mm)",
+            code=code,
+            model_used="interactive-2d-sketcher",
+            fallback_title=clean_title,
         )
 
     async def _call_local_cad_llm(

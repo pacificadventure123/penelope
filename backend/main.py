@@ -1843,6 +1843,26 @@ class CADUpdateParamsRequest(BaseModel):
     params: dict[str, float | int]
 
 
+@app.get("/api/cad/kernel-status")
+async def api_cad_kernel_status() -> dict[str, Any]:
+    from backend.cad.brep import get_kernel_status
+    return get_kernel_status()
+
+
+@app.post("/api/cad/import")
+async def api_cad_import(file: UploadFile = File(...)) -> dict[str, Any]:
+    """Imports a .STEP/.STP (OpenCASCADE), .STL, or .OBJ file into Penelope CAD Studio."""
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded CAD file is empty.")
+    try:
+        return await cad_studio.import_uploaded_file(raw, file.filename or "upload.stl")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"CAD import failed: {exc}") from exc
+
+
 @app.get("/api/cad/templates")
 async def api_cad_templates() -> list[dict[str, str]]:
     return cad_studio.list_templates()
@@ -1916,6 +1936,69 @@ async def api_cad_update_params(project_id: str, req: CADUpdateParamsRequest) ->
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Parameter update failed: {exc}") from exc
+
+
+class CADDirectOpRequest(BaseModel):
+    op: str
+    factor: float | None = None
+    axis: str | None = None
+    radius: float | None = None
+    length: float | None = None
+    thickness: float | None = None
+    open_face: str | None = None
+    count: int | None = None
+    dx: float | None = None
+    dy: float | None = None
+    dz: float | None = None
+
+
+@app.get("/api/cad/materials")
+async def api_cad_materials() -> list[dict[str, Any]]:
+    return cad_studio.list_materials()
+
+
+@app.post("/api/cad/projects/{project_id}/op")
+async def api_cad_direct_op(project_id: str, req: CADDirectOpRequest) -> dict[str, Any]:
+    """Applies an instant parametric Direct Modeling operation (fillet, chamfer, shell, scale, mirror, pattern)."""
+    try:
+        return await cad_studio.apply_direct_op(
+            project_id,
+            op=req.op,
+            params=req.model_dump(exclude_none=True),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Direct operation failed: {exc}") from exc
+
+
+class CADSketchTo3DRequest(BaseModel):
+    title: str = "2D Sketch Extrusion"
+    plane: str = "XY"  # "XY" | "XZ" | "YZ"
+    operation: str = "extrude"  # "extrude" | "revolve"
+    depth: float = 16.0
+    bevel: float = 0.0
+    shapes: list[dict[str, Any]]
+
+
+@app.post("/api/cad/sketch-to-3d")
+async def api_cad_sketch_to_3d(req: CADSketchTo3DRequest) -> dict[str, Any]:
+    """Compiles an interactive 2D parametric sketch directly into a watertight OpenCASCADE 3D solid."""
+    try:
+        return await cad_studio.build_from_sketch(
+            title=req.title,
+            plane=req.plane,
+            operation=req.operation,
+            depth=req.depth,
+            bevel=req.bevel,
+            shapes=req.shapes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Sketch-to-3D failed: {exc}") from exc
 
 
 @app.post("/api/cad/projects/{project_id}/restore/{version}")

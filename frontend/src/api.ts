@@ -3,10 +3,12 @@ import type {
   Attachment,
   AuditEntry,
   BrowserPageResponse,
+  CADKernelStatus,
   CADProject,
   CADTemplate,
   ChatMessage,
   Conversation,
+  EngineeringMaterial,
   GoogleStatus,
   KBSearchResult,
   KBSource,
@@ -472,7 +474,62 @@ export const api = {
       method: 'POST',
     }),
 
-  // Penelope CAD Studio (Local Prompt-to-3D/2D CAD)
+  // Penelope CAD Studio (Local Prompt-to-3D/2D CAD + OpenCASCADE B-Rep)
+  getCadKernelStatus: () => jsonFetch<CADKernelStatus>('/api/cad/kernel-status'),
+
+  listCadMaterials: () => jsonFetch<EngineeringMaterial[]>('/api/cad/materials'),
+
+  importCadFile: async (file: File): Promise<CADProject> => {
+    const form = new FormData()
+    form.append('file', file)
+    const resp = await fetch('/api/cad/import', { method: 'POST', body: form })
+    if (!resp.ok) {
+      let detail = `CAD import failed (${resp.status})`
+      try {
+        const data = await resp.json()
+        detail = data.detail || detail
+      } catch {
+        // ignore
+      }
+      throw new Error(detail)
+    }
+    return resp.json() as Promise<CADProject>
+  },
+
+  applyCadDirectOp: (
+    projectId: string,
+    payload: {
+      op: string
+      factor?: number
+      axis?: string
+      radius?: number
+      length?: number
+      thickness?: number
+      open_face?: string
+      count?: number
+      dx?: number
+      dy?: number
+      dz?: number
+    },
+  ) =>
+    jsonFetch<CADProject>(`/api/cad/projects/${encodeURIComponent(projectId)}/op`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  sketchTo3d: (payload: {
+    title: string
+    plane: 'XY' | 'XZ' | 'YZ'
+    operation: 'extrude' | 'revolve'
+    depth: number
+    bevel: number
+    shapes: Array<Record<string, unknown>>
+  }) =>
+    jsonFetch<CADProject>('/api/cad/sketch-to-3d', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   listCadTemplates: () => jsonFetch<CADTemplate[]>('/api/cad/templates'),
 
   listCadProjects: () => jsonFetch<CADProject[]>('/api/cad/projects'),

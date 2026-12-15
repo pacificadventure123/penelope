@@ -81,3 +81,86 @@ def test_cad_sandbox_blocks_imports_and_dunders() -> None:
         execute_cad_script("import os\ncad.box(10,10,10)")
     with pytest.raises(CADSecurityError):
         execute_cad_script("x = ().__class__.__bases__")
+
+
+def test_opencascade_brep_ops_step_export_and_import() -> None:
+    from backend.cad.brep import get_kernel_status, import_cad_bytes
+
+    status = get_kernel_status()
+    assert status["opencascade_available"] is True
+    assert "step" in status["formats_export"]
+
+    code = """
+cad.set_title("OpenCASCADE B-Rep Engineering Part")
+base = cad.box(60, 40, 22, center=True)
+base = cad.fillet(base, 3.0)
+base = cad.chamfer(base, 1.0)
+hollow = cad.shell(cad.box(34, 24, 18, center=True).translate(0, 0, 20), thickness=2.5)
+lathe = cad.revolve([(5, 0), (14, 0), (12, 12), (8, 18), (5, 18)], angle=360).translate(42, 0, 0)
+cad.part(base, material="alloy", name="base_flange")
+cad.part(hollow, material="paint_blue", name="shelled_box")
+cad.part(lathe, material="chrome", name="revolved_hub")
+"""
+    art = execute_cad_script(code)
+    assert art.stats["watertight"] is True
+    assert art.stats["has_step"] is True
+    assert art.step_bytes is not None
+    assert b"ISO-10303-21;" in art.step_bytes
+    assert b"ADVANCED_FACE" in art.step_bytes
+    assert isinstance(art.stats["center_of_mass_mm"], list) and len(art.stats["center_of_mass_mm"]) == 3
+    assert "aluminum_6061" in art.stats["material_masses_g"]
+    assert "steel_304" in art.stats["material_masses_g"]
+    assert len(art.stats["part_names"]) == 3
+
+    # Round-trip STEP import
+    mesh, brep_shape = import_cad_bytes(art.step_bytes, "test_part.step")
+    assert brep_shape is not None
+    assert len(mesh.faces) > 20
+
+
+def test_sketch_to_3d_extrude_and_revolve() -> None:
+    import asyncio
+    from backend.cad.engine import CADStudioEngine
+
+    eng = CADStudioEngine(lmstudio=None)  # type: ignore[arg-type]
+    proj = asyncio.run(
+        eng.build_from_sketch(
+            title="Test Sketch Flange",
+            plane="XY",
+            operation="extrude",
+            depth=15.0,
+            bevel=1.2,
+            shapes=[
+                {"type": "rect", "x": -30, "y": -20, "w": 60, "h": 40, "mode": "add"},
+                {"type": "circle", "cx": 0, "cy": 0, "r": 8, "mode": "cut"},
+                {"type": "slot", "cx": 18, "cy": 0, "length": 14, "width": 6, "mode": "cut"},
+            ],
+        )
+    )
+    try:
+        assert proj["stats"]["has_3d"] is True
+        assert proj["stats"]["watertight"] is True
+        assert "step" in proj["exports"]
+        assert len(proj["parameters"]) >= 2
+    finally:
+        eng.delete_project(proj["id"])
+
+    rev = asyncio.run(
+        eng.build_from_sketch(
+            title="Test Revolved Pulley",
+            plane="XY",
+            operation="revolve",
+            depth=20.0,
+            bevel=0.5,
+            shapes=[
+                {"type": "rect", "x": 6, "y": 0, "w": 18, "h": 12, "mode": "add"},
+                {"type": "rect", "x": 6, "y": 12, "w": 10, "h": 14, "mode": "add"},
+            ],
+        )
+    )
+    try:
+        assert rev["stats"]["has_3d"] is True
+        assert rev["stats"]["watertight"] is True
+        assert "step" in rev["exports"]
+    finally:
+        eng.delete_project(rev["id"])

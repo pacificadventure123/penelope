@@ -13,6 +13,20 @@ import numpy as np
 import trimesh
 from trimesh.visual.material import PBRMaterial
 
+from backend.cad import brep as _brep
+
+
+ENGINEERING_MATERIALS: list[dict[str, Any]] = [
+    {"id": "pla", "name": "PLA Filament (FDM)", "density_g_cm3": 1.24, "yield_mpa": 50, "cost_per_kg": 20.0, "infill_factor": 0.28, "category": "3D Print"},
+    {"id": "petg", "name": "PETG Filament (FDM)", "density_g_cm3": 1.27, "yield_mpa": 53, "cost_per_kg": 24.0, "infill_factor": 0.28, "category": "3D Print"},
+    {"id": "abs", "name": "ABS Engineering Plastic", "density_g_cm3": 1.04, "yield_mpa": 43, "cost_per_kg": 25.0, "infill_factor": 0.30, "category": "3D Print"},
+    {"id": "aluminum_6061", "name": "Aluminum 6061-T6 (CNC)", "density_g_cm3": 2.70, "yield_mpa": 276, "cost_per_kg": 8.5, "infill_factor": 1.0, "category": "Metal"},
+    {"id": "steel_304", "name": "Stainless Steel 304 (CNC)", "density_g_cm3": 8.00, "yield_mpa": 215, "cost_per_kg": 6.0, "infill_factor": 1.0, "category": "Metal"},
+    {"id": "titanium_ti64", "name": "Titanium Ti-6Al-4V", "density_g_cm3": 4.43, "yield_mpa": 880, "cost_per_kg": 65.0, "infill_factor": 1.0, "category": "Metal"},
+    {"id": "carbon_fiber", "name": "Carbon Fiber Composite", "density_g_cm3": 1.55, "yield_mpa": 600, "cost_per_kg": 45.0, "infill_factor": 1.0, "category": "Composite"},
+    {"id": "oak_wood", "name": "Hardwood Oak (CNC)", "density_g_cm3": 0.75, "yield_mpa": 40, "cost_per_kg": 12.0, "infill_factor": 1.0, "category": "Wood"},
+]
+
 
 CAD_MATERIALS: dict[str, dict[str, Any]] = {
     "paint": {"rgba": [195, 22, 26, 255], "metallic": 0.52, "roughness": 0.22},
@@ -43,58 +57,135 @@ class CADExecutionError(RuntimeError):
 
 class Solid:
     """
-    Wrapper around manifold3d.Manifold providing intuitive parametric CAD operations,
-    method chaining, and +, -, & boolean CSG operators (all units in millimeters).
+    Dual-kernel CAD Solid carrying BOTH a fast watertight manifold3d.Manifold AND
+    (whenever constructed from exact primitives/B-Rep ops) a live OpenCASCADE NURBS Shape
+    for true edge filleting, chamfering, shelling, revolving, and ISO-10303 STEP export.
     """
 
-    def __init__(self, manifold: mf.Manifold) -> None:
+    def __init__(self, manifold: mf.Manifold, brep: Any | None = None) -> None:
         self._m = manifold
+        self._brep = brep
 
     def translate(self, x: float = 0.0, y: float = 0.0, z: float = 0.0) -> "Solid":
-        return Solid(self._m.translate((float(x), float(y), float(z))))
+        nb = None
+        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+            try:
+                nb = _brep.brep_translate(self._brep, x, y, z)
+            except Exception:
+                nb = None
+        return Solid(self._m.translate((float(x), float(y), float(z))), brep=nb)
 
     def rotate(self, rx: float = 0.0, ry: float = 0.0, rz: float = 0.0) -> "Solid":
-        return Solid(self._m.rotate((float(rx), float(ry), float(rz))))
+        nb = None
+        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+            try:
+                nb = _brep.brep_rotate(self._brep, rx, ry, rz)
+            except Exception:
+                nb = None
+        return Solid(self._m.rotate((float(rx), float(ry), float(rz))), brep=nb)
 
     def scale(self, sx: float, sy: float | None = None, sz: float | None = None) -> "Solid":
         if sy is None:
             sy = sx
         if sz is None:
             sz = sx
-        return Solid(self._m.scale((float(sx), float(sy), float(sz))))
+        nb = None
+        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+            try:
+                nb = _brep.brep_scale(self._brep, sx, sy, sz)
+            except Exception:
+                nb = None
+        return Solid(self._m.scale((float(sx), float(sy), float(sz))), brep=nb)
 
     def mirror(self, nx: float = 1.0, ny: float = 0.0, nz: float = 0.0) -> "Solid":
-        return Solid(self._m.mirror((float(nx), float(ny), float(nz))))
+        nb = None
+        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+            try:
+                nb = _brep.brep_mirror(self._brep, nx, ny, nz)
+            except Exception:
+                nb = None
+        return Solid(self._m.mirror((float(nx), float(ny), float(nz))), brep=nb)
+
+    def fillet(self, radius: float, axis: str | None = None) -> "Solid":
+        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+            try:
+                nb = _brep.brep_fillet(self._brep, float(radius), axis=axis)
+                return Solid(_brep.brep_to_manifold(nb), brep=nb)
+            except Exception:
+                pass
+        return self
+
+    def chamfer(self, length: float, axis: str | None = None) -> "Solid":
+        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+            try:
+                nb = _brep.brep_chamfer(self._brep, float(length), axis=axis)
+                return Solid(_brep.brep_to_manifold(nb), brep=nb)
+            except Exception:
+                pass
+        return self
+
+    def shell(self, thickness: float = 2.5, open_face: str = "top") -> "Solid":
+        if self._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+            try:
+                nb = _brep.brep_shell(self._brep, thickness=float(thickness), open_face=open_face)
+                return Solid(_brep.brep_to_manifold(nb), brep=nb)
+            except Exception:
+                pass
+        return self
 
     def union(self, *others: "Solid") -> "Solid":
         m = self._m
+        nb = self._brep
         for o in others:
             if isinstance(o, Solid):
                 m = m + o._m
-        return Solid(m)
+                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                    try:
+                        nb = nb + o._brep
+                    except Exception:
+                        nb = None
+                else:
+                    nb = None
+        return Solid(m, brep=nb)
 
     def cut(self, *others: "Solid") -> "Solid":
         m = self._m
+        nb = self._brep
         for o in others:
             if isinstance(o, Solid):
                 m = m - o._m
-        return Solid(m)
+                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                    try:
+                        nb = nb - o._brep
+                    except Exception:
+                        nb = None
+                else:
+                    nb = None
+        return Solid(m, brep=nb)
 
     def intersect(self, *others: "Solid") -> "Solid":
         m = self._m
+        nb = self._brep
         for o in others:
             if isinstance(o, Solid):
                 m = m ^ o._m
-        return Solid(m)
+                if nb is not None and o._brep is not None and _brep.OPENCASCADE_AVAILABLE:
+                    try:
+                        nb = nb & o._brep
+                    except Exception:
+                        nb = None
+                else:
+                    nb = None
+        return Solid(m, brep=nb)
 
     def __add__(self, other: "Solid") -> "Solid":
-        return Solid(self._m + other._m)
+        return self.union(other)
 
     def __sub__(self, other: "Solid") -> "Solid":
-        return Solid(self._m - other._m)
+        return self.cut(other)
 
     def __and__(self, other: "Solid") -> "Solid":
-        return Solid(self._m ^ other._m)
+        return self.intersect(other)
 
     def to_trimesh(self) -> trimesh.Trimesh:
         mesh = self._m.to_mesh()
@@ -152,10 +243,20 @@ class PenelopeCAD:
         self._parts.append(solid)
         return solid
 
-    # --- 3D Primitives ---
+    # --- 3D Primitives (Dual-Kernel: OpenCASCADE B-Rep + Manifold3D) ---
 
     def box(self, w: float, d: float, h: float, center: bool = True) -> Solid:
-        return Solid(mf.Manifold.cube((float(w), float(d), float(h)), center=bool(center)))
+        fw, fd, fh = float(w), float(d), float(h)
+        m = mf.Manifold.cube((fw, fd, fh), center=bool(center))
+        b = None
+        if _brep.OPENCASCADE_AVAILABLE:
+            try:
+                b = _brep.bd.Box(fw, fd, fh)
+                if not center:
+                    b = _brep.brep_translate(b, fw / 2.0, fd / 2.0, fh / 2.0)
+            except Exception:
+                b = None
+        return Solid(m, brep=b)
 
     def rounded_box(
         self,
@@ -182,10 +283,19 @@ class PenelopeCAD:
                 a = a0 + (a1 - a0) * (i / per_c)
                 pts.append((cx + rad * math.cos(a), cy + rad * math.sin(a)))
         cs = mf.CrossSection([pts])
-        sol = Solid(mf.Manifold.extrude(cs, h))
+        m = mf.Manifold.extrude(cs, h)
         if center:
-            sol = sol.translate(0.0, 0.0, -h / 2.0)
-        return sol
+            m = m.translate((0.0, 0.0, -h / 2.0))
+        b = None
+        if _brep.OPENCASCADE_AVAILABLE:
+            try:
+                b_raw = _brep.bd.Box(w, d, h)
+                if not center:
+                    b_raw = _brep.brep_translate(b_raw, w / 2.0, d / 2.0, h / 2.0)
+                b = _brep.brep_fillet(b_raw, rad, axis="z")
+            except Exception:
+                b = None
+        return Solid(m, brep=b)
 
     def cylinder(
         self,
@@ -198,17 +308,18 @@ class PenelopeCAD:
         segments: int = 48,
         center: bool = True,
     ) -> Solid:
-        rad = radius if radius is not None else (r if r is not None else (d / 2.0 if d is not None else 5.0))
-        ht = h if h is not None else height
-        return Solid(
-            mf.Manifold.cylinder(
-                float(ht),
-                float(rad),
-                float(rad),
-                max(12, int(segments)),
-                bool(center),
-            )
-        )
+        rad = float(radius if radius is not None else (r if r is not None else (d / 2.0 if d is not None else 5.0)))
+        ht = float(h if h is not None else height)
+        m = mf.Manifold.cylinder(ht, rad, rad, max(12, int(segments)), bool(center))
+        b = None
+        if _brep.OPENCASCADE_AVAILABLE:
+            try:
+                b = _brep.bd.Cylinder(radius=rad, height=ht)
+                if not center:
+                    b = _brep.brep_translate(b, 0.0, 0.0, ht / 2.0)
+            except Exception:
+                b = None
+        return Solid(m, brep=b)
 
     def cone(
         self,
@@ -218,19 +329,28 @@ class PenelopeCAD:
         segments: int = 48,
         center: bool = True,
     ) -> Solid:
-        return Solid(
-            mf.Manifold.cylinder(
-                float(height),
-                float(r1),
-                float(r2),
-                max(12, int(segments)),
-                bool(center),
-            )
-        )
+        fr1, fr2, fh = float(r1), float(r2), float(height)
+        m = mf.Manifold.cylinder(fh, fr1, fr2, max(12, int(segments)), bool(center))
+        b = None
+        if _brep.OPENCASCADE_AVAILABLE:
+            try:
+                b = _brep.bd.Cone(bottom_radius=max(0.0, fr1), top_radius=max(0.0, fr2), height=fh)
+                if not center:
+                    b = _brep.brep_translate(b, 0.0, 0.0, fh / 2.0)
+            except Exception:
+                b = None
+        return Solid(m, brep=b)
 
     def sphere(self, radius: float | None = None, *, r: float | None = None, segments: int = 36) -> Solid:
-        rad = radius if radius is not None else (r if r is not None else 10.0)
-        return Solid(mf.Manifold.sphere(float(rad), max(12, int(segments))))
+        rad = float(radius if radius is not None else (r if r is not None else 10.0))
+        m = mf.Manifold.sphere(rad, max(12, int(segments)))
+        b = None
+        if _brep.OPENCASCADE_AVAILABLE:
+            try:
+                b = _brep.bd.Sphere(radius=rad)
+            except Exception:
+                b = None
+        return Solid(m, brep=b)
 
     def torus(
         self,
@@ -245,7 +365,14 @@ class PenelopeCAD:
             ang = 2.0 * math.pi * (i / ms)
             pts.append((float(major_r) + float(minor_r) * math.cos(ang), float(minor_r) * math.sin(ang)))
         cs = mf.CrossSection([pts])
-        return Solid(mf.Manifold.revolve(cs, max(16, int(major_seg))))
+        m = mf.Manifold.revolve(cs, max(16, int(major_seg)))
+        b = None
+        if _brep.OPENCASCADE_AVAILABLE:
+            try:
+                b = _brep.bd.Torus(major_radius=float(major_r), minor_radius=float(minor_r))
+            except Exception:
+                b = None
+        return Solid(m, brep=b)
 
     def extrude_polygon(
         self,
@@ -256,7 +383,6 @@ class PenelopeCAD:
         pts = [(float(p[0]), float(p[1])) for p in points]
         if len(pts) < 3:
             raise CADExecutionError("extrude_polygon requires at least 3 2D points.")
-        # Ensure counter-clockwise winding for manifold3d CrossSection
         area2 = sum(
             pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
             for i in range(len(pts))
@@ -264,10 +390,141 @@ class PenelopeCAD:
         if area2 < 0:
             pts.reverse()
         cs = mf.CrossSection([pts])
-        sol = Solid(mf.Manifold.extrude(cs, float(height)))
+        m = mf.Manifold.extrude(cs, float(height))
         if center:
-            sol = sol.translate(0.0, 0.0, -float(height) / 2.0)
-        return sol
+            m = m.translate((0.0, 0.0, -float(height) / 2.0))
+        b = None
+        if _brep.OPENCASCADE_AVAILABLE:
+            try:
+                b = _brep.brep_extrude_polygon(pts, float(height), center=bool(center))
+            except Exception:
+                b = None
+        return Solid(m, brep=b)
+
+    # --- True OpenCASCADE B-Rep Engineering Operations (Fusion 360 Class) ---
+
+    def fillet(self, solid: Solid, radius: float = 2.0, axis: str | None = None) -> Solid:
+        """Applies true OpenCASCADE NURBS edge filleting to a Solid."""
+        return solid.fillet(float(radius), axis=axis)
+
+    def chamfer(self, solid: Solid, length: float = 1.5, axis: str | None = None) -> Solid:
+        """Applies true OpenCASCADE edge chamfering to a Solid."""
+        return solid.chamfer(float(length), axis=axis)
+
+    def shell(self, solid: Solid, thickness: float = 2.5, open_face: str = "top") -> Solid:
+        """Hollows any Solid into a uniform-wall shell using OpenCASCADE 3D offset."""
+        return solid.shell(thickness=float(thickness), open_face=open_face)
+
+    def revolve(
+        self,
+        points_rz: list[tuple[float, float]] | list[list[float]],
+        angle: float = 360.0,
+        segments: int = 48,
+    ) -> Solid:
+        """Revolves a 2D (radius, z) profile around the Z axis (lathe solid)."""
+        pts = [(max(0.0, float(p[0])), float(p[1])) for p in points_rz]
+        if _brep.OPENCASCADE_AVAILABLE:
+            try:
+                b = _brep.brep_revolve(pts, angle=float(angle))
+                return Solid(_brep.brep_to_manifold(b), brep=b)
+            except Exception:
+                pass
+        cs = mf.CrossSection([pts])
+        return Solid(mf.Manifold.revolve(cs, max(16, int(segments)), float(angle)))
+
+    def linear_pattern(
+        self, solid: Solid, count: int, dx: float = 0.0, dy: float = 0.0, dz: float = 0.0
+    ) -> Solid:
+        n = max(1, min(int(count), 40))
+        items = [solid.translate(i * float(dx), i * float(dy), i * float(dz)) for i in range(n)]
+        return self.union(*items)
+
+    def circular_pattern(
+        self, solid: Solid, count: int, radius: float = 0.0, axis: str = "z"
+    ) -> Solid:
+        n = max(1, min(int(count), 48))
+        items: list[Solid] = []
+        ax = axis.strip().lower()
+        for i in range(n):
+            ang = i * (360.0 / n)
+            s = solid.translate(float(radius), 0.0, 0.0) if radius else solid
+            if ax == "x":
+                items.append(s.rotate(ang, 0.0, 0.0))
+            elif ax == "y":
+                items.append(s.rotate(0.0, ang, 0.0))
+            else:
+                items.append(s.rotate(0.0, 0.0, ang))
+        return self.union(*items)
+
+    def counterbore_hole(
+        self,
+        bore_r: float,
+        cbore_r: float,
+        cbore_depth: float,
+        total_depth: float = 20.0,
+    ) -> Solid:
+        """Creates a standard mechanical counterbore cutter (subtract with `-`)."""
+        shaft = self.cylinder(radius=float(bore_r), height=float(total_depth), center=True)
+        head = self.cylinder(radius=float(cbore_r), height=float(cbore_depth) + 2.0, center=False).translate(
+            0.0, 0.0, float(total_depth) / 2.0 - float(cbore_depth) - 1.0
+        )
+        return shaft + head
+
+    def transform_all(self, op: str, **kwargs: Any) -> None:
+        """
+        Fusion 360-style Direct Modeling modifier applied to all active solids in the script
+        (works on both single `set_result` solids and multi-material `cad.part` assemblies).
+        """
+        op_l = str(op).strip().lower()
+
+        def _apply(s: Solid) -> Solid:
+            if op_l == "scale":
+                f = max(0.1, min(float(kwargs.get("factor", 1.15)), 5.0))
+                return s.scale(f)
+            if op_l == "mirror":
+                ax = str(kwargs.get("axis", "x")).lower()
+                if ax == "y":
+                    return s.mirror(0.0, 1.0, 0.0)
+                if ax == "z":
+                    return s.mirror(0.0, 0.0, 1.0)
+                return s.mirror(1.0, 0.0, 0.0)
+            if op_l == "fillet":
+                r = max(0.2, float(kwargs.get("radius", 1.5)))
+                return s.fillet(r, axis=kwargs.get("axis"))
+            if op_l == "chamfer":
+                d = max(0.2, float(kwargs.get("length", 1.2)))
+                return s.chamfer(d, axis=kwargs.get("axis"))
+            if op_l == "shell":
+                t = max(0.5, float(kwargs.get("thickness", 2.5)))
+                return s.shell(thickness=t, open_face=str(kwargs.get("open_face", "top")))
+            if op_l == "linear_pattern":
+                cnt = max(2, min(int(kwargs.get("count", 2)), 12))
+                return self.linear_pattern(
+                    s,
+                    cnt,
+                    dx=float(kwargs.get("dx", 60.0)),
+                    dy=float(kwargs.get("dy", 0.0)),
+                    dz=float(kwargs.get("dz", 0.0)),
+                )
+            if op_l == "circular_pattern":
+                cnt = max(2, min(int(kwargs.get("count", 4)), 24))
+                return self.circular_pattern(
+                    s,
+                    cnt,
+                    radius=float(kwargs.get("radius", 30.0)),
+                    axis=str(kwargs.get("axis", "z")),
+                )
+            if op_l == "hole_center":
+                hr = max(0.5, float(kwargs.get("radius", 4.0)))
+                cutter = self.cylinder(radius=hr, height=400.0, center=True)
+                return s - cutter
+            raise CADExecutionError(f"Unsupported direct operation '{op}'.")
+
+        if self._labeled_parts:
+            self._labeled_parts = [(n, m, _apply(s)) for n, m, s in self._labeled_parts]
+            self._parts = [s for _, _, s in self._labeled_parts]
+        if self._result is not None:
+            self._result = _apply(self._result)
 
     def gear(
         self,
@@ -643,7 +900,14 @@ class PenelopeCAD:
                 flat.append(s)
         if not flat:
             raise CADExecutionError("union() received no solids.")
-        return Solid(mf.Manifold.batch_boolean([s._m for s in flat], mf.OpType.Add))
+        merged_m = mf.Manifold.batch_boolean([s._m for s in flat], mf.OpType.Add)
+        merged_b = None
+        if _brep.OPENCASCADE_AVAILABLE and all(s._brep is not None for s in flat):
+            try:
+                merged_b = _brep.brep_union([s._brep for s in flat])
+            except Exception:
+                merged_b = None
+        return Solid(merged_m, brep=merged_b)
 
     def cut(self, base: Solid, *cutters: Solid) -> Solid:
         res = base
@@ -1042,6 +1306,7 @@ class CADBuildArtifact:
     stl_bytes: bytes | None
     obj_bytes: bytes | None
     glb_bytes: bytes | None
+    step_bytes: bytes | None
     dxf_bytes: bytes
     blueprint_svg: str
     stats: dict[str, Any]
@@ -1139,6 +1404,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
     stl_bytes: bytes | None = None
     obj_bytes: bytes | None = None
     glb_bytes: bytes | None = None
+    step_bytes: bytes | None = None
     stats: dict[str, Any] = {
         "has_3d": False,
         "has_2d": len(cad._entities_2d) > 0,
@@ -1238,14 +1504,49 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         except Exception:
             glb_bytes = None
 
+        # Export true ISO-10303-21 STEP file via OpenCASCADE B-Rep kernel!
+        try:
+            brep_shapes = [s._brep for _, _, s in labeled_to_export if s._brep is not None]
+            if solid._brep is not None:
+                step_shape = solid._brep
+            elif brep_shapes:
+                step_shape = _brep.brep_union(brep_shapes)
+            else:
+                step_shape = None
+            step_bytes = _brep.export_step_bytes(
+                brep_shape=step_shape,
+                fallback_mesh=mesh,
+                shift=shift,
+            )
+        except Exception:
+            step_bytes = None
+
         size = mesh.bounds[1] - mesh.bounds[0]
         w_mm = round(float(size[0]), 2)
         d_mm = round(float(size[1]), 2)
         h_mm = round(float(size[2]), 2)
         vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
         area_cm2 = round(float(mesh.area) / 100.0, 2)
-        # Practical FDM 3D printing estimate (PLA 1.24 g/cm³ @ ~28% effective shell+infill fill)
-        pla_g = round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1)
+        # Engineering physics properties: Center of Mass, multi-material mass, inertia
+        try:
+            com = [round(float(v), 2) for v in mesh.center_mass]
+        except Exception:
+            c_bb = (mesh.bounds[0] + mesh.bounds[1]) / 2.0
+            com = [round(float(v), 2) for v in c_bb]
+
+        try:
+            inertia_diag = [round(abs(float(mesh.moment_inertia[i][i])) / 1000.0, 2) for i in range(3)]
+        except Exception:
+            inertia_diag = [0.0, 0.0, 0.0]
+
+        material_masses_g: dict[str, float] = {}
+        for em in ENGINEERING_MATERIALS:
+            eff_g = vol_cm3 * float(em["density_g_cm3"]) * float(em["infill_factor"])
+            if em["category"] == "3D Print":
+                eff_g += area_cm2 * 0.045
+            material_masses_g[em["id"]] = round(max(0.5, eff_g), 1)
+
+        pla_g = material_masses_g.get("pla", round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1))
         est_cost = round((pla_g / 1000.0) * 20.0, 2)
         est_min = int(max(8, round(pla_g * 2.1 + h_mm * 0.45)))
         comps = _count_connected_parts(mesh)
@@ -1262,10 +1563,15 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
                 "watertight": bool(mesh.is_watertight),
                 "connected_components": comps,
                 "material_parts": len(scene.geometry),
+                "part_names": list(scene.geometry.keys()),
+                "center_of_mass_mm": com,
+                "inertia_diag": inertia_diag,
+                "material_masses_g": material_masses_g,
                 "pla_grams": pla_g,
                 "est_cost_usd": est_cost,
                 "est_print_min": est_min,
                 "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
+                "has_step": step_bytes is not None,
             }
         )
 
@@ -1275,6 +1581,7 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
         stl_bytes=stl_bytes,
         obj_bytes=obj_bytes,
         glb_bytes=glb_bytes,
+        step_bytes=step_bytes,
         dxf_bytes=dxf_bytes,
         blueprint_svg=blueprint_svg,
         stats=stats,
