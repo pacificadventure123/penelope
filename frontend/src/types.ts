@@ -192,6 +192,7 @@ export interface VideoItem {
   duration: string
   is_live?: boolean
   release_year?: number | null
+  release_source?: string
   views?: string
   published?: string
   description?: string

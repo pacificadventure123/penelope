@@ -84,6 +84,29 @@ const CATEGORY_SUBFILTERS: Record<VideoBrowseCategory, Array<{ id: string; label
   ],
 }
 
+const LIVE_CATEGORY_ORDER: string[] = [
+  'Major US Networks',
+  'Movies 24/7',
+  'HD 1080p',
+  'British TV',
+  'Sports',
+  'World & Business News',
+  'TV Series & Entertainment',
+  'Documentaries & Science',
+  'Kids & Family',
+]
+
+const MAJOR_TV_BRANDS: Array<{ id: string; label: string; color: string; regex: RegExp }> = [
+  { id: 'FOX', label: 'FOX', color: '#f97316', regex: /\bfox\b/i },
+  { id: 'NBC', label: 'NBC', color: '#38bdf8', regex: /\bnbc\b/i },
+  { id: 'CBS', label: 'CBS', color: '#3b82f6', regex: /\bcbs\b/i },
+  { id: 'ABC', label: 'ABC', color: '#ef4444', regex: /\babc\b/i },
+  { id: 'CNN', label: 'CNN', color: '#dc2626', regex: /\bcnn\b/i },
+  { id: 'PBS', label: 'PBS', color: '#60a5fa', regex: /\bpbs\b/i },
+  { id: 'ION', label: 'ION', color: '#a855f7', regex: /\bion\b/i },
+  { id: 'BBC', label: 'BBC', color: '#f43f5e', regex: /\bbbc\b/i },
+]
+
 const QUICK_TOPICS = [
   'Local AI LLMs & LM Studio',
   'AMD RX 7800 XT gaming benchmarks',
@@ -113,7 +136,8 @@ export function VideoBrowserPanel({
 
   // Live Networks with health check & auto-healing
   const [networks, setNetworks] = useState<LiveNetworkEntry[]>([])
-  const [networkCategoryFilter, setNetworkCategoryFilter] = useState<string>('All')
+  const [networkCategoryFilter, setNetworkCategoryFilter] = useState<string>('Major US Networks')
+  const [networkBrandFilter, setNetworkBrandFilter] = useState<string | null>(null)
   const [hdOnlyFilter, setHdOnlyFilter] = useState<boolean>(false)
   const [pinnedOnlyFilter, setPinnedOnlyFilter] = useState<boolean>(false)
   const [pinnedNetworkIds, setPinnedNetworkIds] = useState<string[]>(() => {
@@ -143,17 +167,28 @@ export function VideoBrowserPanel({
   }
 
   const networkCategories = useMemo(() => {
-    const cats = Array.from(new Set(networks.map((n) => n.category))).sort()
-    return ['All', ...cats]
+    const present = new Set(networks.map((n) => n.category))
+    const ordered = LIVE_CATEGORY_ORDER.filter((c) => present.has(c))
+    const extras = Array.from(present)
+      .filter((c) => !LIVE_CATEGORY_ORDER.includes(c))
+      .sort()
+    return [...ordered, ...extras, 'All']
   }, [networks])
 
   const filteredNetworks = useMemo(() => {
     const q = networkSearch.trim().toLowerCase()
     const pinnedSet = new Set(pinnedNetworkIds)
+    const activeBrand = networkBrandFilter
+      ? MAJOR_TV_BRANDS.find((b) => b.id === networkBrandFilter) || null
+      : null
     const list = networks.filter((n) => {
       if (pinnedOnlyFilter && !pinnedSet.has(n.id)) return false
       if (hdOnlyFilter && !n.is_hd) return false
-      if (networkCategoryFilter !== 'All' && n.category !== networkCategoryFilter) return false
+      if (activeBrand) {
+        if (!activeBrand.regex.test(n.name)) return false
+      } else if (!q && networkCategoryFilter !== 'All' && n.category !== networkCategoryFilter) {
+        return false
+      }
       if (!q) return true
       return (
         n.name.toLowerCase().includes(q) ||
@@ -164,7 +199,15 @@ export function VideoBrowserPanel({
     })
     if (pinnedSet.size === 0) return list
     return [...list].sort((a, b) => Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id)))
-  }, [networks, networkCategoryFilter, hdOnlyFilter, pinnedOnlyFilter, pinnedNetworkIds, networkSearch])
+  }, [
+    networks,
+    networkCategoryFilter,
+    networkBrandFilter,
+    hdOnlyFilter,
+    pinnedOnlyFilter,
+    pinnedNetworkIds,
+    networkSearch,
+  ])
 
   const [bookmarks, setBookmarks] = useState<VideoItem[]>([])
   const [history, setHistory] = useState<VideoItem[]>([])
@@ -597,8 +640,23 @@ export function VideoBrowserPanel({
               <Play className="ml-0.5 h-5 w-5 fill-current" />
             </div>
           </div>
-          <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-slate-200 backdrop-blur">
-            {video.release_year ? `${video.release_year}` : video.source}
+          <span
+            title={
+              video.release_year
+                ? `Actual release year (${video.release_source ? `verified via ${video.release_source}` : 'title/catalog'}) — not YouTube upload time`
+                : undefined
+            }
+            className={`absolute left-2 top-2 rounded px-1.5 py-0.5 text-[10px] font-semibold tracking-wide backdrop-blur ${
+              video.release_year
+                ? 'bg-emerald-600/90 text-white shadow'
+                : 'bg-black/75 uppercase text-slate-200'
+            }`}
+          >
+            {video.release_year
+              ? view === 'tv'
+                ? `Premiered ${video.release_year}`
+                : `Released ${video.release_year}`
+              : video.source}
           </span>
           {video.duration && (
             <span
@@ -625,9 +683,30 @@ export function VideoBrowserPanel({
               {video.title}
             </button>
             <div className="mt-1 truncate text-[11px] text-slate-400">{video.channel}</div>
-            {(video.views || video.published) && (
-              <div className="mt-0.5 truncate text-[10.5px] text-slate-500">
-                {[video.views, video.published].filter(Boolean).join(' · ')}
+            {(video.release_year || video.views || video.published) && (
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-500">
+                {video.release_year && (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-semibold text-emerald-300">
+                    {view === 'tv' ? `Premiered ${video.release_year}` : `Released ${video.release_year}`}
+                    {video.release_source &&
+                    video.release_source !== 'title' &&
+                    video.release_source !== 'upload_date'
+                      ? ` · ${video.release_source.toUpperCase()}`
+                      : ''}
+                  </span>
+                )}
+                <span className="truncate">
+                  {[
+                    video.views,
+                    video.published
+                      ? view === 'movies' || view === 'tv'
+                        ? `Posted ${video.published}`
+                        : video.published
+                      : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
               </div>
             )}
           </div>
@@ -735,18 +814,15 @@ export function VideoBrowserPanel({
               {searching ? 'Searching...' : 'Search'}
             </button>
 
-            {/* Sub-Navigation Pills (Movies / TV Shows / News / LIVE + Library) */}
+            {/* Sub-Navigation Pills: Browse (Live TV / Movies / TV Shows / News / Explore) | Library */}
             <div className="flex flex-wrap items-center gap-1 rounded-xl border border-white/8 bg-[#141826] p-1 text-xs">
               {(
                 [
-                  { id: 'search', label: 'Explore', icon: Film },
+                  { id: 'live', label: 'Live TV', icon: Radio },
                   { id: 'movies', label: 'Movies', icon: Clapperboard },
                   { id: 'tv', label: 'TV Shows', icon: Tv },
                   { id: 'news', label: 'News', icon: Newspaper },
-                  { id: 'live', label: 'LIVE', icon: Radio },
-                  { id: 'bookmarks', label: `Saved (${bookmarks.length})`, icon: Bookmark },
-                  { id: 'playlists', label: 'Playlists', icon: ListVideo },
-                  { id: 'history', label: 'History', icon: History },
+                  { id: 'search', label: 'Explore', icon: Film },
                 ] as const
               ).map((tab) => {
                 const Icon = tab.icon
@@ -787,6 +863,36 @@ export function VideoBrowserPanel({
                   </button>
                 )
               })}
+
+              <span className="mx-0.5 h-4 w-px bg-white/10" />
+
+              {(
+                [
+                  { id: 'bookmarks', label: `Saved (${bookmarks.length})`, icon: Bookmark },
+                  { id: 'playlists', label: 'Playlists', icon: ListVideo },
+                  { id: 'history', label: 'History', icon: History },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon
+                const isActive = view === tab.id
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => {
+                      setView(tab.id)
+                      pushVideoNav({ view: tab.id, query, video: activeVideo })
+                    }}
+                    className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                      isActive
+                        ? 'bg-indigo-500/25 text-indigo-200'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{tab.label}</span>
+                  </button>
+                )
+              })}
             </div>
           </div>
 
@@ -813,19 +919,34 @@ export function VideoBrowserPanel({
               </div>
 
               {(view === 'movies' || view === 'tv' || view === 'news') && (
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-400">Sort:</span>
-                  <select
-                    value={browseSort}
-                    disabled={searching}
-                    onChange={(e) => loadCategory(view, subfilter, false, e.target.value)}
-                    className="rounded-lg border border-white/10 bg-[#141826] px-2.5 py-1 text-[11px] font-medium text-slate-100 outline-none focus:border-indigo-400/50"
-                  >
-                    <option value="release_newest">Release Date (Newest First)</option>
-                    <option value="release_oldest">Release Date (Oldest / Classics)</option>
-                    <option value="views">Most Popular (Views)</option>
-                    <option value="relevance">Relevance</option>
-                  </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(view === 'movies' || view === 'tv') && (
+                    <span className="hidden rounded-full border border-emerald-400/25 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-medium text-emerald-300 md:inline">
+                      Sorted by actual release year (IMDb/TVMaze) — not upload date
+                    </span>
+                  )}
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-400">Sort:</span>
+                    <select
+                      value={browseSort}
+                      disabled={searching}
+                      onChange={(e) => loadCategory(view, subfilter, false, e.target.value)}
+                      className="rounded-lg border border-white/10 bg-[#141826] px-2.5 py-1 text-[11px] font-medium text-slate-100 outline-none focus:border-indigo-400/50"
+                    >
+                      <option value="release_newest">
+                        {view === 'news'
+                          ? 'Latest Headlines'
+                          : 'Actual Release Year (Newest First)'}
+                      </option>
+                      <option value="release_oldest">
+                        {view === 'news'
+                          ? 'Oldest First'
+                          : 'Actual Release Year (Oldest / Classics)'}
+                      </option>
+                      <option value="views">Most Popular (Views)</option>
+                      <option value="relevance">Relevance</option>
+                    </select>
+                  </div>
                 </div>
               )}
             </div>
@@ -1185,18 +1306,18 @@ export function VideoBrowserPanel({
             </section>
           )}
 
-          {/* POPULAR LIVE NETWORKS WALL (Verified Active + Auto-Healing Before Load) */}
+          {/* POPULAR LIVE NETWORKS WALL (Organized TV Guide + Major US Broadcast Networks) */}
           {view === 'live' && (
             <section className="rounded-2xl border border-rose-500/20 bg-[#111523] p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
                     <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
-                    Popular Live Networks (Auto-Verified Links)
+                    Live TV Guide — Major Networks &amp; 24/7 Channels
                   </h2>
                   <p className="mt-0.5 text-[11px] text-slate-400">
-                    Every network is verified live before loading. If a stream goes down or rotates,
-                    Penelope automatically finds a fresh active link.
+                    FOX, NBC, CBS, ABC, CNN, PBS, ION &amp; {networks.length || 185} organized live
+                    channels. Every link is verified live and auto-healed before playback.
                   </p>
                 </div>
                 <button
@@ -1217,7 +1338,69 @@ export function VideoBrowserPanel({
               )}
 
               {networks.length > 0 && (
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="mb-3 space-y-2.5 text-[11px]">
+                  {/* 1-Click Major Broadcast Network Brand Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/8 bg-[#0c101b] px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        TV Networks:
+                      </span>
+                      {MAJOR_TV_BRANDS.map((brand) => {
+                        const count = networks.filter(
+                          (n) => n.status === 'live' && brand.regex.test(n.name),
+                        ).length
+                        const active = networkBrandFilter === brand.id
+                        return (
+                          <button
+                            key={brand.id}
+                            onClick={() =>
+                              setNetworkBrandFilter((prev) =>
+                                prev === brand.id ? null : brand.id,
+                              )
+                            }
+                            className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                              active
+                                ? 'bg-white text-slate-950 shadow'
+                                : 'border border-white/10 bg-[#151a2b] text-slate-200 hover:border-white/25 hover:bg-[#1c233a]'
+                            }`}
+                          >
+                            <span
+                              className="h-2 w-2 rounded-full"
+                              style={{ backgroundColor: brand.color }}
+                            />
+                            <span>{brand.label}</span>
+                            <span
+                              className={`text-[10px] font-medium ${
+                                active ? 'text-slate-600' : 'text-slate-400'
+                              }`}
+                            >
+                              {count}
+                            </span>
+                          </button>
+                        )
+                      })}
+                      {networkBrandFilter && (
+                        <button
+                          onClick={() => setNetworkBrandFilter(null)}
+                          className="rounded-lg px-2 py-1 text-[10.5px] font-medium text-rose-300 hover:bg-rose-500/15"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={networkSearch}
+                      onChange={(e) => {
+                        setNetworkSearch(e.target.value)
+                        if (e.target.value.trim()) setNetworkBrandFilter(null)
+                      }}
+                      placeholder={`Search all ${networks.length} channels...`}
+                      className="w-52 rounded-lg border border-white/10 bg-[#111523] px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-rose-400/50"
+                    />
+                  </div>
+
+                  {/* Clean 9-Section TV Guide Category Tabs */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     {pinnedNetworkIds.length > 0 && (
                       <button
@@ -1245,9 +1428,12 @@ export function VideoBrowserPanel({
                     {networkCategories.map((cat) => (
                       <button
                         key={cat}
-                        onClick={() => setNetworkCategoryFilter(cat)}
+                        onClick={() => {
+                          setNetworkCategoryFilter(cat)
+                          setNetworkBrandFilter(null)
+                        }}
                         className={`rounded-full px-2.5 py-0.5 font-medium transition ${
-                          networkCategoryFilter === cat
+                          !networkBrandFilter && networkCategoryFilter === cat
                             ? 'bg-rose-500 text-white'
                             : 'border border-white/10 bg-[#151a2b] text-slate-300 hover:text-white'
                         }`}
@@ -1260,13 +1446,6 @@ export function VideoBrowserPanel({
                       </button>
                     ))}
                   </div>
-                  <input
-                    type="text"
-                    value={networkSearch}
-                    onChange={(e) => setNetworkSearch(e.target.value)}
-                    placeholder={`Filter ${networks.length} channels...`}
-                    className="w-48 rounded-lg border border-white/10 bg-[#0b0e18] px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none focus:border-rose-400/50"
-                  />
                 </div>
               )}
 
@@ -1411,15 +1590,66 @@ export function VideoBrowserPanel({
                   ))}
                 </div>
               ) : results.length === 0 ? (
-                <div className="flex flex-col items-center justify-center rounded-2xl border border-white/8 bg-[#111522] px-6 py-14 text-center">
+                <div className="flex flex-col items-center justify-center rounded-2xl border border-white/8 bg-[#111522] px-6 py-10 text-center">
                   <Film className="mb-3 h-10 w-10 text-indigo-400" />
                   <h2 className="text-base font-semibold text-slate-100">
-                    Penelope Video Browser
+                    Penelope Video &amp; Live TV Hub
                   </h2>
-                  <p className="mt-1 max-w-md text-xs text-slate-400">
-                    Browse free Movies, TV Shows, breaking News, and 24/7 LIVE streams—or search
-                    YouTube, Vimeo, and Dailymotion ad-free.
+                  <p className="mt-1 max-w-lg text-xs text-slate-400">
+                    Jump straight into live US broadcast networks (FOX, NBC, CBS, ABC, CNN, PBS,
+                    ION), full movies &amp; TV shows sorted by actual release year, or ad-free video
+                    search.
                   </p>
+                  <div className="mt-5 grid w-full max-w-3xl gap-2.5 text-left sm:grid-cols-2 lg:grid-cols-4">
+                    <button
+                      onClick={() => loadCategory('live', 'all', true)}
+                      className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 transition hover:border-rose-400/60 hover:bg-rose-500/18"
+                    >
+                      <div className="flex items-center gap-2 text-xs font-bold text-rose-200">
+                        <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />
+                        Live TV Guide
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-300">
+                        FOX, NBC, CBS, ABC, CNN, PBS, ION + 180+ live channels
+                      </p>
+                    </button>
+                    <button
+                      onClick={() => loadCategory('movies', 'all', true)}
+                      className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 p-3.5 transition hover:border-indigo-400/60 hover:bg-indigo-500/18"
+                    >
+                      <div className="flex items-center gap-2 text-xs font-bold text-indigo-200">
+                        <Clapperboard className="h-3.5 w-3.5" />
+                        Full Movies
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-300">
+                        Sorted by actual release year (IMDb verified)
+                      </p>
+                    </button>
+                    <button
+                      onClick={() => loadCategory('tv', 'all', true)}
+                      className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3.5 transition hover:border-emerald-400/60 hover:bg-emerald-500/18"
+                    >
+                      <div className="flex items-center gap-2 text-xs font-bold text-emerald-200">
+                        <Tv className="h-3.5 w-3.5" />
+                        TV Shows
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-300">
+                        Full episodes sorted by actual premiere year
+                      </p>
+                    </button>
+                    <button
+                      onClick={() => loadCategory('news', 'all', true)}
+                      className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3.5 transition hover:border-amber-400/60 hover:bg-amber-500/18"
+                    >
+                      <div className="flex items-center gap-2 text-xs font-bold text-amber-200">
+                        <Newspaper className="h-3.5 w-3.5" />
+                        Breaking News
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-300">
+                        Latest world, US, tech &amp; market updates
+                      </p>
+                    </button>
+                  </div>
                   <div className="mt-5 flex max-w-xl flex-wrap justify-center gap-2">
                     {QUICK_TOPICS.map((topic) => (
                       <button
@@ -1433,8 +1663,20 @@ export function VideoBrowserPanel({
                   </div>
                 </div>
               ) : (
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  {results.map((v) => renderVideoCard(v))}
+                <div className="space-y-3">
+                  {view === 'live' && (
+                    <div className="flex items-center justify-between border-t border-white/8 pt-4">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                        More Live Streams on YouTube
+                      </h3>
+                      <span className="text-[11px] text-slate-500">
+                        {results.length} live feeds
+                      </span>
+                    </div>
+                  )}
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                    {results.map((v) => renderVideoCard(v))}
+                  </div>
                 </div>
               )}
             </>

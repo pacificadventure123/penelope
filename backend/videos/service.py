@@ -41,28 +41,194 @@ def _parse_duration_seconds(text: str) -> int | None:
     return nums[0]
 
 
-def _extract_release_year(title: str, published: str = "") -> int | None:
+_CLICKBAIT_MEDIA_RE = re.compile(
+    r"(🔥|🚨|💥|new\s+202[4-7]\s+(action|sci[- ]?fi|thriller|horror|comedy|full|hollywood|english)?\s*movie"
+    r"|best\s+(action|sci[- ]?fi|thriller|comedy|hollywood)?\s*movies?\s+202[4-7]"
+    r"|action\s+sci[- ]?fi\s+movies?\s+202[3-7]|new\s+horror\s+movie\s*\|"
+    r"|latest\s+202[4-7]\s+(full\s+)?movie|full\s+movie\s+202[5-7]\s+(english|hd|4k)"
+    r"|season\s+202[5-7]\s+full\s+episode|hindi\s+dubbed|tagalog\s+dubbed|full\s+movie\s+english\s+action\s+movies)",
+    re.IGNORECASE,
+)
+_IMDB_YEAR_CACHE: dict[str, tuple[int | None, str]] = {}
+
+
+def _is_clickbait_media_upload(title: str) -> bool:
+    return bool(_CLICKBAIT_MEDIA_RE.search(title or ""))
+
+
+def _clean_media_title(raw_title: str) -> str:
+    """Extracts the core Movie or TV Show title from a noisy YouTube video title."""
+    t = raw_title or ""
+    # Split on common YouTube title separators ('|', '—', '–', ' - ')
+    parts = re.split(r"\s*[\|\—\–]\s*|\s+-\s+", t)
+    core = parts[0].strip() if parts else t.strip()
+    # Remove leading tags like [NEW], [4K], (HD), Full Movie:
+    core = re.sub(r"^(\[[^\]]+\]|\([^)]+\))\s*", "", core)
+    core = re.sub(
+        r"\b(full\s+(free\s+)?movie|free\s+movie|full\s+episode|official\s+full\s+movie|"
+        r"season\s*\d+.*|s\d+\s*e\d+.*|ep\.?\s*\d+.*|episode\s*\d+.*|"
+        r"4k\s*uhd|hd\s*1080p|1080p|720p|english\s+subtitles?|free\s+on\s+youtube)\b",
+        "",
+        core,
+        flags=re.IGNORECASE,
+    )
+    core = re.sub(r"\((19[2-9]\d|20[0-2]\d)\)", "", core)
+    core = re.sub(r"\s+", " ", core).strip(" -:|[]()\"'")
+    return core[:65]
+
+
+def _extract_release_year(title: str, published: str = "", *, allow_upload_fallback: bool = True) -> int | None:
     """
-    Extracts a plausible release year (1920–2026) from a movie/show title or published text.
+    Extracts a plausible release year (1920–2026) from a movie/show title.
     Prefers explicit parenthesized years like '(1990)' over trailing clickbait years.
+    When `allow_upload_fallback=False` (used for Movies & TV Shows), NEVER treats
+    YouTube's upload date ('2 days ago') as the movie/show's release year!
     """
     paren = [int(y) for y in re.findall(r"\((19[2-9]\d|20[0-2]\d)\)", title)]
     valid_paren = [y for y in paren if 1920 <= y <= 2026]
     if valid_paren:
         return valid_paren[0]
 
-    years = [int(y) for y in re.findall(r"\b(19[2-9]\d|20[0-2]\d)\b", title)]
-    valid = [y for y in years if 1920 <= y <= 2026]
-    if valid:
-        return max(valid)
+    # Ignore obvious clickbait years like "New 2026 Action Movie" unless parenthesized
+    if not _is_clickbait_media_upload(title):
+        years = [int(y) for y in re.findall(r"\b(19[2-9]\d|20[0-2]\d)\b", title)]
+        valid = [y for y in years if 1920 <= y <= 2026]
+        if valid:
+            return valid[0]
 
-    # Fallback estimate from relative published date (e.g., '2 years ago')
-    m = re.search(r"(\d+)\s+year", published.lower())
-    if m:
-        return max(1920, 2026 - int(m.group(1)))
-    if any(w in published.lower() for w in ("hour", "minute", "day", "week", "month")):
-        return 2026
+    if allow_upload_fallback:
+        m = re.search(r"(\d+)\s+year", published.lower())
+        if m:
+            return max(1920, 2026 - int(m.group(1)))
+        if any(w in published.lower() for w in ("hour", "minute", "day", "week", "month")):
+            return 2026
     return None
+
+
+async def _lookup_real_release_year(
+    clean_title: str, media_kind: str, *, hint_year: int | None = None
+) -> tuple[int | None, str]:
+    """
+    Looks up the ACTUAL theatrical/broadcast release year of a Movie or TV Show
+    via IMDb's public suggestion API (and TVMaze for TV shows), cached in RAM.
+    When `hint_year` is present from an explicit parenthesized year in the title
+    (e.g. 'The Guilty (1947)'), never lets a newer remake overwrite the original year.
+    """
+    norm = re.sub(r"[^a-z0-9]+", "_", clean_title.lower()).strip("_")
+    if len(norm) < 2:
+        return None, ""
+    cache_key = f"{media_kind}:{norm}:{hint_year or ''}"
+    if cache_key in _IMDB_YEAR_CACHE:
+        return _IMDB_YEAR_CACHE[cache_key]
+
+    want_qids = (
+        {"tvSeries", "tvMiniSeries"}
+        if media_kind == "tv"
+        else {"movie", "tvMovie", "short", "video"}
+    )
+    tokens = {w for w in norm.split("_") if len(w) > 1}
+    clean_low = re.sub(r"[^a-z0-9 ]+", "", clean_title.lower()).strip()
+    client = _get_yt_http_client()
+    found_year: int | None = None
+    found_source = ""
+
+    try:
+        slug = norm[:40]
+        r = await client.get(
+            f"https://v3.sg.media-imdb.com/suggestion/x/{slug}.json",
+            timeout=3.0,
+        )
+        if r.status_code == 200:
+            entries = (r.json() or {}).get("d") or []
+            best_score = 0.0
+            for ent in entries[:8]:
+                qid = str(ent.get("qid") or "")
+                y = ent.get("y")
+                label = str(ent.get("l") or "")
+                if not isinstance(y, int) or not (1920 <= y <= 2026):
+                    continue
+                if qid and qid not in want_qids:
+                    continue
+                label_low = re.sub(r"[^a-z0-9 ]+", "", label.lower()).strip()
+                ltoks = {w for w in label_low.split() if len(w) > 1}
+                if not ltoks or not tokens:
+                    continue
+                # Use Jaccard similarity + exact-match bonus so 'Fallout' doesn't mismatch 'The Fallout'
+                jaccard = len(tokens & ltoks) / max(1, len(tokens | ltoks))
+                exact = 1.0 if label_low == clean_low else 0.0
+                year_bonus = 0.35 if (hint_year and abs(y - hint_year) <= 1) else 0.0
+                score = jaccard + (0.25 * exact) + year_bonus
+                if (exact or jaccard >= 0.6) and score > best_score:
+                    best_score = score
+                    found_year = y
+                    found_source = "IMDb"
+    except Exception:
+        pass
+
+    if found_year is None and media_kind == "tv":
+        try:
+            r2 = await client.get(
+                "https://api.tvmaze.com/search/shows",
+                params={"q": clean_title[:50]},
+                timeout=3.0,
+            )
+            if r2.status_code == 200:
+                for row in (r2.json() or [])[:4]:
+                    sh = row.get("show") or {}
+                    prem = str(sh.get("premiered") or "")
+                    name = str(sh.get("name") or "")
+                    if len(prem) >= 4 and prem[:4].isdigit():
+                        ntoks = {w for w in re.sub(r"[^a-z0-9]+", " ", name.lower()).split() if len(w) > 1}
+                        if tokens and ntoks and (len(tokens & ntoks) / max(1, len(tokens | ntoks))) >= 0.6:
+                            found_year = int(prem[:4])
+                            found_source = "TVMaze"
+                            break
+        except Exception:
+            pass
+
+    _IMDB_YEAR_CACHE[cache_key] = (found_year, found_source)
+    return found_year, found_source
+
+
+async def _enrich_real_release_years(items: list[dict[str, Any]], media_kind: str) -> list[dict[str, Any]]:
+    """
+    Filters clickbait YouTube spam and enriches every Movie/TV Show with its ACTUAL
+    theatrical or broadcast release year (never YouTube's upload date!).
+    """
+    cleaned = [it for it in items if not _is_clickbait_media_upload(str(it.get("title") or ""))]
+    if len(cleaned) < 4:
+        cleaned = list(items)
+
+    sem = asyncio.Semaphore(8)
+
+    async def _one(it: dict[str, Any]) -> dict[str, Any]:
+        async with sem:
+            title = str(it.get("title") or "")
+            core = _clean_media_title(title)
+            paren_matches = [int(y) for y in re.findall(r"\((19[2-9]\d|20[0-2]\d)\)", title)]
+            paren_y = paren_matches[0] if paren_matches and 1920 <= paren_matches[0] <= 2026 else None
+            real_y, src = await _lookup_real_release_year(core, media_kind, hint_year=paren_y)
+            title_y = _extract_release_year(title, "", allow_upload_fallback=False)
+            # If the title explicitly names an edition year like 'The Guilty (1947)', trust it
+            # over a newer remake returned by IMDb!
+            if paren_y and (not real_y or abs(real_y - paren_y) > 2):
+                final_y = paren_y
+                final_src = "title"
+            elif real_y:
+                final_y = real_y
+                final_src = src
+            elif title_y:
+                final_y = title_y
+                final_src = "title"
+            else:
+                final_y = None
+                final_src = ""
+            out = dict(it)
+            out["release_year"] = final_y
+            out["release_source"] = final_src
+            return out
+
+    return list(await asyncio.gather(*(_one(x) for x in cleaned)))
 
 
 def _published_age_hours(published: str) -> float:
@@ -87,8 +253,20 @@ def _published_age_hours(published: str) -> float:
     return val * mult
 
 
-def _apply_release_sort(items: list[dict[str, Any]], sort: str) -> list[dict[str, Any]]:
+def _apply_release_sort(
+    items: list[dict[str, Any]], sort: str, *, strict_media_release: bool = False
+) -> list[dict[str, Any]]:
     if sort in {"release_newest", "newest"}:
+        if strict_media_release:
+            # Sort strictly by ACTUAL movie/show release year (verified items first, newest release year on top — NEVER by upload date!)
+            return sorted(
+                items,
+                key=lambda v: (
+                    0 if v.get("release_year") else 1,
+                    -(v.get("release_year") or 0),
+                    0 if v.get("release_source") in {"IMDb", "TVMaze"} else 1,
+                ),
+            )
         return sorted(
             items,
             key=lambda v: (
@@ -97,6 +275,15 @@ def _apply_release_sort(items: list[dict[str, Any]], sort: str) -> list[dict[str
             ),
         )
     if sort == "release_oldest":
+        if strict_media_release:
+            return sorted(
+                items,
+                key=lambda v: (
+                    0 if v.get("release_year") else 1,
+                    v.get("release_year") or 9999,
+                    0 if v.get("release_source") in {"IMDb", "TVMaze"} else 1,
+                ),
+            )
         return sorted(
             items,
             key=lambda v: (
@@ -463,26 +650,26 @@ async def search_videos(
 
 _CATEGORY_PRESETS: dict[str, dict[str, dict[str, Any]]] = {
     "movies": {
-        "all": {"q": "full movie free english official", "duration": "long", "sort": "relevance"},
-        "scifi": {"q": "full sci fi movie free english", "duration": "long", "sort": "relevance"},
-        "action": {"q": "full action movie free english", "duration": "long", "sort": "relevance"},
-        "thriller": {"q": "full thriller mystery movie free english", "duration": "long", "sort": "relevance"},
-        "comedy": {"q": "full comedy movie free english", "duration": "long", "sort": "relevance"},
-        "documentary": {"q": "full documentary film hd", "duration": "long", "sort": "relevance"},
-        "classic": {"q": "classic full movie hd film noir cinema", "duration": "long", "sort": "relevance"},
+        "all": {"q": "full movie free english Popcornflix FilmRise Shout Studios", "duration": "long", "sort": "release_newest"},
+        "scifi": {"q": "sci fi full movie Popcornflix FilmRise Shout Studios", "duration": "long", "sort": "release_newest"},
+        "action": {"q": "action full movie Popcornflix FilmRise MovieSphere", "duration": "long", "sort": "release_newest"},
+        "thriller": {"q": "thriller mystery full movie Popcornflix FilmRise Shout Studios", "duration": "long", "sort": "release_newest"},
+        "comedy": {"q": "comedy full movie Popcornflix FilmRise MovieSphere", "duration": "long", "sort": "release_newest"},
+        "documentary": {"q": "full documentary film NOVA Frontline BBC National Geographic", "duration": "long", "sort": "release_newest"},
+        "classic": {"q": "classic full movie film noir restored english", "duration": "long", "sort": "release_oldest"},
     },
     "tv": {
-        "all": {"q": "full episode tv show official", "duration": "long", "sort": "relevance"},
-        "scifi": {"q": "sci fi tv series full episode", "duration": "long", "sort": "relevance"},
-        "science": {"q": "science nature documentary series full episode", "duration": "long", "sort": "relevance"},
-        "crime": {"q": "mystery true crime tv series full episode", "duration": "long", "sort": "relevance"},
-        "comedy": {"q": "comedy series standup full episode official", "duration": "medium", "sort": "relevance"},
-        "history": {"q": "history documentary series full episode", "duration": "long", "sort": "relevance"},
+        "all": {"q": "full episode FilmRise Kitchen Nightmares Forensic Files Unsolved Mysteries", "duration": "long", "sort": "release_newest"},
+        "scifi": {"q": "sci fi tv show full episode FilmRise Shout Studios", "duration": "long", "sort": "release_newest"},
+        "science": {"q": "NOVA PBS full episode documentary", "duration": "long", "sort": "release_newest"},
+        "crime": {"q": "Forensic Files Unsolved Mysteries full episode FilmRise", "duration": "long", "sort": "release_newest"},
+        "comedy": {"q": "Taskmaster British comedy full episode", "duration": "long", "sort": "release_newest"},
+        "history": {"q": "Timeline World History PBS American Experience full episode", "duration": "long", "sort": "release_newest"},
     },
     "news": {
         "all": {"q": "breaking news top headlines today english", "duration": "any", "sort": "newest"},
         "world": {"q": "world news headlines today bbc reuters ap", "duration": "any", "sort": "newest"},
-        "us": {"q": "US news headlines today abc nbc cbs", "duration": "any", "sort": "newest"},
+        "us": {"q": "US news headlines today fox nbc cbs abc", "duration": "any", "sort": "newest"},
         "tech": {"q": "AI technology news today", "duration": "any", "sort": "newest"},
         "finance": {"q": "stock market economy business news today", "duration": "any", "sort": "newest"},
         "science": {"q": "science space astronomy news today", "duration": "any", "sort": "newest"},
@@ -511,6 +698,23 @@ async def browse_category(
         raise ValueError(f"Unknown category '{category}'. Use movies, tv, news, or live.")
     cfg = presets.get(subfilter.lower().strip()) or presets["all"]
     effective_sort = sort.strip() if sort.strip() else str(cfg.get("sort", "relevance"))
+
+    # For Movies & TV Shows, NEVER use YouTube's upload-date sort (`sp=CAI=`) which returns spam!
+    # Fetch legitimate full-length results by relevance, enrich each with its REAL theatrical/broadcast
+    # release year via IMDb/TVMaze, strip clickbait spam, and sort strictly by actual release year!
+    if cat in {"movies", "tv"}:
+        yt_sort = "views" if effective_sort == "views" else "relevance"
+        raw_items = await _search_youtube(
+            str(cfg["q"]),
+            duration=str(cfg.get("duration", "long")),
+            sort=yt_sort,
+            live_only=False,
+            limit=max(limit + 10, 28),
+        )
+        enriched = await _enrich_real_release_years(raw_items, "tv" if cat == "tv" else "movie")
+        sorted_items = _apply_release_sort(enriched, effective_sort, strict_media_release=True)
+        return sorted_items[:limit]
+
     return await _search_youtube(
         str(cfg["q"]),
         duration=str(cfg.get("duration", "any")),

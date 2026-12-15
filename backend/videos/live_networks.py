@@ -13,29 +13,178 @@ import httpx
 from backend.config import DATA_DIR, ensure_data_dirs
 from backend.videos.service import _HEADERS, _search_youtube
 
+CATEGORY_ORDER: list[str] = [
+    "Major US Networks",
+    "Movies 24/7",
+    "HD 1080p",
+    "British TV",
+    "Sports",
+    "World & Business News",
+    "TV Series & Entertainment",
+    "Documentaries & Science",
+    "Kids & Family",
+]
+
+_MAJOR_US_PREFIXES = (
+    "fox ", "livenow from fox", "nbc ", "cbs ", "abc ", "cnn", "pbs ", "ion ", "c-span",
+    "scripps", "court tv", "cheddar", "newsnation",
+)
+
+
+def normalize_network_category(network: dict[str, Any]) -> str:
+    """Maps every channel into one of 9 clean, logical TV Guide sections."""
+    raw = str(network.get("category") or "").strip()
+    name_low = str(network.get("name") or "").lower()
+
+    # Keep dedicated sections intact when explicitly categorized
+    if raw == "Major US Networks":
+        return "Major US Networks"
+    if raw == "Movies 24/7":
+        return "Movies 24/7"
+    if raw == "British TV" or raw == "UK & Europe":
+        return "British TV"
+    if raw == "Sports":
+        return "Sports"
+
+    # Promote FOX / NBC / CBS / ABC / CNN / PBS / ION / C-SPAN / Scripps into Major US Networks
+    if any(name_low.startswith(p) for p in _MAJOR_US_PREFIXES) and "australia" not in name_low and "kids" not in name_low and "sports" not in name_low:
+        return "Major US Networks"
+    if raw in {"US News", "US & World"}:
+        return "Major US Networks"
+
+    if raw == "HD 1080p":
+        return "HD 1080p"
+    if raw in {"World News", "Asia-Pacific", "Canada", "Finance", "Weather", "News & Law"}:
+        return "World & Business News"
+    if raw in {"Entertainment", "TV Series & Entertainment"}:
+        return "TV Series & Entertainment"
+    if raw in {"Documentaries", "Documentary", "Science & Space", "Documentaries & Science"}:
+        return "Documentaries & Science"
+    if raw in {"Family & Kids", "Kids & Family"} or "kids" in name_low:
+        return "Kids & Family"
+    return "TV Series & Entertainment"
+
+
 LIVE_NETWORKS: list[dict[str, Any]] = [
+    # === MAJOR US BROADCAST NETWORKS (FOX, NBC, CBS, ABC, CNN, PBS, ION) ===
     {
-        "id": "abc_news",
-        "name": "ABC News Live",
-        "category": "US News",
-        "handle": "ABCNews",
-        "fallback_query": "ABC News Live stream",
-        "match_terms": ["abc news"],
-        "badge_color": "#38bdf8",
+        "id": "livenow_fox",
+        "name": "LiveNOW from FOX",
+        "category": "Major US Networks",
+        "handle": "LiveNOWfromFOX",
+        "fallback_query": "LiveNOW from FOX live stream",
+        "match_terms": ["livenow", "fox"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "fox_ny_wnyw",
+        "name": "FOX 5 New York (WNYW)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://cdn-uw2-prod.tsv2.amagi.tv/linear/amg00488-foxdigital-wnyw-lgus/playlist.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "fox_dc_wttg",
+        "name": "FOX 5 Washington DC (WTTG)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://amg00488-foxdigital-fox5dcwttg-vizious-c0eh0.amagi.tv/playlist/amg00488-foxdigital-fox5dcwttg-vizious/playlist.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "fox_sf_ktvu",
+        "name": "FOX 2 San Francisco (KTVU)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://amg00488-foxdigital-fox2sanfranciscoktvu-vizious-cshim.amagi.tv/playlist/amg00488-foxdigital-fox2sanfranciscoktvu-vizious/playlist.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "fox_detroit_wjbk",
+        "name": "FOX 2 Detroit (WJBK)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://amg00488-foxdigital-fox2detroitwjbk-vizious-v1gln.amagi.tv/playlist/amg00488-foxdigital-fox2detroitwjbk-vizious/playlist.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "fox_atlanta_waga",
+        "name": "FOX 5 Atlanta (WAGA)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://amg00488-foxdigital-fox5atlantawaga-vizious-3m41r.amagi.tv/playlist/amg00488-foxdigital-fox5atlantawaga-vizious/playlist.m3u8"],
+        "badge_color": "#f97316",
+    },
+    {
+        "id": "fox_philly_wtxf",
+        "name": "FOX 29 Philadelphia (WTXF)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://amg00488-foxdigital-fox29philadelphiawtx-vizious-x0v1b.amagi.tv/playlist/amg00488-foxdigital-fox29philadelphiawtx-vizious/playlist.m3u8"],
+        "badge_color": "#f97316",
     },
     {
         "id": "nbc_news",
         "name": "NBC News NOW",
-        "category": "US News",
+        "category": "Major US Networks",
         "handle": "NBCNews",
         "fallback_query": "NBC News NOW live stream",
         "match_terms": ["nbc news"],
         "badge_color": "#a78bfa",
     },
     {
+        "id": "nbc_chicago_wmaq",
+        "name": "NBC 5 Chicago (WMAQ)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://d368vp0qqzvkid.cloudfront.net/11603/88889704/hls/master.m3u8?ads.xumo_channelId=88889704a&ads.xumo_ifaType=&ads.xumo_providerId=3818&ads.xumo_providerName=NBCNCHI"],
+        "badge_color": "#a78bfa",
+    },
+    {
+        "id": "nbc_bay_area_kntv",
+        "name": "NBC Bay Area (KNTV)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://d368vp0qqzvkid.cloudfront.net/11603/88889711/hls/master.m3u8?ads.xumo_channelId=88889711a&ads.xumo_ifaType=&ads.xumo_providerId=3822&ads.xumo_providerName=NBCNBA"],
+        "badge_color": "#a78bfa",
+    },
+    {
+        "id": "nbc_miami_wtvj",
+        "name": "NBC 6 South Florida (WTVJ)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://nbculocallive.akamaized.net/hls/live/2037498/miami/stream1/master.m3u8"],
+        "badge_color": "#a78bfa",
+    },
+    {
+        "id": "nbc_boston_wbts",
+        "name": "NBC 10 Boston (WBTS)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://d368vp0qqzvkid.cloudfront.net/11603/88889713/hls/master.m3u8?ads.xumo_channelId=88889713a&ads.xumo_ifaType=&ads.xumo_providerId=3820&ads.xumo_providerName=NBCNBOS"],
+        "badge_color": "#a78bfa",
+    },
+    {
+        "id": "nbc_dallas_kxas",
+        "name": "NBC 5 Dallas-Fort Worth (KXAS)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://d368vp0qqzvkid.cloudfront.net/11603/88889706/hls/master.m3u8?ads.xumo_channelId=88889706a&ads.xumo_ifaType=&ads.xumo_providerId=3831&ads.xumo_providerName=NBCNDAL"],
+        "badge_color": "#a78bfa",
+    },
+    {
+        "id": "nbc_lx",
+        "name": "NBC LX",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://nbculocallive.akamaized.net/hls/live/2037096/lx/use1.m3u8"],
+        "badge_color": "#a78bfa",
+    },
+    {
         "id": "cbs_news",
         "name": "CBS News 24/7",
-        "category": "US News",
+        "category": "Major US Networks",
         "handle": "CBSNews",
         "fallback_query": "CBS News 24/7 live",
         "match_terms": ["cbs news"],
@@ -45,22 +194,143 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         "badge_color": "#60a5fa",
     },
     {
-        "id": "livenow_fox",
-        "name": "LiveNOW from FOX",
-        "category": "US News",
-        "handle": "LiveNOWfromFOX",
-        "fallback_query": "LiveNOW from FOX live stream",
-        "match_terms": ["livenow", "fox"],
-        "badge_color": "#f97316",
+        "id": "cbs_news_ny",
+        "name": "CBS News New York",
+        "category": "Major US Networks",
+        "quality": "720p",
+        "hls_urls": ["https://cbsn-ny.cbsnstream.cbsnews.com/out/v1/ec3897d58a9b45129a77d67aa247d136/master.m3u8"],
+        "badge_color": "#60a5fa",
+    },
+    {
+        "id": "cbs_news_la",
+        "name": "CBS News Los Angeles",
+        "category": "Major US Networks",
+        "quality": "720p",
+        "hls_urls": ["https://cbsn-la.cbsnstream.cbsnews.com/out/v1/57b6c4534a164accb6b1872b501e0028/master.m3u8"],
+        "badge_color": "#60a5fa",
+    },
+    {
+        "id": "cbs_news_sf",
+        "name": "CBS News Bay Area",
+        "category": "Major US Networks",
+        "quality": "720p",
+        "hls_urls": ["https://cbsn-sf.cbsnstream.cbsnews.com/out/v1/dac63c1abb3f4a2dac9f508f44bb072a/master.m3u8"],
+        "badge_color": "#60a5fa",
+    },
+    {
+        "id": "cbs_news_boston",
+        "name": "CBS News Boston",
+        "category": "Major US Networks",
+        "quality": "720p",
+        "hls_urls": ["https://cbsn-bos.cbsnstream.cbsnews.com/out/v1/589d66ec6eb8434c96c28de0370d1326/master.m3u8"],
+        "badge_color": "#60a5fa",
+    },
+    {
+        "id": "cbs_news_miami",
+        "name": "CBS News Miami",
+        "category": "Major US Networks",
+        "quality": "720p",
+        "hls_urls": ["https://cbsn-mia.cbsnstream.cbsnews.com/out/v1/ac174b7938264d24ae27e56f6584bca0/master.m3u8"],
+        "badge_color": "#60a5fa",
+    },
+    {
+        "id": "abc_news",
+        "name": "ABC News Live",
+        "category": "Major US Networks",
+        "handle": "ABCNews",
+        "fallback_query": "ABC News Live stream",
+        "match_terms": ["abc news"],
+        "hls_urls": ["https://abcnews-livestreams.akamaized.net/out/v1/42a9b78d0a1f4b6599bbdfb1ae512bc4/abcn-live-01-cmaf-manifest/abcn-live-01-index.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "abc_news_live_2",
+        "name": "ABC News Live 2",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://abcnews-livestreams.akamaized.net/out/v1/d2152c41f0834ad585e5157619b5887b/abcn-live-02-cmaf-manifest/abcn-live-02-index.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "abc_houston_ktrk",
+        "name": "ABC 13 Houston (KTRK)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://amg01438-amg01438c18-vizio-us-10901.playouts.now.amagi.tv/playlist.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "abc_baltimore_wmar",
+        "name": "ABC 2 Baltimore (WMAR)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://amg01438-amg01438c22-vizio-us-10908.playouts.now.amagi.tv/playlist.m3u8"],
+        "badge_color": "#38bdf8",
+    },
+    {
+        "id": "abc_denver_kmgh",
+        "name": "ABC 7 Denver (KMGH)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://content.uplynk.com/channel/64ca339f04964a5e961c3207a7771bf1.m3u8"],
+        "badge_color": "#38bdf8",
     },
     {
         "id": "cnn_live",
         "name": "CNN Headlines",
-        "category": "US & World",
+        "category": "Major US Networks",
         "handle": "CNN",
         "fallback_query": "CNN live news headlines",
         "match_terms": ["cnn"],
         "badge_color": "#ef4444",
+    },
+    {
+        "id": "cnn_originals",
+        "name": "CNN Originals",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://amg01918-cnnus-amg01918c2-vizio-us-9192.playouts.now.amagi.tv/playlist/amg01918-cnnus-cnnoriginals-vizious/playlist.m3u8"],
+        "badge_color": "#ef4444",
+    },
+    {
+        "id": "pbs_kqed",
+        "name": "PBS KQED (San Francisco)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://kqeddt2.lls.pbs.org/kqeddt2-hls.m3u8"],
+        "badge_color": "#3b82f6",
+    },
+    {
+        "id": "pbs_kvie",
+        "name": "PBS KVIE (Sacramento)",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://kviedt2.lls.pbs.org/kviedt2-hls.m3u8"],
+        "badge_color": "#3b82f6",
+    },
+    {
+        "id": "ion_tv",
+        "name": "ION TV",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://wurlewscripps.global.transmit.live/hls/68b9b0338cacd6fc468c222c/v1/scripps_ion_1/vizio_us/latest/main/hls/playlist.m3u8"],
+        "badge_color": "#14b8a6",
+    },
+    {
+        "id": "ion_mystery",
+        "name": "ION Mystery",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://bdd9b4ef.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/Vml6aW9fSU9OTXlzdGVyeV9ITFM/playlist.m3u8"],
+        "badge_color": "#0d9488",
+    },
+    {
+        "id": "ion_plus",
+        "name": "ION Plus",
+        "category": "Major US Networks",
+        "quality": "1080p",
+        "hls_urls": ["https://cdn-uw2-prod.tsv2.amagi.tv/linear/amg01438-ewscrippscompan-ionplus-tablo/playlist.m3u8"],
+        "badge_color": "#2dd4bf",
     },
     {
         "id": "sky_news",
@@ -415,15 +685,6 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
         "hls_urls": ["https://fast-channels.sinclairstoryline.com/COMET/index.m3u8"],
         "badge_color": "#a78bfa",
     },
-    {
-        "id": "ion_tv",
-        "name": "ION Television",
-        "category": "Entertainment",
-        "hls_urls": [
-            "https://wurlewscripps.global.transmit.live/hls/68b9b0338cacd6fc468c222c/v1/scripps_ion_1/vizio_us/latest/main/hls/playlist.m3u8"
-        ],
-        "badge_color": "#38bdf8",
-    },
     # --- Cycle 4 Expansion: +8 Verified 24/7 Movie Channels ---
     {
         "id": "charge_movies",
@@ -687,16 +948,6 @@ LIVE_NETWORKS: list[dict[str, Any]] = [
             "https://amg00953-pbsusa-antiroadshow-xumo-x6ud5.amagi.tv/playlist.m3u8"
         ],
         "badge_color": "#fbbf24",
-    },
-    {
-        "id": "ion_mystery",
-        "name": "ION Mystery",
-        "category": "Entertainment",
-        "quality": "1080p",
-        "hls_urls": [
-            "https://bdd9b4ef.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/Vml6aW9fSU9OTXlzdGVyeV9ITFM/playlist.m3u8"
-        ],
-        "badge_color": "#c084fc",
     },
     {
         "id": "mst3k_channel",
@@ -1694,6 +1945,7 @@ class LiveNetworkManager:
         healed = False
 
         # Fast path: reuse recently verified cached stream if not force-checking
+        clean_cat = normalize_network_category(network)
         if (
             not force_recheck
             and cached
@@ -1701,7 +1953,7 @@ class LiveNetworkManager:
             and cached.get("video")
             and (now - float(cached.get("checked_ts") or 0)) < _CACHE_TTL_SECONDS
         ):
-            return {**cached, "healed": False}
+            return {**cached, "category": clean_cat, "healed": False}
 
         # Verify existing cached video ID / HLS URL first so we know if it went down
         prev_video = (cached or {}).get("video") or {}
@@ -1716,7 +1968,7 @@ class LiveNetworkManager:
                 entry = {
                     "id": nid,
                     "name": network["name"],
-                    "category": network["category"],
+                    "category": clean_cat,
                     "badge_color": network["badge_color"],
                     "status": "live",
                     "quality": q_final,
@@ -1741,7 +1993,7 @@ class LiveNetworkManager:
                 entry = {
                     "id": nid,
                     "name": network["name"],
-                    "category": network["category"],
+                    "category": clean_cat,
                     "badge_color": network["badge_color"],
                     "status": "live",
                     "quality": q_final,
@@ -1764,7 +2016,7 @@ class LiveNetworkManager:
             entry = {
                 "id": nid,
                 "name": network["name"],
-                "category": network["category"],
+                "category": clean_cat,
                 "badge_color": network["badge_color"],
                 "status": "live",
                 "quality": q_final,
@@ -1782,7 +2034,7 @@ class LiveNetworkManager:
         entry = {
             "id": nid,
             "name": network["name"],
-            "category": network["category"],
+            "category": clean_cat,
             "badge_color": network["badge_color"],
             "status": "offline",
             "quality": hint_q,
@@ -1810,8 +2062,16 @@ class LiveNetworkManager:
 
             results = await asyncio.gather(*(_task(n) for n in LIVE_NETWORKS))
 
+        # Normalize all categories into the 9 clean TV Guide sections
+        cat_rank = {c: idx for idx, c in enumerate(CATEGORY_ORDER)}
+        normalized: list[dict[str, Any]] = []
+        for item, net in zip(results, LIVE_NETWORKS):
+            clean_cat = normalize_network_category(net)
+            normalized.append({**item, "category": clean_cat})
+        normalized.sort(key=lambda x: cat_rank.get(x["category"], 99))
+
         self._save_cache()
-        return list(results)
+        return normalized
 
     async def resolve_before_play(self, network_id: str) -> dict[str, Any]:
         """
