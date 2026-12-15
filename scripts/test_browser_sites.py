@@ -1,0 +1,106 @@
+"""
+Automated Private Browser Website Category Compatibility Test Suite.
+Tests real navigation through Penelope's /api/browser/navigate endpoint across
+multiple website categories (Video, Reference, News, Tech/Dev, Forums, Weather,
+Search, Finance) to catch empty JS shells, broken links, or tracker leaks.
+"""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+BASE_URL = "http://127.0.0.1:8790"
+
+SITE_MATRIX: list[dict[str, Any]] = [
+    # 1. Video Platforms (starting with YouTube!)
+    {"category": "Video", "name": "YouTube Home", "target": "https://www.youtube.com/", "min_chars": 150},
+    {"category": "Video", "name": "YouTube Watch", "target": "https://www.youtube.com/watch?v=iWS9ogMPOI0", "min_chars": 100},
+    {"category": "Video", "name": "YouTube Search", "target": "https://www.youtube.com/results?search_query=FastAPI", "min_chars": 150},
+    # 2. Encyclopedia & Reference
+    {"category": "Reference", "name": "Wikipedia", "target": "https://en.wikipedia.org/wiki/Artificial_intelligence", "min_chars": 800},
+    {"category": "Reference", "name": "Python Docs", "target": "https://docs.python.org/3/", "min_chars": 400},
+    # 3. News & Journalism
+    {"category": "News", "name": "NPR News Feed", "target": "https://feeds.npr.org/1001/rss.xml", "min_chars": 400},
+    {"category": "News", "name": "BBC News", "target": "https://www.bbc.com/news", "min_chars": 400},
+    {"category": "News", "name": "The Guardian", "target": "https://www.theguardian.com/us", "min_chars": 400},
+    # 4. Tech & Developer Hubs
+    {"category": "Tech & Dev", "name": "Hacker News", "target": "https://news.ycombinator.com/", "min_chars": 500},
+    {"category": "Tech & Dev", "name": "GitHub Repo", "target": "https://github.com/fastapi/fastapi", "min_chars": 400},
+    # 5. Forums & Communities
+    {"category": "Communities", "name": "Reddit LocalLLaMA", "target": "https://www.reddit.com/r/LocalLLaMA/", "min_chars": 300},
+    # 6. Weather & Public Data
+    {"category": "Weather", "name": "National Weather Service", "target": "https://www.weather.gov/", "min_chars": 200},
+    # 7. Private Search
+    {"category": "Search", "name": "Penelope Private Search", "target": "AMD Radeon RX 7800 XT", "min_chars": 150},
+    # 8. Science & Space
+    {"category": "Science", "name": "NASA News Feed", "target": "https://www.nasa.gov/news-release/feed/", "min_chars": 300},
+]
+
+
+def run_browser_matrix() -> dict[str, Any]:
+    results: list[dict[str, Any]] = []
+    by_cat: dict[str, list[bool]] = {}
+
+    # Temporarily inspect VPN mode so we know whether requests run over Tor or direct
+    with httpx.Client(timeout=45.0) as client:
+        for site in SITE_MATRIX:
+            t0 = time.perf_counter()
+            ok = False
+            detail = ""
+            try:
+                r = client.post(
+                    f"{BASE_URL}/api/browser/navigate",
+                    json={"target": site["target"], "block_images": False, "reader_mode": False},
+                )
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                if r.status_code != 200:
+                    detail = f"HTTP {r.status_code}: {r.text[:90]}"
+                else:
+                    d = r.json()
+                    text_len = len((d.get("reader_text") or "").strip())
+                    has_video = "<video" in (d.get("html") or "") or "<iframe" in (d.get("html") or "")
+                    ok = (d.get("status_code") == 200) and (text_len >= site["min_chars"] or has_video)
+                    detail = (
+                        f"HTTP {d.get('status_code')} | title='{(d.get('title') or '')[:36]}' | "
+                        f"text={text_len} chars | blocked={d.get('blocked_trackers', 0)}"
+                        + (" | player=OK" if has_video else "")
+                    )
+            except Exception as exc:
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                detail = str(exc)[:100]
+
+            results.append({**site, "ok": ok, "ms": ms, "detail": detail})
+            by_cat.setdefault(site["category"], []).append(ok)
+            tag = "PASS" if ok else "FAIL"
+            print(f"  [{tag}] {site['category']:12s} | {site['name']:24s} ({ms:6.0f} ms) -> {detail}")
+
+    passed = sum(1 for r in results if r["ok"])
+    working_cats = [c for c, vals in by_cat.items() if all(vals)]
+    partial_cats = [c for c, vals in by_cat.items() if any(vals) and not all(vals)]
+    failing_cats = [c for c, vals in by_cat.items() if not any(vals)]
+    summary = {
+        "passed": passed,
+        "total": len(results),
+        "working_categories": working_cats,
+        "partial_categories": partial_cats,
+        "failing_categories": failing_cats,
+        "results": results,
+    }
+    out_dir = Path(__file__).resolve().parent.parent / "data" / "sim_reports"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "browser_matrix.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(
+        f"\nBrowser Matrix: {passed}/{len(results)} sites passed | "
+        f"Working categories ({len(working_cats)}/{len(by_cat)}): {working_cats}"
+    )
+    return summary
+
+
+if __name__ == "__main__":
+    rep = run_browser_matrix()
+    sys.exit(0 if rep["passed"] == rep["total"] else 1)

@@ -62,10 +62,15 @@ function createBlankTab(): BrowserTab {
 }
 
 const QUICK_SITES = [
-  { label: 'Wikipedia', target: 'https://en.wikipedia.org/wiki/Main_Page' },
-  { label: 'Hacker News', target: 'https://news.ycombinator.com' },
-  { label: 'DuckDuckGo Lite', target: 'latest local AI news' },
-  { label: 'Check My IP', target: 'https://ipwho.is/' },
+  { label: 'YouTube (Ad-Free)', target: 'https://www.youtube.com/' },
+  { label: 'Wikipedia', target: 'https://en.wikipedia.org/wiki/Artificial_intelligence' },
+  { label: 'BBC News', target: 'https://www.bbc.com/news' },
+  { label: 'NPR News Feed', target: 'https://feeds.npr.org/1001/rss.xml' },
+  { label: 'Hacker News', target: 'https://news.ycombinator.com/' },
+  { label: 'GitHub', target: 'https://github.com/fastapi/fastapi' },
+  { label: 'Reddit LocalLLaMA', target: 'https://www.reddit.com/r/LocalLLaMA/' },
+  { label: 'National Weather', target: 'https://www.weather.gov/' },
+  { label: 'Check My Exit IP', target: 'https://ipwho.is/' },
 ]
 
 export function PrivateBrowserPanel({ onAskPenelopeAboutPage }: PrivateBrowserPanelProps) {

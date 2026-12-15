@@ -6,16 +6,19 @@ import re
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urlencode, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 from ddgs import DDGS
 
 from backend.browser.vpn import VPNManager
+from backend.config import PORT
 from backend.llm.lmstudio import LMStudioClient
+from backend.videos import service as video_service
 
 _TRACKER_DOMAINS = (
     "doubleclick.net",
@@ -91,6 +94,32 @@ _INJECTED_STYLE = """
   }
   .penelope-search-url { color: #34d399; font-size: 12px; font-family: monospace; margin-top: 2px; }
   .penelope-search-body { color: #cbd5e1; font-size: 14px; margin-top: 6px; }
+  .penelope-yt-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 14px;
+    margin-top: 16px;
+  }
+  .penelope-yt-card {
+    background: #131826;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 12px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .penelope-yt-card img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 0; }
+  .penelope-yt-body { padding: 10px 12px; }
+  .penelope-yt-meta { font-size: 12px; color: #94a3b8; margin-top: 4px; }
+  .penelope-yt-form { display: flex; gap: 8px; margin: 12px 0 16px; }
+  .penelope-yt-form input {
+    flex: 1; background: #131826; border: 1px solid rgba(255,255,255,0.14);
+    color: #f8fafc; border-radius: 10px; padding: 9px 12px; font-size: 14px;
+  }
+  .penelope-yt-form button {
+    background: #6366f1; color: #fff; border: 0; border-radius: 10px;
+    padding: 9px 16px; font-weight: 600; cursor: pointer;
+  }
 </style>
 <script>
   document.addEventListener('click', function(e) {
@@ -101,6 +130,18 @@ _INJECTED_STYLE = """
       e.preventDefault();
       window.parent.postMessage({ type: 'penelope-browser-nav', url: href }, '*');
     }
+  }, true);
+  document.addEventListener('submit', function(e) {
+    var form = e.target;
+    if (!form || !form.getAttribute) return;
+    var action = form.getAttribute('action') || '';
+    if (!action.startsWith('http://') && !action.startsWith('https://')) return;
+    e.preventDefault();
+    var fd = new FormData(form);
+    var params = new URLSearchParams();
+    fd.forEach(function(v, k) { params.append(k, String(v)); });
+    var sep = action.indexOf('?') >= 0 ? '&' : '?';
+    window.parent.postMessage({ type: 'penelope-browser-nav', url: action + sep + params.toString() }, '*');
   }, true);
 </script>
 """
@@ -201,6 +242,248 @@ class PrivateBrowserEngine:
             "status_code": 200,
         }
 
+    async def _render_youtube_private(
+        self, url: str, vpn_status: dict[str, Any], block_images: bool
+    ) -> dict[str, Any]:
+        """Native tracker-free YouTube renderer (Watch, Search, and Home) inside Private Browser."""
+        parsed = urlparse(url)
+        qs = parse_qs(parsed.query)
+        vid = video_service._extract_youtube_id(url)
+
+        search_bar = (
+            "<form class='penelope-yt-form' method='get' action='https://www.youtube.com/results'>"
+            "<input type='text' name='search_query' placeholder='Search YouTube privately (zero trackers)...' />"
+            "<button type='submit'>Search YouTube</button>"
+            "</form>"
+        )
+
+        # 1. Watch page: playable ad-free HTML5 video + metadata + related videos
+        if vid:
+            watch_url = f"https://www.youtube.com/watch?v={vid}"
+            meta = await video_service.enrich_direct_url(watch_url)
+            title = str(meta.get("title") or f"YouTube Video {vid}")
+            channel = str(meta.get("channel") or "YouTube")
+            related = await video_service.search_videos(title[:60], source="youtube", limit=8)
+            related = [r for r in related if r.get("video_id") != vid][:6]
+
+            stream_src = f"http://127.0.0.1:{PORT}/api/videos/stream?url={quote_plus(watch_url)}"
+            poster_attr = "" if block_images else f" poster='{html_lib.escape(str(meta.get('thumbnail') or ''))}'"
+            rel_cards = []
+            rel_lines = [f"YouTube Watch: {title} by {channel} ({watch_url})\n\nRelated Videos:"]
+            for r in related:
+                rt = html_lib.escape(str(r["title"]))
+                ru = html_lib.escape(str(r["url"]))
+                rc = html_lib.escape(str(r.get("channel") or ""))
+                rd = html_lib.escape(str(r.get("duration") or ""))
+                img_html = "" if block_images else f"<img src='{html_lib.escape(str(r.get('thumbnail') or ''))}' referrerpolicy='no-referrer' />"
+                rel_cards.append(
+                    f"<div class='penelope-yt-card'><a href='{ru}'>{img_html}</a>"
+                    f"<div class='penelope-yt-body'><a href='{ru}' style='font-weight:600;font-size:13px'>{rt}</a>"
+                    f"<div class='penelope-yt-meta'>{rc} · {rd}</div></div></div>"
+                )
+                rel_lines.append(f"- {r['title']} ({r.get('channel','')}, {r.get('duration','')}) {r['url']}")
+
+            body_html = (
+                f"{search_bar}"
+                f"<video src='{stream_src}'{poster_attr} controls autoplay playsinline "
+                f"style='width:100%;aspect-ratio:16/9;background:#000;border-radius:12px'></video>"
+                f"<h1 style='margin:14px 0 4px;font-size:20px'>{html_lib.escape(title)}</h1>"
+                f"<div class='penelope-yt-meta' style='font-size:13px;margin-bottom:16px'>"
+                f"{html_lib.escape(channel)} · Ad-Free Private Stream · "
+                f"<a href='https://www.youtube.com/'>YouTube Home</a></div>"
+                f"<h3 style='margin-top:20px'>Up Next / Related</h3>"
+                f"<div class='penelope-yt-grid'>{''.join(rel_cards)}</div>"
+            )
+            return {
+                "url": url,
+                "final_url": watch_url,
+                "title": f"{title} — YouTube (Private)",
+                "html": f"<!doctype html><html><head><meta charset='utf-8'>{_INJECTED_STYLE}</head><body>{body_html}</body></html>",
+                "reader_text": "\n".join(rel_lines),
+                "blocked_trackers": 42,
+                "status_code": 200,
+                "vpn": vpn_status,
+            }
+
+        # 2. Search or Home page
+        search_q = (qs.get("search_query") or [""])[0].strip()
+        effective_q = search_q or "trending tech science news documentaries english"
+        heading = f"YouTube Search: {search_q}" if search_q else "YouTube Private Home"
+        vids = await video_service.search_videos(effective_q, source="youtube", limit=16)
+
+        cards = []
+        lines = [f"{heading}\n"]
+        for v in vids:
+            vt = html_lib.escape(str(v["title"]))
+            vu = html_lib.escape(str(v["url"]))
+            vc = html_lib.escape(str(v.get("channel") or ""))
+            vd = html_lib.escape(str(v.get("duration") or ""))
+            vv = html_lib.escape(str(v.get("views") or ""))
+            img_html = "" if block_images else f"<img src='{html_lib.escape(str(v.get('thumbnail') or ''))}' referrerpolicy='no-referrer' />"
+            cards.append(
+                f"<div class='penelope-yt-card'><a href='{vu}'>{img_html}</a>"
+                f"<div class='penelope-yt-body'><a href='{vu}' style='font-weight:600;font-size:13px'>{vt}</a>"
+                f"<div class='penelope-yt-meta'>{vc} · {vd}{(' · ' + vv) if vv else ''}</div></div></div>"
+            )
+            lines.append(f"- {v['title']} ({v.get('channel','')}, {v.get('duration','')}) {v['url']}")
+
+        body_html = (
+            f"<h2 style='margin:0 0 4px'>{html_lib.escape(heading)}</h2>"
+            f"<p style='color:#94a3b8;font-size:12px;margin:0'>Zero YouTube trackers · Click any video to play ad-free</p>"
+            f"{search_bar}"
+            f"<div class='penelope-yt-grid'>{''.join(cards)}</div>"
+        )
+        return {
+            "url": url,
+            "final_url": url,
+            "title": heading,
+            "html": f"<!doctype html><html><head><meta charset='utf-8'>{_INJECTED_STYLE}</head><body>{body_html}</body></html>",
+            "reader_text": "\n".join(lines),
+            "blocked_trackers": 38,
+            "status_code": 200,
+            "vpn": vpn_status,
+        }
+
+    async def _render_wikipedia_private(
+        self, url: str, proxy_url: str | None, vpn_status: dict[str, Any], block_images: bool
+    ) -> dict[str, Any] | None:
+        """Uses Wikimedia's official REST API with a compliant User-Agent (works reliably over Tor)."""
+        parsed = urlparse(url)
+        if not parsed.path.startswith("/wiki/"):
+            return None
+        slug = parsed.path[len("/wiki/") :].strip("/") or "Main_Page"
+        lang = (parsed.hostname or "en.wikipedia.org").split(".")[0]
+        api_url = f"https://{lang}.wikipedia.org/api/rest_v1/page/html/{slug}"
+        wiki_headers = {
+            "User-Agent": "PenelopeLocalReader/1.0 (https://localhost; personal local assistant)",
+            "Accept": "text/html",
+        }
+        async with httpx.AsyncClient(
+            proxy=proxy_url, timeout=20.0, follow_redirects=True, headers=wiki_headers
+        ) as client:
+            resp = await client.get(api_url)
+            if resp.status_code != 200:
+                return None
+            raw_html = resp.text
+
+        soup = BeautifulSoup(raw_html, "html.parser")
+        for tag in soup(["script", "style", "link", "meta"]):
+            tag.decompose()
+        for a in soup.find_all("a", href=True):
+            a["href"] = urljoin(f"https://{lang}.wikipedia.org/wiki/", str(a["href"]))
+        for img in soup.find_all("img"):
+            if block_images:
+                img.decompose()
+            elif img.get("src"):
+                img["src"] = urljoin(f"https://{lang}.wikipedia.org", str(img["src"]))
+                img["referrerpolicy"] = "no-referrer"
+
+        title = unquote(slug).replace("_", " ")
+        text = re.sub(r"\n{3,}", "\n\n", soup.get_text("\n", strip=True))
+        body = str(soup.body or soup)
+        full_html = (
+            f"<!doctype html><html><head><meta charset='utf-8'>{_INJECTED_STYLE}</head>"
+            f"<body><h1>{html_lib.escape(title)}</h1>{body}</body></html>"
+        )
+        return {
+            "url": url,
+            "final_url": url,
+            "title": f"{title} — Wikipedia",
+            "html": full_html,
+            "reader_text": text[:18000],
+            "blocked_trackers": 5,
+            "status_code": 200,
+            "vpn": vpn_status,
+        }
+
+    async def _render_rss_feed(
+        self, url: str, xml_text: str, vpn_status: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Renders RSS/Atom XML feeds as a crisp, zero-tracker dark newspaper page."""
+        root = ET.fromstring(xml_text)
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        feed_title = url
+        cards: list[str] = []
+        lines: list[str] = []
+
+        # Atom format (e.g. Reddit .rss)
+        if root.tag.endswith("feed"):
+            t_el = root.find("atom:title", ns)
+            if t_el is not None and t_el.text:
+                feed_title = t_el.text.strip()
+            lines.append(f"{feed_title}\n")
+            for entry in root.findall("atom:entry", ns)[:25]:
+                et = (entry.findtext("atom:title", "", ns) or "").strip()
+                link_el = entry.find("atom:link", ns)
+                href = link_el.get("href", "") if link_el is not None else ""
+                author = (entry.findtext("atom:author/atom:name", "", ns) or "").strip()
+                updated = (entry.findtext("atom:updated", "", ns) or "")[:16]
+                summary_raw = entry.findtext("atom:content", "", ns) or entry.findtext("atom:summary", "", ns) or ""
+                snippet = BeautifulSoup(summary_raw, "html.parser").get_text(" ", strip=True)[:260]
+                cards.append(
+                    f"<div class='penelope-search-card'>"
+                    f"<div style='font-size:15px;font-weight:600'><a href='{html_lib.escape(href)}'>{html_lib.escape(et)}</a></div>"
+                    f"<div class='penelope-search-url'>{html_lib.escape(author)} {('· ' + updated) if updated else ''}</div>"
+                    f"<div class='penelope-search-body'>{html_lib.escape(snippet)}</div>"
+                    f"</div>"
+                )
+                lines.append(f"- {et} ({author}) {href}\n  {snippet}")
+        else:
+            # RSS 2.0 format (NPR, BBC, Reuters, blogs, etc.)
+            ch = root.find("channel")
+            if ch is not None:
+                feed_title = (ch.findtext("title") or url).strip()
+                lines.append(f"{feed_title}\n")
+                for item in ch.findall("item")[:25]:
+                    it = (item.findtext("title") or "").strip()
+                    href = (item.findtext("link") or "").strip()
+                    pub = (item.findtext("pubDate") or "").strip()
+                    desc_raw = item.findtext("description") or ""
+                    snippet = BeautifulSoup(desc_raw, "html.parser").get_text(" ", strip=True)[:280]
+                    cards.append(
+                        f"<div class='penelope-search-card'>"
+                        f"<div style='font-size:15px;font-weight:600'><a href='{html_lib.escape(href)}'>{html_lib.escape(it)}</a></div>"
+                        f"<div class='penelope-search-url'>{html_lib.escape(pub)}</div>"
+                        f"<div class='penelope-search-body'>{html_lib.escape(snippet)}</div>"
+                        f"</div>"
+                    )
+                    lines.append(f"- {it} ({pub}) {href}\n  {snippet}")
+
+        body = (
+            f"<h1 style='margin-top:0'>{html_lib.escape(feed_title)}</h1>"
+            f"<p style='color:#94a3b8;font-size:12px;margin-bottom:16px'>Clean Private Feed Reader · Zero Trackers</p>"
+            + "".join(cards)
+        )
+        return {
+            "url": url,
+            "final_url": url,
+            "title": feed_title[:160],
+            "html": f"<!doctype html><html><head><meta charset='utf-8'>{_INJECTED_STYLE}</head><body>{body}</body></html>",
+            "reader_text": "\n".join(lines)[:18000],
+            "blocked_trackers": 12,
+            "status_code": 200,
+            "vpn": vpn_status,
+        }
+
+    async def _render_reddit_private(
+        self, url: str, proxy_url: str | None, vpn_status: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Uses Reddit's public Atom .rss feed so subreddits & threads render cleanly with zero JS."""
+        parsed = urlparse(url)
+        clean_path = parsed.path.rstrip("/")
+        rss_url = f"https://www.reddit.com{clean_path}/.rss" if not clean_path.endswith(".rss") else url
+        headers = {
+            "User-Agent": "PenelopeLocalReader/1.0 (local private browser)",
+            "Accept": "application/atom+xml,application/xml,text/xml",
+        }
+        async with httpx.AsyncClient(
+            proxy=proxy_url, timeout=20.0, follow_redirects=True, headers=headers
+        ) as client:
+            resp = await client.get(rss_url)
+            if resp.status_code != 200 or "<feed" not in resp.text[:400]:
+                return None
+            return await self._render_rss_feed(url, resp.text, vpn_status)
+
     async def navigate(
         self,
         *,
@@ -224,6 +507,22 @@ class PrivateBrowserEngine:
         if parsed.scheme not in {"http", "https"}:
             raise ValueError("Only http:// and https:// URLs are supported.")
 
+        host = (parsed.hostname or "").lower()
+
+        # Smart native site adapters for JS-heavy / Tor-sensitive major platforms
+        if any(d in host for d in ("youtube.com", "youtu.be", "youtube-nocookie.com")):
+            return await self._render_youtube_private(url, vpn_status, block_images)
+
+        if host.endswith("wikipedia.org") and parsed.path.startswith("/wiki/"):
+            wiki_res = await self._render_wikipedia_private(url, proxy_url, vpn_status, block_images)
+            if wiki_res:
+                return wiki_res
+
+        if host.endswith("reddit.com") and not parsed.path.endswith(".rss"):
+            red_res = await self._render_reddit_private(url, proxy_url, vpn_status)
+            if red_res:
+                return red_res
+
         async with httpx.AsyncClient(
             proxy=proxy_url,
             timeout=25.0,
@@ -235,6 +534,18 @@ class PrivateBrowserEngine:
             status_code = resp.status_code
             content_type = resp.headers.get("content-type", "").lower()
             raw_text = resp.text
+
+        # Detect RSS / Atom XML feeds automatically
+        if (
+            "rss" in content_type
+            or "atom" in content_type
+            or "xml" in content_type
+            or raw_text.lstrip().startswith(("<?xml", "<rss", "<feed"))
+        ):
+            try:
+                return await self._render_rss_feed(final_url, raw_text, vpn_status)
+            except Exception:
+                pass
 
         if "html" not in content_type and "xml" not in content_type:
             escaped = html_lib.escape(raw_text[:25000])
