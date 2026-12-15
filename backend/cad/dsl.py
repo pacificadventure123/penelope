@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import atexit
 import io
 import math
 import re
@@ -19,6 +20,7 @@ from backend.cad import brep as _brep
 
 # Prototype cache for identical multi-material wheels (4 identical wheels per vehicle/RC -> O(1) translate)
 _WHEEL_PROTO_CACHE: dict[tuple[float, float, float, int, bool], tuple[mf.Manifold, mf.Manifold]] = {}
+atexit.register(_WHEEL_PROTO_CACHE.clear)
 
 
 def _fast_stl_bytes(mesh: trimesh.Trimesh) -> bytes:
