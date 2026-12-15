@@ -12,6 +12,7 @@ import {
   FileCode2,
   FolderOpen,
   History,
+  Image as ImageIcon,
   Layers,
   PencilRuler,
   Play,
@@ -19,6 +20,7 @@ import {
   RotateCcw,
   Ruler,
   Scale,
+  ScanEye,
   Sliders,
   Sparkles,
   Trash2,
@@ -32,7 +34,9 @@ import type {
   CADKernelStatus,
   CADProject,
   CADTemplate,
+  CADVisualInspection,
   EngineeringMaterial,
+  Gen3DProvider,
   InstalledModel,
 } from '../types'
 import { CadSketcher2D, type SketchExtrudePayload } from './CadSketcher2D'
@@ -86,7 +90,22 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
   const [quality, setQuality] = useState<'draft' | 'standard' | 'ultra'>('standard')
   const [units, setUnits] = useState<'mm' | 'cm' | 'in'>('mm')
 
-  const [viewMode, setViewMode] = useState<'3d' | 'sketch' | 'blueprint' | 'code'>('3d')
+  // Creation Engine: Parametric OpenCASCADE CAD (+ Local Vision Critic) vs Open-Source Generative 3D AI
+  const [creationEngine, setCreationEngine] = useState<'cad' | 'gen3d'>('cad')
+  const [useVisionCritic, setUseVisionCritic] = useState<boolean>(true)
+  const [visualInspection, setVisualInspection] = useState<CADVisualInspection | null>(null)
+  const [inspectingVisual, setInspectingVisual] = useState(false)
+
+  // Open-Source Generative 3D state (Hunyuan3D-2 / TRELLIS / Local GPU + Image-to-3D)
+  const [gen3dProviders, setGen3dProviders] = useState<Gen3DProvider[]>([])
+  const [gen3dProvider, setGen3dProvider] = useState<string>('hunyuan3d_2')
+  const [gen3dCustomUrl, setGen3dCustomUrl] = useState<string>('http://127.0.0.1:7860')
+  const [gen3dTargetMm, setGen3dTargetMm] = useState<number>(150)
+  const [gen3dTexture, setGen3dTexture] = useState<boolean>(true)
+  const [gen3dRefImage, setGen3dRefImage] = useState<File | null>(null)
+  const gen3dImgInputRef = useRef<HTMLInputElement | null>(null)
+
+  const [viewMode, setViewMode] = useState<'3d' | '4view' | 'sketch' | 'blueprint' | 'code'>('3d')
   const [inspectorTab, setInspectorTab] = useState<'params' | 'templates' | 'history' | 'library'>('params')
   const [templateCat, setTemplateCat] = useState<string>('All')
 
@@ -124,6 +143,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
     setParamDraft(nextDraft)
     setHiddenParts([])
     setPartNames(proj.stats.part_names || [])
+    setVisualInspection(proj.visual_inspection || null)
     setViewMode(proj.stats.has_3d ? '3d' : 'blueprint')
     setReloadNonce(Date.now())
   }
@@ -134,6 +154,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
     setParamDraft({})
     setPartNames([])
     setHiddenParts([])
+    setVisualInspection(null)
     setRefineMode(false)
     setViewMode('3d')
     setError(null)
@@ -145,16 +166,18 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
 
   const loadWorkspace = async () => {
     try {
-      const [tpls, projs, ks, mats] = await Promise.all([
+      const [tpls, projs, ks, mats, g3p] = await Promise.all([
         api.listCadTemplates(),
         api.listCadProjects(),
         api.getCadKernelStatus().catch(() => null),
         api.listCadMaterials().catch(() => []),
+        api.listGen3dProviders().catch(() => []),
       ])
       setTemplates(tpls)
       setProjects(projs)
       if (ks) setKernelStatus(ks)
       if (mats.length) setMaterials(mats)
+      if (g3p.length) setGen3dProviders(g3p)
       if (!activeProject && projs.length > 0) {
         const full = await api.getCadProject(projs[0].id)
         syncProjectState(full)
@@ -224,6 +247,38 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
 
   const handleGenerate = async (overridePrompt?: string, forceRefine?: boolean) => {
     const q = (overridePrompt ?? prompt).trim()
+
+    if (creationEngine === 'gen3d' && !forceRefine) {
+      if (!q && !gen3dRefImage) return
+      clearWorkspace(true)
+      setGenerating(true)
+      setError(null)
+      setNotice(null)
+      try {
+        const built = await api.generateGen3dMesh({
+          prompt: q,
+          provider: gen3dProvider,
+          custom_url: gen3dCustomUrl,
+          target_length_mm: gen3dTargetMm,
+          with_texture: gen3dTexture,
+          image: gen3dRefImage,
+        })
+        syncProjectState(built)
+        setPrompt('')
+        setGen3dRefImage(null)
+        if (gen3dImgInputRef.current) gen3dImgInputRef.current.value = ''
+        setNotice(
+          `Sculpted "${built.title}" via ${built.model_used} (${built.stats.triangles.toLocaleString()} tris, ${fmtDim(built.stats.width_mm, units)}×${fmtDim(built.stats.depth_mm, units)}×${fmtDim(built.stats.height_mm, units)} ${units}).`,
+        )
+        setProjects(await api.listCadProjects())
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Generative 3D failed')
+      } finally {
+        setGenerating(false)
+      }
+      return
+    }
+
     if (!q) return
     const isRefine =
       (forceRefine ?? refineMode) && Boolean(activeProject && editorCode.trim())
@@ -246,14 +301,19 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
         model_key: selectedModel,
         design_mode: designMode,
         quality,
+        use_vision_critic: useVisionCritic,
       })
       syncProjectState(built)
       setPrompt('')
       setRawPromptBackup(null)
+      const visNote = built.visual_inspection?.available
+        ? ` · Vision QA ${built.visual_inspection.visual_score}/100${built.visual_inspection.auto_repaired ? ' (auto-fixed)' : ''}`
+        : ''
       setNotice(
         `${isRefine ? 'Refined' : 'Designed'} "${built.title}" locally (${built.model_used})` +
           (built.generation_ms ? ` in ${(built.generation_ms / 1000).toFixed(1)}s` : '') +
           (built.auto_healed ? ' · critic auto-refined' : '') +
+          visNote +
           '.',
       )
       setProjects(await api.listCadProjects())
@@ -261,6 +321,33 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
       setError(err instanceof Error ? err.message : 'CAD generation failed')
     } finally {
       setGenerating(false)
+    }
+  }
+
+  const handleVisualInspect = async (autoFix: boolean) => {
+    if (!activeProject) return
+    setInspectingVisual(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await api.visualInspectCad(activeProject.id, autoFix)
+      setVisualInspection(res.inspection)
+      if (res.repaired && res.project) {
+        syncProjectState(res.project)
+        setVisualInspection({ ...res.inspection, auto_repaired: true })
+        setNotice(
+          `Local Vision Critic (${res.inspection.model_used}) scored ${res.inspection.visual_score}/100 and auto-repaired the 3D model!`,
+        )
+        setProjects(await api.listCadProjects())
+      } else {
+        setNotice(
+          `Visual QA (${res.inspection.model_used || 'gemma-4-12b'}): ${res.inspection.visual_score}/100 — ${res.inspection.summary}`,
+        )
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Visual inspection failed')
+    } finally {
+      setInspectingVisual(false)
     }
   }
 
@@ -439,7 +526,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
             <input
               ref={importInputRef}
               type="file"
-              accept=".step,.stp,.stl,.obj"
+              accept=".step,.stp,.stl,.obj,.glb,.gltf"
               className="hidden"
               onChange={(e) => handleImportCadFile(e.target.files?.[0] || null)}
             />
@@ -447,11 +534,11 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
               type="button"
               disabled={importingFile}
               onClick={() => importInputRef.current?.click()}
-              title="Import external .STEP, .STP, .STL, or .OBJ CAD file"
+              title="Import external .STEP, .STP, .STL, .OBJ, or .GLB 3D CAD file"
               className="flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
             >
               <Upload className="h-3 w-3" />
-              {importingFile ? 'Importing...' : 'Import STEP/STL'}
+              {importingFile ? 'Importing...' : 'Import 3D'}
             </button>
             <select
               value={designMode}
@@ -513,8 +600,127 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
       {/* Main Scrollable Workspace */}
       <div className="flex-1 overflow-y-auto px-4 py-3">
         <div className="mx-auto max-w-[1440px] space-y-3">
-          {/* Compact Prompt + 1-Click AI Refinement Bar */}
+          {/* Compact Prompt + Engine Switch (Parametric CAD + Vision QA | Open-Source AI Sculpt 3D) */}
           <section className="rounded-xl border border-white/10 bg-[#111625] p-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center rounded-lg border border-white/10 bg-[#0b0f1b] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCreationEngine('cad')}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition ${
+                    creationEngine === 'cad'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Box className="h-3.5 w-3.5" />
+                  Parametric CAD (Local OpenCASCADE)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreationEngine('gen3d')
+                    setRefineMode(false)
+                  }}
+                  className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition ${
+                    creationEngine === 'gen3d'
+                      ? 'bg-fuchsia-500 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  AI Sculpt 3D (Hunyuan3D-2 / TRELLIS)
+                </button>
+              </div>
+
+              {creationEngine === 'cad' ? (
+                <label
+                  className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-[#0c111e] px-2.5 py-1 text-[10.5px] text-slate-300"
+                  title="Automatically renders a 4-view 3D contact sheet and asks local gemma-4-12b Vision to inspect & fix spatial bugs"
+                >
+                  <input
+                    type="checkbox"
+                    checked={useVisionCritic}
+                    onChange={(e) => setUseVisionCritic(e.target.checked)}
+                    className="accent-cyan-400"
+                  />
+                  <ScanEye className="h-3.5 w-3.5 text-cyan-400" />
+                  <span>Local Vision QA (gemma-4-12b)</span>
+                </label>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 text-[10.5px]">
+                  <select
+                    value={gen3dProvider}
+                    onChange={(e) => setGen3dProvider(e.target.value)}
+                    className="rounded-lg border border-white/12 bg-[#0c111e] px-2 py-1 text-slate-100 outline-none"
+                  >
+                    {(gen3dProviders.length > 0
+                      ? gen3dProviders
+                      : [
+                          { id: 'hunyuan3d_2', name: 'Hunyuan3D-2 (Tencent Open-Source)' },
+                          { id: 'trellis', name: 'TRELLIS (Microsoft MIT Image-to-3D)' },
+                          { id: 'custom_local', name: 'Local / Colab GPU Server (Gradio URL)' },
+                        ]
+                    ).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  {gen3dProvider === 'custom_local' && (
+                    <input
+                      type="text"
+                      value={gen3dCustomUrl}
+                      onChange={(e) => setGen3dCustomUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:7860"
+                      className="w-44 rounded-lg border border-white/12 bg-[#0c111e] px-2 py-1 font-mono text-[10.5px] text-cyan-200 outline-none"
+                    />
+                  )}
+                  <label className="flex items-center gap-1 text-slate-400">
+                    <span>Size:</span>
+                    <input
+                      type="number"
+                      min={20}
+                      max={250}
+                      step={10}
+                      value={gen3dTargetMm}
+                      onChange={(e) => setGen3dTargetMm(Math.max(20, Number(e.target.value) || 150))}
+                      className="w-14 rounded border border-white/12 bg-[#0c111e] px-1.5 py-0.5 text-right font-mono text-cyan-200 outline-none"
+                    />
+                    <span>mm</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1 text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={gen3dTexture}
+                      onChange={(e) => setGen3dTexture(e.target.checked)}
+                      className="accent-fuchsia-400"
+                    />
+                    <span>PBR Texture</span>
+                  </label>
+                  <input
+                    ref={gen3dImgInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => setGen3dRefImage(e.target.files?.[0] || null)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => gen3dImgInputRef.current?.click()}
+                    className={`flex items-center gap-1 rounded-lg border px-2 py-1 font-semibold transition ${
+                      gen3dRefImage
+                        ? 'border-fuchsia-400/50 bg-fuchsia-500/20 text-fuchsia-200'
+                        : 'border-white/12 bg-[#0c111e] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <ImageIcon className="h-3 w-3" />
+                    {gen3dRefImage ? gen3dRefImage.name.slice(0, 16) : 'Photo → 3D'}
+                  </button>
+                </div>
+              )}
+            </div>
+
             <form
               onSubmit={(e) => {
                 e.preventDefault()
@@ -539,19 +745,21 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault()
-                      if (prompt.trim() && !generating && !enhancing) handleGenerate()
+                      if ((prompt.trim() || gen3dRefImage) && !generating && !enhancing) handleGenerate()
                     }
                   }}
                   placeholder={
-                    refineMode && activeProject
-                      ? `Refine "${activeProject.title}" (e.g. "Make wheels 20% larger and add roof scoop")...`
-                      : 'Describe any 3D CAD model or 2D drawing in plain English — click Enhance to auto-convert into a CAD spec...'
+                    creationEngine === 'gen3d'
+                      ? 'Describe ANY organic or complex 3D object (e.g. "detailed vintage steam train", "dragon", "cyberpunk helmet") or upload a Photo → 3D...'
+                      : refineMode && activeProject
+                        ? `Refine "${activeProject.title}" (e.g. "Make wheels 20% larger and add roof scoop")...`
+                        : 'Describe any 3D CAD model or 2D drawing in plain English — click Enhance to auto-convert into a CAD spec...'
                   }
                   className="w-full resize-none rounded-lg border border-white/12 bg-[#0b0f1b] py-2 pl-8 pr-3 text-xs leading-relaxed text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-400/60"
                 />
               </div>
 
-              {rawPromptBackup && (
+              {creationEngine === 'cad' && rawPromptBackup && (
                 <button
                   type="button"
                   disabled={generating || enhancing}
@@ -567,54 +775,58 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                 </button>
               )}
 
-              <button
-                type="button"
-                disabled={generating || enhancing || !prompt.trim()}
-                onClick={handleEnhancePrompt}
-                title="Convert casual plain-English description into a precision CAD Studio engineering specification (100% local)"
-                className="flex items-center gap-1.5 rounded-lg border border-violet-400/45 bg-violet-500/18 px-3 py-2 text-xs font-bold text-violet-200 transition hover:border-violet-300/70 hover:bg-violet-500/28 disabled:opacity-45"
-              >
-                <Wand2 className={`h-3.5 w-3.5 ${enhancing ? 'animate-spin' : ''}`} />
-                {enhancing ? 'Enhancing...' : 'Enhance'}
-              </button>
-
-              <div className="flex items-center rounded-lg border border-white/10 bg-[#0b0f1b] p-0.5 text-xs">
+              {creationEngine === 'cad' && (
                 <button
                   type="button"
-                  disabled={generating || enhancing}
-                  onClick={() => {
-                    if (activeProject) {
-                      clearWorkspace(true)
-                      setNotice('Viewport cleared — ready for a brand-new CAD design.')
-                    } else {
-                      setRefineMode(false)
-                    }
-                  }}
-                  title="Start a brand-new model (clears the current screen)"
-                  className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
-                    !refineMode
-                      ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/40'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
+                  disabled={generating || enhancing || !prompt.trim()}
+                  onClick={handleEnhancePrompt}
+                  title="Convert casual plain-English description into a precision CAD Studio engineering specification (100% local)"
+                  className="flex items-center gap-1.5 rounded-lg border border-violet-400/45 bg-violet-500/18 px-3 py-2 text-xs font-bold text-violet-200 transition hover:border-violet-300/70 hover:bg-violet-500/28 disabled:opacity-45"
                 >
-                  New Model
+                  <Wand2 className={`h-3.5 w-3.5 ${enhancing ? 'animate-spin' : ''}`} />
+                  {enhancing ? 'Enhancing...' : 'Enhance'}
                 </button>
-                {activeProject && (
+              )}
+
+              {creationEngine === 'cad' && (
+                <div className="flex items-center rounded-lg border border-white/10 bg-[#0b0f1b] p-0.5 text-xs">
                   <button
                     type="button"
                     disabled={generating || enhancing}
-                    onClick={() => setRefineMode(true)}
-                    title="Modify the currently displayed model in place"
+                    onClick={() => {
+                      if (activeProject) {
+                        clearWorkspace(true)
+                        setNotice('Viewport cleared — ready for a brand-new CAD design.')
+                      } else {
+                        setRefineMode(false)
+                      }
+                    }}
+                    title="Start a brand-new model (clears the current screen)"
                     className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
-                      refineMode
-                        ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/50'
+                      !refineMode
+                        ? 'bg-cyan-500/25 text-cyan-200 ring-1 ring-cyan-400/40'
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    Refine Model
+                    New Model
                   </button>
-                )}
-              </div>
+                  {activeProject && (
+                    <button
+                      type="button"
+                      disabled={generating || enhancing}
+                      onClick={() => setRefineMode(true)}
+                      title="Modify the currently displayed model in place"
+                      className={`rounded-md px-2.5 py-1.5 font-semibold transition ${
+                        refineMode
+                          ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/50'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Refine Model
+                    </button>
+                  )}
+                </div>
+              )}
 
               {activeProject && (
                 <button
@@ -634,15 +846,27 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
 
               <button
                 type="submit"
-                disabled={generating || enhancing || !prompt.trim()}
-                className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-indigo-500 px-4 py-2 text-xs font-bold text-white shadow shadow-cyan-500/20 transition hover:from-cyan-400 hover:to-indigo-400 disabled:opacity-45"
+                disabled={
+                  generating ||
+                  enhancing ||
+                  (creationEngine === 'gen3d' ? !prompt.trim() && !gen3dRefImage : !prompt.trim())
+                }
+                className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold text-white shadow transition disabled:opacity-45 ${
+                  creationEngine === 'gen3d'
+                    ? 'bg-gradient-to-r from-fuchsia-500 to-indigo-500 shadow-fuchsia-500/20 hover:from-fuchsia-400 hover:to-indigo-400'
+                    : 'bg-gradient-to-r from-cyan-500 to-indigo-500 shadow-cyan-500/20 hover:from-cyan-400 hover:to-indigo-400'
+                }`}
               >
                 <Sparkles className={`h-3.5 w-3.5 ${generating ? 'animate-spin' : ''}`} />
                 {generating
-                  ? 'Designing...'
-                  : refineMode && activeProject
-                    ? 'Refine CAD'
-                    : 'Generate CAD'}
+                  ? creationEngine === 'gen3d'
+                    ? 'Sculpting 3D...'
+                    : 'Designing...'
+                  : creationEngine === 'gen3d'
+                    ? 'Sculpt 3D Mesh'
+                    : refineMode && activeProject
+                      ? 'Refine CAD'
+                      : 'Generate CAD'}
               </button>
             </form>
 
@@ -725,18 +949,32 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
 
                     <div className="flex items-center rounded-lg border border-white/10 bg-[#0b0f1b] p-0.5 text-[11px]">
                       {activeProject.stats.has_3d && (
-                        <button
-                          type="button"
-                          onClick={() => setViewMode('3d')}
-                          className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
-                            viewMode === '3d'
-                              ? 'bg-cyan-500 text-slate-950'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          <Box className="h-3.5 w-3.5" />
-                          3D Model
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('3d')}
+                            className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                              viewMode === '3d'
+                                ? 'bg-cyan-500 text-slate-950'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            <Box className="h-3.5 w-3.5" />
+                            3D Model
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setViewMode('4view')}
+                            className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition ${
+                              viewMode === '4view'
+                                ? 'bg-cyan-500 text-slate-950'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            <ScanEye className="h-3.5 w-3.5" />
+                            4-View QA
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -854,6 +1092,66 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                         if (detected.length > 0) setPartNames(detected)
                       }}
                     />
+                  ) : viewMode === '4view' && activeProject.stats.has_3d ? (
+                    <div className="flex flex-col gap-2 rounded-xl border border-cyan-500/25 bg-[#080d19] p-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-2">
+                          <ScanEye className="h-4 w-4 text-cyan-400" />
+                          <span className="font-bold text-slate-100">
+                            4-Angle Engineering Render &amp; Local Vision QA
+                          </span>
+                          {visualInspection?.available && (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                visualInspection.visual_score >= 78
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : 'bg-amber-500/20 text-amber-200'
+                              }`}
+                            >
+                              {visualInspection.visual_score}/100
+                              {visualInspection.auto_repaired ? ' · Auto-Fixed' : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={inspectingVisual || generating}
+                            onClick={() => handleVisualInspect(false)}
+                            className="rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-2.5 py-1 text-[10.5px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-45"
+                          >
+                            {inspectingVisual ? 'Inspecting...' : 'Inspect (gemma-4-12b)'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={inspectingVisual || generating}
+                            onClick={() => handleVisualInspect(true)}
+                            className="rounded-lg bg-amber-500 px-2.5 py-1 text-[10.5px] font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-45"
+                          >
+                            {inspectingVisual ? 'Fixing...' : 'Inspect & Auto-Fix'}
+                          </button>
+                        </div>
+                      </div>
+                      <img
+                        src={`/api/cad/projects/${encodeURIComponent(activeProject.id)}/render-4view?t=${reloadNonce}`}
+                        alt="4-View CAD Engineering Render"
+                        className="h-[395px] w-full rounded-lg border border-white/10 bg-[#050912] object-contain"
+                      />
+                      {visualInspection?.available && (
+                        <div className="rounded-lg border border-white/10 bg-[#0d1324] px-3 py-2 text-[11px] text-slate-300">
+                          <div className="font-semibold text-slate-100">
+                            Verdict ({visualInspection.model_used}): {visualInspection.summary}
+                          </div>
+                          {visualInspection.defects.length > 0 && (
+                            <ul className="mt-1 list-disc pl-4 text-[10.5px] text-amber-200">
+                              {visualInspection.defects.map((d, i) => (
+                                <li key={i}>{d}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   ) : generating ? (
                 <div className="flex min-h-[475px] flex-col items-center justify-center gap-3 rounded-xl border border-cyan-500/20 bg-[#070b14] text-center">
                   <Box className="h-10 w-10 animate-spin text-cyan-400" />

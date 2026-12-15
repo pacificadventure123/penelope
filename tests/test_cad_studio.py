@@ -182,3 +182,36 @@ def test_sculpt_vehicle_styles_are_single_solid_watertight_and_multimaterial() -
         assert art.stats["connected_components"] == 1, f"{st} has {art.stats['connected_components']} components"
         assert art.stats["material_parts"] >= 5, f"{st} missing PBR materials"
         assert art.stats["has_step"] is True
+
+
+def test_sculpt_train_and_aircraft_plus_4view_render_and_gen3d_guardrail() -> None:
+    import asyncio
+    from backend.cad.gen3d import generate_open_source_3d_mesh, list_gen3d_providers
+    from backend.cad.vision_critic import render_4view_contact_sheet
+
+    for st in ("steam", "diesel", "bullet"):
+        art = execute_cad_script(f'cad.set_title("Train {st}")\ncad.sculpt_train(style="{st}", cars=1)\n')
+        assert art.stats["watertight"] is True, f"train {st} not watertight"
+        assert art.stats["connected_components"] == 1, f"train {st} has {art.stats['connected_components']} comps"
+        assert art.stats["material_parts"] >= 4
+
+    jet = execute_cad_script('cad.set_title("Jet")\ncad.sculpt_aircraft(style="stealth_jet")\n')
+    assert jet.stats["watertight"] is True
+    assert jet.stats["connected_components"] == 1
+
+    # Verify fast pure-NumPy/PIL 4-view PBR contact sheet PNG renderer
+    png = render_4view_contact_sheet(jet.glb_bytes, jet.stl_bytes, title="Jet", dims_str="165x120x34mm")
+    assert png is not None and png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 4000
+
+    # Verify Generative 3D provider list & strict Offline privacy guardrail
+    provs = list_gen3d_providers()
+    assert any(p["id"] == "hunyuan3d_2" for p in provs)
+    assert any(p["id"] == "custom_local" for p in provs)
+    with pytest.raises(ValueError, match="Online Web Access"):
+        asyncio.run(
+            generate_open_source_3d_mesh(
+                provider_id="hunyuan3d_2",
+                prompt="vintage steam train",
+                web_access_enabled=False,
+            )
+        )

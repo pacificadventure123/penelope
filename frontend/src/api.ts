@@ -6,9 +6,11 @@ import type {
   CADKernelStatus,
   CADProject,
   CADTemplate,
+  CADVisualInspection,
   ChatMessage,
   Conversation,
   EngineeringMaterial,
+  Gen3DProvider,
   GoogleStatus,
   KBSearchResult,
   KBSource,
@@ -570,11 +572,53 @@ export const api = {
     model_key?: string
     design_mode?: '3d_solid' | '3d_print' | '2d_drawing'
     quality?: 'draft' | 'standard' | 'ultra'
+    use_vision_critic?: boolean
   }) =>
     jsonFetch<CADProject>('/api/cad/generate', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  visualInspectCad: (projectId: string, auto_fix = false) =>
+    jsonFetch<{
+      inspection: CADVisualInspection
+      project: CADProject
+      repaired: boolean
+    }>(`/api/cad/projects/${encodeURIComponent(projectId)}/visual-inspect`, {
+      method: 'POST',
+      body: JSON.stringify({ auto_fix }),
+    }),
+
+  listGen3dProviders: () => jsonFetch<Gen3DProvider[]>('/api/cad/gen3d/providers'),
+
+  generateGen3dMesh: async (payload: {
+    prompt: string
+    provider: string
+    custom_url?: string
+    target_length_mm?: number
+    with_texture?: boolean
+    image?: File | null
+  }): Promise<CADProject> => {
+    const form = new FormData()
+    form.append('prompt', payload.prompt || '')
+    form.append('provider', payload.provider || 'hunyuan3d_2')
+    form.append('custom_url', payload.custom_url || '')
+    form.append('target_length_mm', String(payload.target_length_mm || 150))
+    form.append('with_texture', payload.with_texture === false ? 'false' : 'true')
+    if (payload.image) form.append('image', payload.image)
+    const resp = await fetch('/api/cad/gen3d/generate', { method: 'POST', body: form })
+    if (!resp.ok) {
+      let detail = `Generative 3D failed (${resp.status})`
+      try {
+        const d = await resp.json()
+        detail = d.detail || detail
+      } catch {
+        // ignore
+      }
+      throw new Error(detail)
+    }
+    return resp.json() as Promise<CADProject>
+  },
 
   runCadCode: (payload: {
     code: string

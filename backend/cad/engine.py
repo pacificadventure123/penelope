@@ -14,6 +14,8 @@ import httpx
 
 from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
 from backend.cad import brep as _brep
+from backend.cad import gen3d as _gen3d
+from backend.cad.vision_critic import inspect_cad_visually, render_4view_contact_sheet
 from backend.cad.dsl import (
     CAD_MATERIALS,
     ENGINEERING_MATERIALS,
@@ -69,6 +71,52 @@ cad.sculpt_vehicle(
     headlight_style="bar",
     taillight_style="bar",
     paint_material="paint",
+)
+""",
+    },
+    "classic_train": {
+        "title": "Steam Locomotive & Passenger Train",
+        "category": "Vehicles",
+        "prompt": "Design a classic steam locomotive train with pressurized boiler, flared smokestack, brass steam domes, front cowcatcher, engineer cab with arched roof, flanged steel rail wheels, and a coupled passenger coach.",
+        "code": """# Parametric Steam Locomotive & Coupled Passenger Coach (mm)
+cad.set_title("Steam Locomotive & Passenger Train")
+
+loco_length = 110.0  # Locomotive length (mm)
+train_width = 34.0   # Body width (mm)
+train_height = 44.0  # Overall height to smokestack/roof (mm)
+cars = 1             # Number of coupled passenger coaches (0-2)
+car_length = 82.0    # Passenger coach length (mm)
+wheel_r = 6.5        # Flanged steel rail wheel radius (mm)
+
+cad.sculpt_train(
+    style="steam",
+    loco_length=loco_length,
+    width=train_width,
+    height=train_height,
+    cars=cars,
+    car_length=car_length,
+    wheel_r=wheel_r,
+    paint_material="paint",
+)
+""",
+    },
+    "stealth_jet": {
+        "title": "Futuristic Stealth Fighter Jet (165mm)",
+        "category": "Vehicles",
+        "prompt": "Design a 165mm 5th-generation stealth fighter jet with swept delta wings, twin canted V-tail fins, tinted bubble cockpit canopy, dual glowing afterburners, and a desktop display stand.",
+        "code": """# Parametric Futuristic Stealth Fighter Jet (mm)
+cad.set_title("Futuristic Stealth Fighter Jet")
+
+jet_length = 165.0   # Fuselage length (mm)
+wingspan = 122.0     # Swept delta wingspan (mm)
+jet_height = 34.0    # Fuselage & tail height (mm)
+
+cad.sculpt_aircraft(
+    style="stealth_jet",
+    length=jet_length,
+    wingspan=wingspan,
+    height=jet_height,
+    paint_material="carbon",
 )
 """,
     },
@@ -397,10 +445,15 @@ Available API:
   - `cad.torus(major_r, minor_r)`
   - `cad.extrude_polygon([(x1,y1), (x2,y2), ...], height, center=False)`
   - `cad.gear(teeth=20, module=2.0, thickness=8.0, bore_r=4.0)`
-- Automotive / Concept Vehicle Showroom Builder (USE THIS BY DEFAULT for ANY car, hypercar, sports car, supercar, concept car, cybertruck, SUV, F1/Le Mans racer, or hovercar!):
-  - `cad.sculpt_vehicle(style="hypercar"|"sports"|"cyber_suv"|"formula"|"hovercar", length=160.0, width=72.0, height=40.0, ride_height=6.5, wheel_r=13.5, wheel_w=10.5, spokes=7, wing_style="swan_neck"|"gt"|"ducktail"|"none", wing_height=7.5, dorsal_fin=True, roof_scoop=False, diffuser_fins=4, side_intakes=True, headlight_style="bar"|"twin", taillight_style="bar"|"twin", hover_pods=False, paint_material="paint")`
-  - This creates a 100% single connected watertight multi-material showroom assembly (Catmull-Rom lofted fuselage with flared wheel arches, flush jet-fighter glass canopy, tucked carbon front splitter/side skirts/multi-fin rear diffuser, real swan-neck airfoil wing, twin chrome exhausts, flush LED headlights/taillights, and 4 deep-dish spoked wheels or hover pods resting flat on z=0).
-  - ALWAYS expose top-level parametric variables (e.g. `car_length`, `car_width`, `car_height`, `wheel_r`, `wing_height`) and pass them into `cad.sculpt_vehicle(...)`! You may also add extra custom sculpted features (louvers, twin vents, lightbars, custom scoops) anchored deeply (>=3mm) into the body coordinates. NEVER build oversized floor-pan slabs (`car_length*1.2`) or unrotated vertical cylinders as wings/headlights!
+- Automotive, Rail & Aircraft Showroom Builders (USE THESE BY DEFAULT — they are 100% COMPLETE self-contained assemblies!):
+  - **Cars / Hypercars / Sports Cars / SUVs / Hovercars:**
+    `cad.sculpt_vehicle(style="hypercar"|"sports"|"cyber_suv"|"formula"|"hovercar", length=160.0, width=72.0, height=40.0, ride_height=6.5, wheel_r=13.5, wheel_w=10.5, spokes=7, wing_style="swan_neck"|"gt"|"ducktail"|"none", wing_height=7.5, dorsal_fin=True, roof_scoop=False, diffuser_fins=4, side_intakes=True, headlight_style="bar"|"twin", taillight_style="bar"|"twin", hover_pods=False, paint_material="paint")`
+  - **Trains / Locomotives / Bullet Trains / Subways:**
+    `cad.sculpt_train(style="steam"|"diesel"|"bullet", loco_length=110.0, width=34.0, height=44.0, cars=1, car_length=82.0, wheel_r=6.5, paint_material="paint")`
+    *(Builds complete pressurized boiler/cab/cowcatcher/smokestack OR streamlined diesel OR aerodynamic bullet train + flanged steel rail wheels resting on z=0 + coupled arched-roof passenger cars with side windows!)*
+  - **Fighter Jets / Aircraft / Spaceships / Airliners:**
+    `cad.sculpt_aircraft(style="stealth_jet"|"spaceship"|"airliner", length=165.0, wingspan=120.0, height=34.0, paint_material="carbon")`
+  - ALWAYS expose 4-7 top-level parametric variables and pass them into `cad.sculpt_vehicle(...)`, `cad.sculpt_train(...)`, or `cad.sculpt_aircraft(...)`, and NEVER add duplicate manual wheels/boxes/wings on top!
 - True OpenCASCADE B-Rep Engineering Operations (Fusion 360 Class — exported directly to ISO-10303 `.STEP`!):
   - `cad.fillet(solid, radius=2.0, axis=None)` — true NURBS edge filleting (`axis="x"|"y"|"z"` or all edges).
   - `cad.chamfer(solid, length=1.5, axis=None)` — true NURBS edge chamfering.
@@ -446,10 +499,13 @@ CRITICAL ENGINEERING RULES:
      )
      ```
    - For hovercars/flying cars, set `style="hovercar"` (or `hover_pods=True`). For cybertrucks/SUVs, set `style="cyber_suv"`. For F1/LMP1 racers, set `style="formula"`. For classic GT coupes, set `style="sports"`.
-3. FOR NON-VEHICLE MECHANICAL / CNC / MAKER PARTS (brackets, gears, enclosures, flanges, stands, knobs, housings, tools):
+   - For ANY train / locomotive / bullet train / subway, call `cad.sculpt_train(style="steam"|"diesel"|"bullet", ...)` ONCE! For ANY fighter jet / airplane / spaceship, call `cad.sculpt_aircraft(style="stealth_jet"|"spaceship"|"airliner", ...)` ONCE!
+3. FOR ALL OTHER CUSTOM 3D OBJECTS & MECHANICAL / CNC / MAKER PARTS (brackets, gears, enclosures, flanges, stands, furniture, lamps, tools, robots, etc.):
+   - COORDINATE SYSTEM DISCIPLINE: `+X` = front/length, `±Y` = left/right width, `+Z` = UP (bottom rests at `z = 0`).
+   - Any rolling wheel or horizontal cylinder along the Y axle MUST be rotated `.rotate(90, 0, 0)` and positioned at the BOTTOM (`z = wheel_r`), NEVER vertical on top of a roof! Side windows/openings cut through `±Y`, NOT through the top roof!
    - Use real OpenCASCADE B-Rep primitives & ops (`cad.box`, `cad.cylinder`, `cad.extrude_polygon`, `cad.revolve`, `cad.fillet`, `cad.chamfer`, `cad.shell`, `cad.counterbore_hole`, `cad.linear_pattern`, `cad.circular_pattern`) so they export crisp ISO-10303 `.STEP` NURBS files!
    - EVERY part must overlap cleanly into ONE single watertight connected solid (`connected_components == 1`, zero floating parts).
-   - Register parts with `cad.part(solid, material=...)` (e.g. `"alloy"`, `"carbon"`, `"chrome"`, `"paint_blue"`). Do NOT also call `cad.set_result(...)` when using `cad.part(...)`.
+   - Register parts with `cad.part(solid, material=...)` (e.g. `"alloy"`, `"carbon"`, `"chrome"`, `"paint_blue"`, `"glass"`). Do NOT also call `cad.set_result(...)` when using `cad.part(...)`.
 4. Return ONLY raw Python code (no explanation outside code; NEVER write `import` statements).
 """
 
@@ -822,6 +878,21 @@ class CADStudioEngine:
         elif (pdir / "model.step").exists():
             (pdir / "model.step").unlink()
 
+        # Render fast 4-view PBR contact sheet for Vision-in-the-Loop inspection & UI preview
+        if artifact.stl_bytes or artifact.glb_bytes:
+            try:
+                dims_s = f"{artifact.stats.get('width_mm', 0)} x {artifact.stats.get('depth_mm', 0)} x {artifact.stats.get('height_mm', 0)} mm"
+                png4 = render_4view_contact_sheet(
+                    artifact.glb_bytes,
+                    artifact.stl_bytes,
+                    title=artifact.title,
+                    dims_str=dims_s,
+                )
+                if png4:
+                    (pdir / "render_4view.png").write_bytes(png4)
+            except Exception:
+                pass
+
         # Append version snapshot to project history.json (up to 15 versions for instant undo)
         hist_f = pdir / "history.json"
         history: list[dict[str, Any]] = []
@@ -912,15 +983,86 @@ class CADStudioEngine:
             fallback_title="Restored CAD Model",
         )
 
-    def _import_sync(self, raw_bytes: bytes, filename: str) -> dict[str, Any]:
-        mesh, brep_shape = _brep.import_cad_bytes(raw_bytes, filename)
-        bmin = mesh.bounds[0]
-        cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
-        cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
-        shift = _np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64)
-        mesh.apply_translation(shift)
+    def get_render_4view_bytes(self, project_id: str) -> bytes:
+        pdir = self._project_dir(project_id)
+        f = pdir / "render_4view.png"
+        if f.exists():
+            return f.read_bytes()
+        # Generate on demand for older projects
+        glb_b = (pdir / "model.glb").read_bytes() if (pdir / "model.glb").exists() else None
+        stl_b = (pdir / "model.stl").read_bytes() if (pdir / "model.stl").exists() else None
+        meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8")) if (pdir / "meta.json").exists() else {}
+        st = meta.get("stats") or {}
+        dims_s = f"{st.get('width_mm', 0)} x {st.get('depth_mm', 0)} x {st.get('height_mm', 0)} mm"
+        png = render_4view_contact_sheet(glb_b, stl_b, title=str(meta.get("title") or project_id), dims_str=dims_s)
+        if not png:
+            raise FileNotFoundError("No 3D geometry available to render 4-view inspection image.")
+        f.write_bytes(png)
+        return png
 
-        title = Path(filename).stem.replace("_", " ").replace("-", " ").strip()[:60] or "Imported CAD Model"
+    def _import_sync(
+        self,
+        raw_bytes: bytes,
+        filename: str,
+        *,
+        target_length_mm: float = 0.0,
+        title_override: str = "",
+        prompt_override: str = "",
+        model_used_override: str = "cad-file-import",
+    ) -> dict[str, Any]:
+        ext = Path(filename).suffix.lower()
+        preserved_glb: bytes | None = None
+        brep_shape: Any | None = None
+
+        if ext in {".glb", ".gltf"}:
+            loaded = _trimesh.load(_io.BytesIO(raw_bytes), file_type=ext.lstrip("."))
+            if isinstance(loaded, _trimesh.Scene):
+                # Convert Y-up glTF (standard from Hunyuan3D / TRELLIS) to Z-up CAD coordinates cleanly
+                rot_x90 = _trimesh.transformations.rotation_matrix(math.radians(90.0), [1, 0, 0])
+                loaded.apply_transform(rot_x90)
+                mesh = loaded.dump(concatenate=True)
+                if not isinstance(mesh, _trimesh.Trimesh) or len(mesh.faces) == 0:
+                    raise ValueError("Uploaded GLB/GLTF contains no triangle geometry.")
+                cur_ext = mesh.bounds[1] - mesh.bounds[0]
+                max_dim = float(max(cur_ext[0], cur_ext[1], cur_ext[2], 1e-4))
+                scale_f = (float(target_length_mm) / max_dim) if target_length_mm > 1.0 else (140.0 / max_dim if max_dim < 5.0 else 1.0)
+                if abs(scale_f - 1.0) > 1e-4:
+                    loaded.apply_scale(scale_f)
+                    mesh.apply_scale(scale_f)
+                bmin = mesh.bounds[0]
+                cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
+                cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
+                shift = _np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64)
+                loaded.apply_translation(shift)
+                mesh.apply_translation(shift)
+                preserved_glb = bytes(loaded.export(file_type="glb"))
+            else:
+                mesh = loaded
+                rot_x90 = _trimesh.transformations.rotation_matrix(math.radians(90.0), [1, 0, 0])
+                mesh.apply_transform(rot_x90)
+                cur_ext = mesh.bounds[1] - mesh.bounds[0]
+                max_dim = float(max(cur_ext[0], cur_ext[1], cur_ext[2], 1e-4))
+                scale_f = (float(target_length_mm) / max_dim) if target_length_mm > 1.0 else (140.0 / max_dim if max_dim < 5.0 else 1.0)
+                if abs(scale_f - 1.0) > 1e-4:
+                    mesh.apply_scale(scale_f)
+                bmin = mesh.bounds[0]
+                cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
+                cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
+                shift = _np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64)
+                mesh.apply_translation(shift)
+        else:
+            mesh, brep_shape = _brep.import_cad_bytes(raw_bytes, filename)
+            if target_length_mm > 1.0:
+                cur_ext = mesh.bounds[1] - mesh.bounds[0]
+                max_dim = float(max(cur_ext[0], cur_ext[1], cur_ext[2], 1e-4))
+                mesh.apply_scale(float(target_length_mm) / max_dim)
+            bmin = mesh.bounds[0]
+            cx = (mesh.bounds[0][0] + mesh.bounds[1][0]) / 2.0
+            cy = (mesh.bounds[0][1] + mesh.bounds[1][1]) / 2.0
+            shift = _np.array([-cx, -cy, -float(bmin[2])], dtype=_np.float64)
+            mesh.apply_translation(shift)
+
+        title = (title_override or Path(filename).stem.replace("_", " ").replace("-", " ")).strip()[:60] or "Imported CAD Model"
         pid = f"cad_{uuid.uuid4().hex[:10]}"
         pdir = self._project_dir(pid)
         pdir.mkdir(parents=True, exist_ok=True)
@@ -931,27 +1073,33 @@ class CADStudioEngine:
         obj_bytes = obj_raw.encode("utf-8") if isinstance(obj_raw, str) else bytes(obj_raw)
         step_bytes = (
             raw_bytes
-            if Path(filename).suffix.lower() in {".step", ".stp"}
-            else _brep.export_step_bytes(brep_shape=brep_shape, fallback_mesh=mesh, shift=shift)
-        )
-
-        # Build PBR GLB scene
-        scene = _trimesh.Scene()
-        pm = mesh.copy()
-        m_spec = CAD_MATERIALS["alloy"]
-        pm.visual = _trimesh.visual.TextureVisuals(
-            material=_PBRMaterial(
-                name="alloy",
-                baseColorFactor=m_spec["rgba"],
-                metallicFactor=float(m_spec["metallic"]),
-                roughnessFactor=float(m_spec["roughness"]),
+            if ext in {".step", ".stp"}
+            else (
+                _brep.export_step_bytes(brep_shape=brep_shape, fallback_mesh=mesh, shift=shift)
+                if len(mesh.faces) <= 18000
+                else None
             )
         )
-        scene.add_geometry(pm, node_name="alloy", geom_name="alloy")
-        glb_bytes = bytes(scene.export(file_type="glb"))
+
+        if preserved_glb is not None:
+            glb_bytes = preserved_glb
+        else:
+            scene = _trimesh.Scene()
+            pm = mesh.copy()
+            m_spec = CAD_MATERIALS["alloy"]
+            pm.visual = _trimesh.visual.TextureVisuals(
+                material=_PBRMaterial(
+                    name="alloy",
+                    baseColorFactor=m_spec["rgba"],
+                    metallicFactor=float(m_spec["metallic"]),
+                    roughnessFactor=float(m_spec["roughness"]),
+                )
+            )
+            scene.add_geometry(pm, node_name="alloy", geom_name="alloy")
+            glb_bytes = bytes(scene.export(file_type="glb"))
 
         svg_text, dxf_bytes = _build_orthographic_blueprint(mesh, [], title)
-        code = f'# Imported CAD file: {filename}\ncad.set_title("{title}")\n# Re-export as STEP / STL / GLB / DXF or refine with prompts!\n'
+        code = f'# {model_used_override}: {title}\ncad.set_title("{title}")\n# Export as STL / GLB / OBJ / DXF / STEP or inspect in 3D!\n'
 
         (pdir / "script.py").write_text(code, encoding="utf-8")
         (pdir / "model.stl").write_bytes(stl_bytes)
@@ -967,6 +1115,16 @@ class CADStudioEngine:
         vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
         area_cm2 = round(float(mesh.area) / 100.0, 2)
         pla_g = round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1)
+        mat_masses = {
+            m["id"]: round(
+                max(0.1, vol_cm3 * float(m["density_g_cm3"]) * float(m["infill_factor"])), 1
+            )
+            for m in ENGINEERING_MATERIALS
+        }
+        try:
+            com = [round(float(x), 2) for x in mesh.center_mass]
+        except Exception:
+            com = [0.0, 0.0, round(h_mm / 2.0, 2)]
         stats = {
             "has_3d": True,
             "has_2d": False,
@@ -981,16 +1139,29 @@ class CADStudioEngine:
             "watertight": bool(mesh.is_watertight),
             "connected_components": _count_connected_parts(mesh),
             "material_parts": 1,
+            "part_names": ["mesh_body"],
+            "has_step": step_bytes is not None,
+            "center_of_mass_mm": com,
+            "material_masses_g": mat_masses,
             "pla_grams": pla_g,
             "est_cost_usd": round((pla_g / 1000.0) * 20.0, 2),
             "est_print_min": int(max(8, round(pla_g * 2.1 + h_mm * 0.45))),
             "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
         }
+        try:
+            png4 = render_4view_contact_sheet(
+                glb_bytes, stl_bytes, title=title, dims_str=f"{w_mm} x {d_mm} x {h_mm} mm"
+            )
+            if png4:
+                (pdir / "render_4view.png").write_bytes(png4)
+        except Exception:
+            pass
+
         meta = {
             "id": pid,
             "title": title,
-            "prompt": f"Imported {filename}",
-            "model_used": "cad-file-import",
+            "prompt": prompt_override or f"Imported {filename}",
+            "model_used": model_used_override,
             "stats": stats,
             "created_at": now,
             "updated_at": now,
@@ -1012,6 +1183,91 @@ class CADStudioEngine:
 
     async def import_uploaded_file(self, raw_bytes: bytes, filename: str) -> dict[str, Any]:
         return await asyncio.to_thread(self._import_sync, raw_bytes, filename)
+
+    def list_gen3d_providers(self) -> list[dict[str, Any]]:
+        return _gen3d.list_gen3d_providers()
+
+    async def generate_from_open_source_3d(
+        self,
+        *,
+        provider_id: str = "hunyuan3d_2",
+        prompt: str = "",
+        image_bytes: bytes | None = None,
+        image_filename: str = "reference.png",
+        custom_url: str = "",
+        target_length_mm: float = 150.0,
+        with_texture: bool = True,
+        web_access_enabled: bool = False,
+    ) -> dict[str, Any]:
+        """Generates a sculpted 3D mesh via an open-source 3D AI model (Hunyuan3D-2 / TRELLIS / Local GPU) and imports it into CAD Studio."""
+        t0 = time.perf_counter()
+        tok = self.lmstudio.begin_activity(
+            f"Generating 3D mesh ({provider_id})", provider_id, kind="cad"
+        )
+        try:
+            mesh_bytes, ext, backend_label = await _gen3d.generate_open_source_3d_mesh(
+                provider_id=provider_id,
+                prompt=prompt,
+                image_bytes=image_bytes,
+                image_filename=image_filename,
+                custom_url=custom_url,
+                with_texture=with_texture,
+                web_access_enabled=web_access_enabled,
+            )
+        finally:
+            self.lmstudio.end_activity(tok)
+
+        clean_title = (prompt.strip() or Path(image_filename).stem or "AI Sculpted 3D Mesh")[:56]
+        res = await asyncio.to_thread(
+            self._import_sync,
+            mesh_bytes,
+            f"gen3d{ext}",
+            target_length_mm=target_length_mm,
+            title_override=clean_title,
+            prompt_override=prompt.strip() or f"Image-to-3D ({image_filename})",
+            model_used_override=backend_label,
+        )
+        res["generation_ms"] = round((time.perf_counter() - t0) * 1000)
+        return res
+
+    async def visual_inspect_project(
+        self,
+        project_id: str,
+        *,
+        auto_fix: bool = False,
+    ) -> dict[str, Any]:
+        """Runs local gemma-4-12b visual inspection on a project's 4-view render, and optionally auto-repairs defects."""
+        proj = self.get_project(project_id)
+        png_bytes = await asyncio.to_thread(self.get_render_4view_bytes, project_id)
+        verdict = await inspect_cad_visually(
+            self.lmstudio,
+            png_bytes=png_bytes,
+            user_prompt=str(proj.get("prompt") or proj.get("title") or "CAD model"),
+            stats=proj.get("stats") or {},
+        )
+        out: dict[str, Any] = {"inspection": verdict, "project": proj, "repaired": False}
+        if (
+            auto_fix
+            and verdict.get("available")
+            and (not verdict.get("looks_like_target") or int(verdict.get("visual_score", 100)) < 80)
+            and str(proj.get("code") or "").strip()
+        ):
+            defects_txt = "; ".join(verdict.get("defects") or [])
+            fix_prompt = (
+                f"Visual inspection scored this model {verdict['visual_score']}/100 ({verdict['summary']}). "
+                f"Defects found: {defects_txt}. "
+                f"Apply these visual fixes while keeping 1 single watertight solid: {verdict.get('fix_instructions') or 'Rebuild with accurate proportions, proper Z-up orientation, and recognizable silhouette.'}"
+            )
+            repaired = await self.generate_from_prompt(
+                prompt=fix_prompt,
+                existing_code=str(proj.get("code") or ""),
+                project_id=project_id,
+                quality="standard",
+                use_vision_critic=False,
+            )
+            out["project"] = repaired
+            out["repaired"] = True
+        return out
 
     async def build_from_template(self, template_id: str) -> dict[str, Any]:
         tpl = CAD_TEMPLATES.get(template_id)
@@ -1094,22 +1350,18 @@ class CADStudioEngine:
 
         sys_prompt = (
             "You are Penelope's CAD Prompt Architect. Your job is to convert a casual user request into ONE crisp, "
-            "high-precision engineering prompt that Penelope's local CAD code generator understands immediately.\n\n"
-            "Penelope CAD Studio supports:\n"
-            "- Showroom parametric vehicle builder (`cad.sculpt_vehicle`: styles hypercar/sports/cyber_suv/formula/hovercar with swan-neck GT wing, dorsal shark fin, jet-fighter tinted glass canopy, sculpted side intakes, multi-fin rear diffuser, full-width LED bars, 4 deep-dish spoked wheels or hover pods).\n"
-            "- OpenCASCADE B-Rep + Manifold3D solids: box, cylinder, sphere, cone, torus, extrude_polygon, "
-            "fillet, chamfer, shell, revolve (lathe), loft_profile, counterbore_hole, linear_pattern, circular_pattern.\n"
-            "- Semantic multi-material PBR tags: paint, glass, carbon, alloy, chrome, rubber, headlight, taillight.\n"
-            "- Top-level numeric variables automatically become live parametric sliders.\n\n"
+            "buildable engineering prompt that Penelope's local CAD generator executes cleanly without spatial errors.\n\n"
+            "Penelope CAD Studio built-in showroom builders (PREFER naming these when the request matches!):\n"
+            "- Cars / Hypercars / Sports Cars / SUVs / Hovercars -> `cad.sculpt_vehicle` (styles: hypercar, sports, cyber_suv, formula, hovercar; options: wing_style, dorsal_fin, diffuser_fins, headlight_style, taillight_style).\n"
+            "- Trains / Locomotives / Bullet Trains -> `cad.sculpt_train` (styles: steam, diesel, bullet; options: loco_length, width, height, cars=0..2, car_length, wheel_r).\n"
+            "- Fighter Jets / Aircraft / Spaceships -> `cad.sculpt_aircraft` (styles: stealth_jet, spaceship, airliner; options: length, wingspan, height).\n"
+            "- Mechanical / CNC / Custom Objects -> OpenCASCADE B-Rep solids (`box`, `cylinder`, `extrude_polygon`, `revolve`, `fillet`, `chamfer`, `shell`, `counterbore_hole`, `circular_pattern`) + PBR materials (`paint`, `glass`, `carbon`, `alloy`, `chrome`, `rubber`, `headlight`, `taillight`).\n\n"
             "STRICT OUTPUT RULES:\n"
-            "1. Output ONLY the enhanced prompt paragraph (3 to 5 dense sentences, ~55-110 words). No markdown headers, "
-            "no bullet lists, no code blocks, no preamble like 'Here is your enhanced prompt:'.\n"
-            "2. ALWAYS use millimeters (mm) exclusively — NEVER meters or centimeters. For large real-world subjects "
-            "(cars, planes, rockets, buildings), default to crisp tabletop/scale-model dimensions (130-180mm long) unless the user specifies otherwise.\n"
-            "3. Preserve the user's exact creative intent with realistic, cohesive proportions and clean functional features "
-            "(no odd extra parts). Include exact mm dimensions, material finishes, watertight/connected requirements, "
-            "and 3-5 lowercase parametric variable names (e.g. car_length, car_width, wing_height).\n"
-            f"4. {mode_rules}"
+            "1. Output ONLY the enhanced prompt paragraph (3 to 4 clear sentences, ~45-90 words). No markdown headers, no bullet lists, no code blocks, no preamble.\n"
+            "2. ALWAYS use tabletop scale millimeters (mm) exclusively — ALL dimensions MUST stay between 10 mm and 180 mm (wheel radius 5–15 mm; NEVER write 800 mm, 2000 mm, or meters!). NEVER ask for ultra-thin shells (<2mm), tiny 2mm grid cutouts, or complex multi-part linear_patterns that confuse coordinate math.\n"
+            "3. When describing custom geometry, explicitly state Z-up orientation (X = length, Y = width, Z = vertical height resting flat on z=0; wheels rotated horizontal along Y at the bottom, windows on left/right Y sides).\n"
+            "4. Include 3-5 lowercase parametric variable names for live sliders.\n"
+            f"5. {mode_rules}"
         )
 
         if existing_code.strip():
@@ -1379,6 +1631,7 @@ class CADStudioEngine:
         model_key: str = "",
         design_mode: str = "3d_solid",
         quality: str = "standard",
+        use_vision_critic: bool = True,
     ) -> dict[str, Any]:
         clean_prompt = prompt.strip()
         if not clean_prompt:
@@ -1519,6 +1772,80 @@ class CADStudioEngine:
                 code = _extract_python_code(reply)
 
         assert best_res is not None
+
+        # Vision-in-the-Loop Inspection (local gemma-4-12b actually SEES the 4-view 3D render!)
+        # Runs automatically on custom 3D builds in standard/ultra mode to catch blind coordinate bugs.
+        used_showroom_builder = any(
+            fn in (best_res.get("code") or "")
+            for fn in ("cad.sculpt_vehicle", "cad.sculpt_train", "cad.sculpt_aircraft")
+        )
+        should_vision_check = (
+            use_vision_critic
+            and quality != "draft"
+            and best_res.get("stats", {}).get("has_3d")
+            and (quality == "ultra" or not used_showroom_builder or best_q < 88.0)
+        )
+        if should_vision_check:
+            try:
+                png4 = await asyncio.to_thread(self.get_render_4view_bytes, best_res["id"])
+                verdict = await inspect_cad_visually(
+                    self.lmstudio,
+                    png_bytes=png4,
+                    user_prompt=clean_prompt,
+                    stats=best_res.get("stats") or {},
+                )
+                best_res["visual_inspection"] = verdict
+                if verdict.get("available") and (
+                    not verdict.get("looks_like_target") or int(verdict.get("visual_score", 100)) < 76
+                ):
+                    # Feed visual defects back to the CAD coder for 1 sighted self-correction pass!
+                    auto_healed = True
+                    base_url, identifier = await self.lmstudio.ensure_chat_model(chosen, context_length=16384)
+                    defects_list = "\n".join(f"- {d}" for d in (verdict.get("defects") or [])) or f"- {verdict.get('summary')}"
+                    messages.append({"role": "assistant", "content": f"```python\n{best_res.get('code', '')}\n```"})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"VISUAL INSPECTION of your rendered 4-view 3D model scored {verdict['visual_score']}/100.\n"
+                                f"Verdict: {verdict['summary']}\n"
+                                f"Visual defects seen in the 3D render:\n{defects_list}\n"
+                                f"Required fixes: {verdict.get('fix_instructions') or 'Fix orientation, silhouette, and proportions.'}\n\n"
+                                "Remember: X=length, Y=width, Z=up (bottom at z=0). Wheels MUST be rotated .rotate(90,0,0) at the bottom. "
+                                "Use cad.sculpt_vehicle / cad.sculpt_train / cad.sculpt_aircraft when applicable. "
+                                "Return ONLY the corrected complete Python script."
+                            ),
+                        }
+                    )
+                    repaired_raw = await self._call_local_cad_llm(
+                        base_url=base_url,
+                        model_identifier=identifier,
+                        messages=messages,
+                    )
+                    repaired_code = _extract_python_code(repaired_raw)
+                    try:
+                        rep_art = await asyncio.to_thread(execute_cad_script, repaired_code, clean_prompt[:60])
+                        rep_q, rep_issues = await asyncio.to_thread(analyze_cad_quality, rep_art, clean_prompt)
+                        repaired_res = await asyncio.to_thread(
+                            self._save_build,
+                            project_id=best_res["id"],
+                            prompt=clean_prompt,
+                            code=repaired_code,
+                            model_used=chosen,
+                            fallback_title=clean_prompt[:60],
+                        )
+                        repaired_res["quality_score"] = rep_q
+                        repaired_res["quality_issues"] = rep_issues
+                        repaired_res["visual_inspection"] = {
+                            **verdict,
+                            "auto_repaired": True,
+                        }
+                        best_res = repaired_res
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
         best_res["generation_ms"] = round((time.perf_counter() - t0) * 1000)
         best_res["auto_healed"] = auto_healed
         return best_res

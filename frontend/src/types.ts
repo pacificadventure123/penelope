@@ -472,6 +472,27 @@ export interface CADHistoryEntry {
   model_used: string
 }
 
+export interface CADVisualInspection {
+  available: boolean
+  visual_score: number
+  looks_like_target: boolean
+  summary: string
+  defects: string[]
+  fix_instructions: string
+  model_used: string
+  auto_repaired?: boolean
+}
+
+export interface Gen3DProvider {
+  id: string
+  name: string
+  space: string
+  supports_text: boolean
+  supports_image: boolean
+  requires_online: boolean
+  description: string
+}
+
 export interface CADProject {
   id: string
   title: string
@@ -488,6 +509,7 @@ export interface CADProject {
   generation_ms?: number
   auto_healed?: boolean
   quality_score?: number
+  visual_inspection?: CADVisualInspection
 }
 
 export interface CADTemplate {

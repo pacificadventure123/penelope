@@ -8,7 +8,7 @@ from typing import Any, AsyncIterator
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -1830,6 +1830,7 @@ class CADGenerateRequest(BaseModel):
     model_key: str = ""
     design_mode: str = "3d_solid"  # "3d_solid" | "3d_print" | "2d_drawing"
     quality: str = "standard"  # "draft" | "standard" | "ultra"
+    use_vision_critic: bool = True
 
 
 class CADRunCodeRequest(BaseModel):
@@ -1931,11 +1932,78 @@ async def api_cad_generate(req: CADGenerateRequest) -> dict[str, Any]:
             model_key=req.model_key,
             design_mode=req.design_mode,
             quality=req.quality,
+            use_vision_critic=req.use_vision_critic,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"CAD generation failed: {exc}") from exc
+
+
+class CADVisualInspectRequest(BaseModel):
+    auto_fix: bool = False
+
+
+@app.get("/api/cad/projects/{project_id}/render-4view")
+async def api_cad_render_4view(project_id: str) -> Response:
+    """Returns the 960x720 4-angle PBR engineering inspection PNG for a CAD project."""
+    try:
+        png = await asyncio.to_thread(cad_studio.get_render_4view_bytes, project_id)
+        return Response(
+            content=png,
+            media_type="image/png",
+            headers={"Cache-Control": "no-store, max-age=0"},
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/cad/projects/{project_id}/visual-inspect")
+async def api_cad_visual_inspect(project_id: str, req: CADVisualInspectRequest) -> dict[str, Any]:
+    """Runs local gemma-4-12b visual inspection on a CAD model's 4-view render (and optionally auto-repairs defects)."""
+    try:
+        return await cad_studio.visual_inspect_project(project_id, auto_fix=req.auto_fix)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Visual inspection failed: {exc}") from exc
+
+
+@app.get("/api/cad/gen3d/providers")
+async def api_cad_gen3d_providers() -> list[dict[str, Any]]:
+    """Lists available Open-Source Generative 3D AI mesh backends (Hunyuan3D-2, TRELLIS, Local/Colab GPU)."""
+    return cad_studio.list_gen3d_providers()
+
+
+@app.post("/api/cad/gen3d/generate")
+async def api_cad_gen3d_generate(
+    prompt: str = Form(""),
+    provider: str = Form("hunyuan3d_2"),
+    custom_url: str = Form(""),
+    target_length_mm: float = Form(150.0),
+    with_texture: bool = Form(True),
+    image: UploadFile | None = File(None),
+) -> dict[str, Any]:
+    """Generates a sculpted 3D mesh (.GLB/.STL/.STEP) via open-source Generative 3D AI and imports it into CAD Studio."""
+    img_bytes = await image.read() if image is not None else None
+    img_name = image.filename if (image is not None and image.filename) else "reference.png"
+    try:
+        return await cad_studio.generate_from_open_source_3d(
+            provider_id=provider,
+            prompt=prompt,
+            image_bytes=img_bytes or None,
+            image_filename=img_name,
+            custom_url=custom_url,
+            target_length_mm=target_length_mm,
+            with_texture=with_texture,
+            web_access_enabled=bool(app_state.get("web_access_enabled", False)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Generative 3D failed: {exc}") from exc
 
 
 @app.post("/api/cad/run-code")

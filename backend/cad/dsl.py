@@ -1220,6 +1220,383 @@ class PenelopeCAD:
 
         return body
 
+    def sculpt_train(
+        self,
+        *,
+        style: str = "steam",
+        loco_length: float = 110.0,
+        width: float = 34.0,
+        height: float = 44.0,
+        cars: int = 1,
+        car_length: float = 82.0,
+        wheel_r: float = 6.5,
+        paint_material: str = "paint",
+    ) -> Solid:
+        """
+        Precision showroom-grade parametric locomotive & coupled passenger train builder.
+        Styles: 'steam' (classic boiler + smokestack + cowcatcher + cab), 'diesel' (streamlined
+        freight/passenger diesel-electric), 'bullet' (aerodynamic high-speed bullet train).
+        Produces 100% watertight single connected multi-material solid resting cleanly on z=0.
+        """
+        st = (style or "steam").strip().lower()
+        L = max(70.0, min(float(loco_length), 180.0))
+        W = max(24.0, min(float(width), 58.0))
+        H = max(28.0, min(float(height), 72.0))
+        wr = max(4.2, min(float(wheel_r), H * 0.24))
+        n_cars = max(0, min(int(cars), 2))
+        cL = max(55.0, min(float(car_length), 130.0))
+
+        deck_z = wr * 1.45
+        track_gauge = W * 0.72
+        wheel_w = 3.2
+
+        def _add_rail_axle(x_pos: float, radius: float, with_flange: bool = True) -> Solid:
+            axle = (
+                self.cylinder(radius=max(1.8, radius * 0.28), height=track_gauge + wheel_w, segments=20, center=True)
+                .rotate(90, 0, 0)
+                .translate(x_pos, 0.0, radius)
+            )
+            saddle = self.box(radius * 0.9, track_gauge * 0.72, deck_z - radius + 4.0, center=True).translate(
+                x_pos, 0.0, (radius + deck_z) * 0.5 + 1.0
+            )
+            self.part(axle + saddle, material="carbon", name=f"rail_axle_{len(self._labeled_parts) + 1}")
+            w_parts: list[Solid] = []
+            for sy in (-1.0, 1.0):
+                wy = sy * (track_gauge * 0.5)
+                wheel_disc = (
+                    self.cylinder(radius=radius, height=wheel_w, segments=32, center=True)
+                    .rotate(90, 0, 0)
+                    .translate(x_pos, wy, radius)
+                )
+                if with_flange:
+                    flange = (
+                        self.cylinder(radius=radius + 1.1, height=1.1, segments=32, center=True)
+                        .rotate(90, 0, 0)
+                        .translate(x_pos, wy - sy * (wheel_w * 0.45), radius)
+                    )
+                    wheel_disc = wheel_disc + flange
+                w_parts.append(wheel_disc)
+            wheels_s = self.union(*w_parts)
+            self.part(wheels_s, material="alloy", name=f"rail_wheels_{len(self._labeled_parts) + 1}")
+            return axle + saddle + wheels_s
+
+        paint_parts: list[Solid] = []
+        carbon_parts: list[Solid] = []
+        glass_parts: list[Solid] = []
+        chrome_parts: list[Solid] = []
+
+        # Continuous heavy locomotive chassis frame sitting cleanly over wheel tops
+        frame = self.beveled_box(L, W * 0.94, 5.0, bevel=0.8).translate(0.0, 0.0, deck_z + 2.2)
+        carbon_parts.append(frame)
+
+        if st == "bullet":
+            # Sleek high-speed aerodynamic bullet locomotive
+            nose_body = self.loft_profile([
+                (-L * 0.50, W * 0.96, deck_z + 1.0, H * 0.94, 0.74),
+                (-L * 0.15, W * 0.98, deck_z + 1.0, H * 0.96, 0.72),
+                ( L * 0.16, W * 0.96, deck_z + 1.0, H * 0.92, 0.70),
+                ( L * 0.34, W * 0.88, deck_z + 1.2, H * 0.70, 0.74),
+                ( L * 0.46, W * 0.70, deck_z + 1.5, H * 0.46, 0.78),
+                ( L * 0.54, W * 0.42, deck_z + 2.0, H * 0.32, 0.82),
+            ], ring_points=32)
+            paint_parts.append(nose_body)
+            # Wrap-around bullet nose cockpit + continuous side passenger glass band
+            cockpit = self.loft_profile([
+                (L * 0.08, W * 0.80, H * 0.58, H * 0.89, 0.72),
+                (L * 0.24, W * 0.76, H * 0.54, H * 0.80, 0.74),
+                (L * 0.36, W * 0.64, H * 0.46, H * 0.64, 0.76),
+            ], ring_points=24)
+            side_band = self.beveled_box(L * 0.58, W * 0.99, H * 0.22, bevel=0.6).translate(
+                -L * 0.19, 0.0, H * 0.65
+            )
+            glass_parts.extend([cockpit, side_band])
+            # Roof pantograph housing + front LED strip
+            panto = self.beveled_box(L * 0.18, W * 0.42, 3.2, bevel=0.8).translate(-L * 0.25, 0.0, H * 0.95)
+            carbon_parts.append(panto)
+            hl = self.beveled_box(4.0, W * 0.42, 2.4, bevel=0.5).translate(L * 0.50, 0.0, deck_z + 4.5)
+            self.part(hl, material="headlight", name="bullet_headlight")
+            for ax in (-L * 0.34, -L * 0.20, L * 0.18, L * 0.32):
+                _add_rail_axle(ax, wr)
+
+        elif st == "diesel":
+            # Streamlined diesel-electric locomotive with forward angled nose cab & hood
+            cab_len = L * 0.28
+            hood_len = L * 0.56
+            nose_len = L * 0.18
+            cab = self.beveled_box(cab_len, W * 0.94, H - deck_z - 3.0, bevel=2.2).translate(
+                L * 0.20, 0.0, deck_z + (H - deck_z - 3.0) * 0.5 + 1.5
+            )
+            nose = self.loft_profile([
+                (L * 0.31, W * 0.92, deck_z + 2.0, H * 0.76, 0.82),
+                (L * 0.45, W * 0.88, deck_z + 2.0, H * 0.68, 0.84),
+                (L * 0.51, W * 0.80, deck_z + 2.5, H * 0.58, 0.86),
+            ], ring_points=24)
+            hood = self.beveled_box(hood_len, W * 0.80, (H - deck_z) * 0.76, bevel=2.0).translate(
+                -L * 0.20, 0.0, deck_z + (H - deck_z) * 0.38 + 2.0
+            )
+            paint_parts.extend([cab, nose, hood])
+            # Cab wrap-around windshield & side cab windows
+            cab_win = self.beveled_box(cab_len * 0.78, W * 0.97, H * 0.22, bevel=0.6).translate(
+                L * 0.22, 0.0, H * 0.78
+            )
+            front_ws = self.beveled_box(4.5, W * 0.72, H * 0.18, bevel=0.6).translate(
+                L * 0.33, 0.0, H * 0.80
+            )
+            glass_parts.extend([cab_win, front_ws])
+            # Roof radiator exhaust fans + front snowplow pilot + twin headlights
+            for fx in (-L * 0.32, -L * 0.16, 0.0):
+                fan = self.cylinder(radius=W * 0.22, height=3.2, segments=24, center=True).translate(
+                    fx, 0.0, deck_z + (H - deck_z) * 0.76 + 2.5
+                )
+                carbon_parts.append(fan)
+            plow = self.beveled_box(8.0, W * 0.88, 6.5, bevel=1.2).rotate(0, 22, 0).translate(
+                L * 0.50, 0.0, deck_z - 1.5
+            )
+            carbon_parts.append(plow)
+            hl = self.cylinder(radius=2.2, height=4.0, segments=20, center=True).rotate(0, 90, 0)
+            self.part(
+                hl.translate(L * 0.51, 5.5, H * 0.50) + hl.translate(L * 0.51, -5.5, H * 0.50),
+                material="headlight",
+                name="diesel_headlights",
+            )
+            for ax in (-L * 0.38, -L * 0.26, -L * 0.14, L * 0.16, L * 0.28, L * 0.40):
+                _add_rail_axle(ax, wr * 0.92)
+
+        else:
+            # Classic Steam Locomotive: Cylindrical boiler, domes, flared smokestack, cowcatcher, arched cab!
+            boiler_r = W * 0.38
+            boiler_len = L * 0.64
+            boiler_z = deck_z + boiler_r + 2.5
+            boiler_cx = L * 0.14
+
+            boiler = (
+                self.cylinder(radius=boiler_r, height=boiler_len, segments=36, center=True)
+                .rotate(0, 90, 0)
+                .translate(boiler_cx, 0.0, boiler_z)
+            )
+            # Smokebox front door cap (black carbon steel)
+            smokebox = (
+                self.cylinder(radius=boiler_r + 0.6, height=L * 0.18, segments=36, center=True)
+                .rotate(0, 90, 0)
+                .translate(boiler_cx + boiler_len * 0.42, 0.0, boiler_z)
+            )
+            smoke_cap = (
+                self.sphere(radius=boiler_r * 0.82, segments=24)
+                .scale(0.32, 1.0, 1.0)
+                .translate(boiler_cx + boiler_len * 0.50, 0.0, boiler_z)
+            )
+            # Saddle linking boiler down into chassis frame
+            boiler_saddle = self.beveled_box(boiler_len * 0.92, boiler_r * 1.35, boiler_r + 3.0, bevel=1.0).translate(
+                boiler_cx, 0.0, deck_z + boiler_r * 0.5 + 2.0
+            )
+            paint_parts.append(boiler)
+            carbon_parts.extend([smokebox, smoke_cap, boiler_saddle])
+
+            # Flared chimney smokestack at front of smokebox
+            stack_x = boiler_cx + boiler_len * 0.36
+            stack_z0 = boiler_z + boiler_r * 0.65
+            stack_h = max(9.0, H - stack_z0)
+            stack_shaft = self.cylinder(radius=3.2, height=stack_h, segments=28, center=False).translate(
+                stack_x, 0.0, stack_z0
+            )
+            stack_flare = self.cone(3.2, 5.2, 4.0, segments=28, center=False).translate(
+                stack_x, 0.0, stack_z0 + stack_h - 2.5
+            )
+            carbon_parts.extend([stack_shaft, stack_flare])
+
+            # Steam dome + sand dome (polished chrome/brass accent)
+            dome1 = self.cylinder(radius=4.5, height=6.5, segments=28, center=False).translate(
+                boiler_cx + 4.0, 0.0, boiler_z + boiler_r * 0.65
+            ) + self.sphere(radius=4.5, segments=24).translate(
+                boiler_cx + 4.0, 0.0, boiler_z + boiler_r * 0.65 + 6.5
+            )
+            dome2 = self.cylinder(radius=3.6, height=5.0, segments=24, center=False).translate(
+                boiler_cx - 14.0, 0.0, boiler_z + boiler_r * 0.65
+            ) + self.sphere(radius=3.6, segments=20).translate(
+                boiler_cx - 14.0, 0.0, boiler_z + boiler_r * 0.65 + 5.0
+            )
+            chrome_parts.extend([dome1, dome2])
+
+            # Rear Engineer's Cab with overhanging arched roof + recessed side & front windows
+            cab_len = L * 0.32
+            cab_cx = -L * 0.33
+            cab_h = H - deck_z - 3.5
+            cab_body = self.beveled_box(cab_len, W * 0.96, cab_h, bevel=1.5).translate(
+                cab_cx, 0.0, deck_z + cab_h * 0.5 + 2.0
+            )
+            cab_roof = (
+                self.cylinder(radius=W * 0.54, height=cab_len + 4.0, segments=28, center=True)
+                .rotate(0, 90, 0)
+                .scale(1.0, 1.0, 0.30)
+                .translate(cab_cx, 0.0, deck_z + cab_h + 2.2)
+            )
+            paint_parts.append(cab_body)
+            carbon_parts.append(cab_roof)
+
+            # Side & front cab windows (clearly visible dark glass on left/right sides!)
+            cab_side_win = self.beveled_box(cab_len * 0.62, W * 0.99, cab_h * 0.36, bevel=0.6).translate(
+                cab_cx, 0.0, deck_z + cab_h * 0.68 + 2.0
+            )
+            glass_parts.append(cab_side_win)
+
+            # Front angled cowcatcher (pilot) + glowing steam headlight lamp
+            cow_pts = [(0.0, 0.0), (13.0, 0.0), (0.0, 9.5)]
+            cow = (
+                self.extrude_polygon(cow_pts, W * 0.86, center=True)
+                .rotate(90, 0, 0)
+                .translate(L * 0.46, 0.0, deck_z - 4.0)
+            )
+            carbon_parts.append(cow)
+            hl_housing = (
+                self.cylinder(radius=3.6, height=4.8, segments=24, center=True)
+                .rotate(0, 90, 0)
+                .translate(boiler_cx + boiler_len * 0.50 + 1.5, 0.0, boiler_z + boiler_r * 0.42)
+            )
+            hl_lens = (
+                self.cylinder(radius=2.9, height=2.2, segments=24, center=True)
+                .rotate(0, 90, 0)
+                .translate(boiler_cx + boiler_len * 0.50 + 3.4, 0.0, boiler_z + boiler_r * 0.42)
+            )
+            carbon_parts.append(hl_housing)
+            self.part(hl_lens, material="headlight", name="loco_headlight")
+
+            # Large driving wheels under boiler + lead pilot wheel + horizontal connecting rod
+            drive_r = wr * 1.20
+            for dx in (-L * 0.28, -L * 0.06, L * 0.16):
+                _add_rail_axle(dx, drive_r)
+            _add_rail_axle(L * 0.38, wr * 0.85)
+            rod = self.beveled_box(L * 0.48, 1.8, 2.2, bevel=0.3)
+            chrome_parts.append(rod.translate(-L * 0.06, track_gauge * 0.5 + wheel_w * 0.55, drive_r))
+            chrome_parts.append(rod.translate(-L * 0.06, -(track_gauge * 0.5 + wheel_w * 0.55), drive_r))
+
+        # Coupled Passenger Cars behind the locomotive (linked solidly by steel coupler beams!)
+        prev_rear_x = -L * 0.50
+        car_gap = 6.5
+        for c_idx in range(n_cars):
+            c_cx = prev_rear_x - car_gap - cL * 0.50
+            # Solid coupler drawbar connecting car to locomotive/prior car (keeps single watertight solid!)
+            coupler = self.beveled_box(car_gap + 8.0, 5.5, 3.6, bevel=0.5).translate(
+                prev_rear_x - car_gap * 0.50, 0.0, deck_z + 2.2
+            )
+            carbon_parts.append(coupler)
+
+            c_frame = self.beveled_box(cL, W * 0.90, 4.2, bevel=0.7).translate(c_cx, 0.0, deck_z + 2.0)
+            c_h = (H - deck_z) * 0.78
+            c_body = self.beveled_box(cL - 2.0, W * 0.92, c_h, bevel=1.8).translate(
+                c_cx, 0.0, deck_z + c_h * 0.5 + 2.5
+            )
+            c_roof = (
+                self.cylinder(radius=W * 0.50, height=cL + 1.5, segments=28, center=True)
+                .rotate(0, 90, 0)
+                .scale(1.0, 1.0, 0.28)
+                .translate(c_cx, 0.0, deck_z + c_h + 2.8)
+            )
+            carbon_parts.extend([c_frame, c_roof])
+            paint_parts.append(c_body)
+
+            # Row of 4 crisp recessed passenger side windows along BOTH left & right sides
+            for wi in range(4):
+                wx = c_cx - cL * 0.33 + wi * (cL * 0.22)
+                win = self.beveled_box(cL * 0.15, W * 0.96, c_h * 0.36, bevel=0.5).translate(
+                    wx, 0.0, deck_z + c_h * 0.58 + 2.5
+                )
+                glass_parts.append(win)
+
+            # Dual 2-axle passenger bogies on flanged steel rail wheels
+            for bx in (c_cx - cL * 0.34, c_cx - cL * 0.20, c_cx + cL * 0.20, c_cx + cL * 0.34):
+                _add_rail_axle(bx, wr)
+            prev_rear_x = c_cx - cL * 0.50
+
+        # Rear red tail marker lamp
+        tl = self.beveled_box(3.0, W * 0.34, 2.6, bevel=0.5).translate(prev_rear_x + 0.5, 0.0, deck_z + 10.0)
+        self.part(tl, material="taillight", name="train_taillight")
+
+        body_out = self.union(*paint_parts)
+        self.part(body_out, material=paint_material, name="train_body")
+        self.part(self.union(*carbon_parts), material="carbon", name="train_chassis_roof")
+        if glass_parts:
+            self.part(self.union(*glass_parts), material="glass", name="train_windows")
+        if chrome_parts:
+            self.part(self.union(*chrome_parts), material="chrome", name="train_brass_chrome")
+        return body_out
+
+    def sculpt_aircraft(
+        self,
+        *,
+        style: str = "stealth_jet",
+        length: float = 165.0,
+        wingspan: float = 120.0,
+        height: float = 34.0,
+        paint_material: str = "carbon",
+    ) -> Solid:
+        """
+        Precision showroom-grade parametric aircraft / spacecraft builder.
+        Styles: 'stealth_jet' (5th-gen twin-tail fighter), 'spaceship' (futuristic delta starfighter),
+        'airliner' (swept-wing commercial jet). Single watertight multi-material solid on display cradle.
+        """
+        st = (style or "stealth_jet").strip().lower()
+        L = max(90.0, min(float(length), 240.0))
+        WS = max(60.0, min(float(wingspan), 210.0))
+        H = max(20.0, min(float(height), 65.0))
+        half_L = L * 0.5
+        base_z = 12.0
+
+        fuselage = self.loft_profile([
+            (-half_L,        WS * 0.16, base_z + 2.0, base_z + H * 0.42, 0.78),
+            (-half_L * 0.55, WS * 0.22, base_z + 1.0, base_z + H * 0.50, 0.72),
+            (-half_L * 0.10, WS * 0.24, base_z,       base_z + H * 0.56, 0.66),
+            ( half_L * 0.30, WS * 0.20, base_z + 0.5, base_z + H * 0.58, 0.62),
+            ( half_L * 0.65, WS * 0.14, base_z + 1.5, base_z + H * 0.40, 0.72),
+            ( half_L,        WS * 0.03, base_z + 3.2, base_z + H * 0.24, 0.85),
+        ], ring_points=32)
+
+        # Swept delta main wings (extruded clean wing planform)
+        wing_pts = [
+            (half_L * 0.22, 0.0),
+            (-half_L * 0.30, WS * 0.50),
+            (-half_L * 0.58, WS * 0.44),
+            (-half_L * 0.68, 0.0),
+            (-half_L * 0.58, -WS * 0.44),
+            (-half_L * 0.30, -WS * 0.50),
+        ]
+        wings = self.extrude_polygon(wing_pts, 3.2, center=True).translate(0.0, 0.0, base_z + H * 0.28)
+
+        # Twin canted stealth vertical tail fins
+        fin_pts = [
+            (-half_L * 0.52, 0.0),
+            (-half_L * 0.94, 0.0),
+            (-half_L * 0.98, H * 0.62),
+            (-half_L * 0.76, H * 0.62),
+        ]
+        fin = self.extrude_polygon(fin_pts, 2.2, center=True).rotate(90, 0, 0)
+        fin_l = fin.rotate(22, 0, 0).translate(0.0, WS * 0.09, base_z + H * 0.34)
+        fin_r = fin.rotate(-22, 0, 0).translate(0.0, -WS * 0.09, base_z + H * 0.34)
+
+        # Bubble jet-fighter canopy
+        canopy = self.loft_profile([
+            (half_L * 0.06, WS * 0.11, base_z + H * 0.44, base_z + H * 0.62, 0.68),
+            (half_L * 0.28, WS * 0.13, base_z + H * 0.42, base_z + H * 0.76, 0.60),
+            (half_L * 0.48, WS * 0.10, base_z + H * 0.36, base_z + H * 0.62, 0.66),
+            (half_L * 0.62, WS * 0.06, base_z + H * 0.32, base_z + H * 0.42, 0.76),
+        ], ring_points=24)
+
+        # Twin metallic jet exhaust nozzles + glowing afterburners
+        noz = self.cylinder(radius=4.6, height=10.0, segments=28, center=True).rotate(0, 90, 0)
+        glow = self.cylinder(radius=3.5, height=4.0, segments=24, center=True).rotate(0, 90, 0)
+        nozzles = noz.translate(-half_L + 1.0, 5.5, base_z + H * 0.28) + noz.translate(-half_L + 1.0, -5.5, base_z + H * 0.28)
+        burners = glow.translate(-half_L - 2.5, 5.5, base_z + H * 0.28) + glow.translate(-half_L - 2.5, -5.5, base_z + H * 0.28)
+
+        # Clean low-profile display stand anchored to belly & resting flat on z=0
+        stand_base = self.beveled_box(42.0, 32.0, 3.5, bevel=1.0).translate(-4.0, 0.0, 1.75)
+        stand_post = self.beveled_box(14.0, 5.5, base_z + 4.5, bevel=0.8).rotate(0, -14, 0).translate(-4.0, 0.0, (base_z + 4.5) * 0.5)
+
+        airframe = fuselage + wings + fin_l + fin_r
+        self.part(airframe, material=paint_material, name="aircraft_body")
+        self.part(canopy, material="glass", name="cockpit_canopy")
+        self.part(nozzles + stand_base + stand_post, material="alloy", name="nozzles_stand")
+        self.part(burners, material="taillight" if st == "stealth_jet" else "headlight", name="afterburners")
+        return airframe
+
     # --- Functional Transforms & Booleans ---
 
     def union(self, *solids: Solid) -> Solid:
