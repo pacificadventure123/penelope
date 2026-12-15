@@ -1,19 +1,41 @@
 import pytest
 
-from backend.cad.dsl import CADSecurityError, execute_cad_script
+from backend.cad.dsl import (
+    CADSecurityError,
+    apply_script_parameters,
+    execute_cad_script,
+    extract_script_parameters,
+)
 from backend.cad.engine import CAD_TEMPLATES
 
 
 def test_all_builtin_cad_templates_build_watertight_stl_and_dxf() -> None:
+    assert len(CAD_TEMPLATES) >= 8
     for tid, tpl in CAD_TEMPLATES.items():
         art = execute_cad_script(tpl["code"], fallback_title=tpl["title"])
         assert art.stl_bytes is not None and len(art.stl_bytes) > 500, f"{tid} STL empty"
         assert art.obj_bytes is not None and len(art.obj_bytes) > 200, f"{tid} OBJ empty"
+        assert art.glb_bytes is not None and len(art.glb_bytes) > 500, f"{tid} GLB empty"
         assert b"SECTION" in art.dxf_bytes and b"EOF" in art.dxf_bytes, f"{tid} DXF invalid"
         assert "<svg" in art.blueprint_svg and "TOP VIEW" in art.blueprint_svg
         assert art.stats["has_3d"] is True
+        assert art.stats["watertight"] is True, f"{tid} not watertight"
         assert art.stats["triangles"] > 20
         assert art.stats["width_mm"] > 10.0
+        assert art.stats["pla_grams"] > 0.0
+        assert art.stats["est_print_min"] >= 8
+
+
+def test_parameter_extraction_and_application() -> None:
+    code = "length = 95.0  # X length\nteeth = 24\nwall = 3.0\ncad.box(length, 40, wall)\n"
+    params = extract_script_parameters(code)
+    names = [p["name"] for p in params]
+    assert names == ["length", "teeth", "wall"]
+    assert params[1]["is_int"] is True
+    updated = apply_script_parameters(code, {"length": 120.0, "teeth": 32})
+    assert "length = 120.0" in updated
+    assert "teeth = 32" in updated
+    assert "wall = 3.0" in updated
 
 
 def test_pure_2d_cad_drawing_builds_dxf_and_svg() -> None:

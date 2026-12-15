@@ -12,7 +12,14 @@ from typing import Any
 import httpx
 
 from backend.config import DATA_DIR, assert_loopback_url, ensure_data_dirs
-from backend.cad.dsl import CADBuildArtifact, CADExecutionError, CADSecurityError, execute_cad_script
+from backend.cad.dsl import (
+    CADBuildArtifact,
+    CADExecutionError,
+    CADSecurityError,
+    apply_script_parameters,
+    execute_cad_script,
+    extract_script_parameters,
+)
 from backend.llm.lmstudio import LMStudioClient
 import io as _io
 import numpy as _np
@@ -22,8 +29,9 @@ CAD_PROJECTS_DIR = DATA_DIR / "cad_projects"
 
 CAD_TEMPLATES: dict[str, dict[str, str]] = {
     "toy_car": {
-        "title": "Parametric Toy Car (120mm)",
-        "prompt": "Design a sleek 120mm 3D-printable toy car with sculpted cabin, 4 wheels with hub rims, wheel arches, and headlights.",
+        "title": "Parametric Sports Car (140mm)",
+        "category": "Automotive",
+        "prompt": "Design a sleek 140mm 3D-printable sports car with sculpted cabin, 4 wheels with hub rims, wheel arches, and headlights.",
         "code": """# Parametric Sports Car (140mm) — Multi-Material PBR + Watertight 3D Print STL
 cad.set_title("Parametric Toy Car (140mm)")
 
@@ -96,6 +104,7 @@ cad.add_wheel(-wb / 2.0, -track / 2.0, wheel_r, outer_r=wheel_r, width=wheel_w, 
     },
     "l_bracket": {
         "title": "Reinforced M6 L-Bracket (60×40mm)",
+        "category": "Mechanical",
         "prompt": "Design a 60mm x 40mm x 40mm reinforced M6 L-bracket with 6mm thick walls, triangular gusset rib, and 4 mounting holes.",
         "code": """# Parametric M6 Mounting L-Bracket (mm)
 cad.set_title("Reinforced M6 L-Bracket")
@@ -127,30 +136,41 @@ cad.set_result(bracket)
     },
     "spur_gear": {
         "title": "24-Tooth Mechanical Spur Gear",
+        "category": "Mechanical",
         "prompt": "Design a 24-tooth mechanical spur gear with 2.2mm module, 10mm thickness, center hub, and 6 weight-reduction holes.",
         "code": """# Parametric 24-Tooth Mechanical Spur Gear (mm)
 cad.set_title("24-Tooth Spur Gear")
 
-gear = cad.gear(teeth=24, module=2.2, thickness=10.0, bore_r=5.0)
-hub = cad.cylinder(radius=11.0, height=16.0, center=True) - cad.cylinder(radius=5.0, height=20.0, center=True)
+teeth = 24
+module = 2.2
+thickness = 10.0
+bore_r = 5.0
+hub_r = 11.0
+hole_r = 4.2
+
+gear = cad.gear(teeth=teeth, module=module, thickness=thickness, bore_r=bore_r)
+hub = cad.cylinder(radius=hub_r, height=thickness + 6.0, center=True) - cad.cylinder(radius=bore_r, height=thickness + 10.0, center=True)
 part = gear + hub
 
 # 6 circular weight-reduction holes around pitch ring
+ring_r = (teeth * module) * 0.33
 for i in range(6):
     ang = radians(i * 60)
-    hole = cad.cylinder(radius=4.2, height=16.0, center=True).translate(17.5 * cos(ang), 17.5 * sin(ang), 0)
+    hole = cad.cylinder(radius=hole_r, height=thickness + 8.0, center=True).translate(ring_r * cos(ang), ring_r * sin(ang), 0)
     part = part - hole
 
-cad.set_result(part)
+cad.part(part, material="alloy", name="spur_gear")
 """,
     },
     "phone_stand": {
-        "title": "Desk Phone Stand with Cable Slot",
+        "title": "Desk Phone Stand",
+        "category": "Maker",
         "prompt": "Design an angled desktop phone stand 80mm wide with front retention lip and rear USB charging cable pass-through slot.",
         "code": """# Ergonomic Desk Phone Stand (mm)
 cad.set_title("Desk Phone Stand")
 
 width = 78.0
+slot_w = 18.0
 side_profile = [
     (0, 0), (88, 0), (88, 12), (72, 12), (68, 22),
     (58, 22), (56, 10), (24, 10), (46, 98), (34, 102), (0, 12),
@@ -158,10 +178,144 @@ side_profile = [
 stand = cad.extrude_polygon(side_profile, width, center=True).rotate(90, 0, 0)
 
 # Charging cable pass-through cutout
-cable_slot = cad.rounded_box(30, 18, 28, r=4.0).translate(32, 0, 26)
+cable_slot = cad.rounded_box(30, slot_w, 28, r=4.0).translate(32, 0, 26)
 stand = stand - cable_slot
 
-cad.set_result(stand)
+cad.part(stand, material="paint_blue", name="phone_stand")
+""",
+    },
+    "electronics_enclosure": {
+        "title": "Electronics Project Box",
+        "category": "Electronics",
+        "prompt": "Design a 95x65x34mm electronics enclosure box with 3mm walls, 4 corner M3 screw bosses, USB port cutout, and side cooling vents.",
+        "code": """# Parametric Electronics Project Enclosure (mm)
+cad.set_title("Electronics Project Box")
+
+length = 95.0  # X length
+width = 65.0   # Y width
+height = 34.0  # Z height
+wall = 3.0     # wall thickness
+boss_r = 4.5   # corner screw boss outer radius
+screw_r = 1.6  # M3 pilot bore
+
+outer = cad.rounded_box(length, width, height, r=5.0).translate(0, 0, height / 2.0)
+cavity = cad.rounded_box(length - 2 * wall, width - 2 * wall, height, r=3.0).translate(0, 0, height / 2.0 + wall)
+box = outer - cavity
+
+# 4 internal corner screw bosses with M3 holes
+bx = length / 2.0 - wall - boss_r + 1.0
+by = width / 2.0 - wall - boss_r + 1.0
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        boss = cad.cylinder(radius=boss_r, height=height - wall, center=True).translate(sx * bx, sy * by, height / 2.0)
+        hole = cad.cylinder(radius=screw_r, height=height + 4.0, center=True).translate(sx * bx, sy * by, height / 2.0 + 3.0)
+        box = (box + boss) - hole
+
+# Side cooling vent slots + front USB-C cutout
+for i in range(-2, 3):
+    vent = cad.rounded_box(3.5, width + 6.0, 14.0, r=1.2).translate(i * 10.0, 0, height * 0.56)
+    box = box - vent
+usb = cad.rounded_box(12.0, 12.0, 7.0, r=2.0).translate(length / 2.0, 0, 12.0)
+box = box - usb
+
+cad.part(box, material="carbon", name="enclosure")
+""",
+    },
+    "drone_frame": {
+        "title": "180mm Quadcopter X-Frame",
+        "category": "Automotive",
+        "prompt": "Design a symmetrical 180mm carbon quadcopter drone X-frame with 4 motor mount pads, lightening slots, and 30.5mm FC mounting holes.",
+        "code": """# Parametric 180mm Quadcopter X-Frame (mm)
+cad.set_title("180mm Quadcopter X-Frame")
+
+arm_span = 165.0  # diagonal motor-to-motor span
+arm_w = 13.0      # arm width
+plate_t = 4.0     # frame thickness
+hub_w = 46.0      # center flight-controller deck width
+motor_r = 12.5    # motor mount pad radius
+
+arm1 = cad.rounded_box(arm_span, arm_w, plate_t, r=4.0).rotate(0, 0, 45)
+arm2 = cad.rounded_box(arm_span, arm_w, plate_t, r=4.0).rotate(0, 0, -45)
+center_deck = cad.rounded_box(hub_w + 10.0, hub_w, plate_t + 0.8, r=7.0)
+frame = arm1 + arm2 + center_deck
+
+# 4 Motor Mount Pads with shaft + 4x M2 bolt holes
+half_d = (arm_span / 2.0) * cos(radians(45))
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        mx, my = sx * half_d, sy * half_d
+        pad = cad.cylinder(radius=motor_r, height=plate_t + 0.6, center=True).translate(mx, my, 0)
+        shaft = cad.cylinder(radius=3.5, height=plate_t + 6.0, center=True).translate(mx, my, 0)
+        frame = (frame + pad) - shaft
+        for a in (0, 90, 180, 270):
+            bolt = cad.cylinder(radius=1.2, height=plate_t + 6.0, center=True).translate(
+                mx + 8.0 * cos(radians(a)), my + 8.0 * sin(radians(a)), 0
+            )
+            frame = frame - bolt
+
+# 30.5mm Flight Controller Stack mounting holes + center weight cutout
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        fc = cad.cylinder(radius=1.6, height=plate_t + 6.0, center=True).translate(sx * 15.25, sy * 15.25, 0)
+        frame = frame - fc
+frame = frame - cad.rounded_box(16.0, 14.0, plate_t + 6.0, r=3.0)
+
+cad.part(frame, material="carbon", name="drone_frame")
+""",
+    },
+    "knurled_knob": {
+        "title": "Fluted Instrument Dial Knob",
+        "category": "Mechanical",
+        "prompt": "Design a 36mm diameter fluted rotary control knob with 18 grip flutes, chamfered top cap, pointer indicator, and 6mm shaft bore.",
+        "code": """# Parametric Fluted Instrument Dial Knob (mm)
+cad.set_title("Fluted Instrument Knob")
+
+outer_r = 18.0   # knob outer radius
+height = 20.0    # knob height
+flutes = 18      # grip flutes count
+bore_r = 3.1     # 6mm shaft clearance
+
+base = cad.cylinder(radius=outer_r, height=height - 2.5, center=False)
+cap = cad.cone(outer_r, outer_r - 2.4, 2.5, center=False).translate(0, 0, height - 2.5)
+knob = base + cap
+
+# Cut ergonomic grip flutes around perimeter
+for i in range(flutes):
+    ang = radians(i * (360.0 / flutes))
+    cut = cad.cylinder(radius=1.8, height=height - 2.0, segments=20, center=False).translate(
+        (outer_r + 0.5) * cos(ang), (outer_r + 0.5) * sin(ang), 1.5
+    )
+    knob = knob - cut
+
+# Shaft bore from bottom
+knob = knob - cad.cylinder(radius=bore_r, height=height - 4.0, center=False).translate(0, 0, -0.5)
+
+# Contrasting alloy top pointer indicator
+pointer = cad.beveled_box(outer_r * 0.65, 2.4, 1.6, bevel=0.4).translate(outer_r * 0.35, 0, height + 0.2)
+cad.part(knob, material="carbon", name="knob_body")
+cad.part(pointer, material="alloy", name="pointer_line")
+""",
+    },
+    "hex_organizer": {
+        "title": "Hexagonal Desk Tool Cup",
+        "category": "Maker",
+        "prompt": "Design an 82mm hexagonal desk organizer cup with chamfered base, 3mm walls, and flared top rim.",
+        "code": """# Parametric Hexagonal Desk Organizer Cup (mm)
+cad.set_title("Hexagonal Desk Tool Cup")
+
+radius = 42.0   # outer hex radius
+height = 88.0   # cup height
+wall = 3.2      # wall thickness
+
+hex_outer = [(radius * cos(radians(i * 60)), radius * sin(radians(i * 60))) for i in range(6)]
+hex_inner = [((radius - wall) * cos(radians(i * 60)), (radius - wall) * sin(radians(i * 60))) for i in range(6)]
+
+body = cad.extrude_polygon(hex_outer, height, center=False)
+hollow = cad.extrude_polygon(hex_inner, height, center=False).translate(0, 0, wall)
+rim_outer = cad.extrude_polygon([( (radius + 2.2) * cos(radians(i * 60)), (radius + 2.2) * sin(radians(i * 60))) for i in range(6)], 5.0, center=False).translate(0, 0, height - 5.0)
+cup = (body + rim_outer) - hollow
+
+cad.part(cup, material="paint_emerald", name="hex_cup")
 """,
     },
 }
@@ -420,7 +574,12 @@ class CADStudioEngine:
 
     def list_templates(self) -> list[dict[str, str]]:
         return [
-            {"id": tid, "title": t["title"], "prompt": t["prompt"]}
+            {
+                "id": tid,
+                "title": t["title"],
+                "category": t.get("category", "General"),
+                "prompt": t["prompt"],
+            }
             for tid, t in CAD_TEMPLATES.items()
         ]
 
@@ -446,8 +605,27 @@ class CADStudioEngine:
         meta = json.loads(meta_f.read_text(encoding="utf-8"))
         code_f = pdir / "script.py"
         svg_f = pdir / "blueprint.svg"
-        meta["code"] = code_f.read_text(encoding="utf-8") if code_f.exists() else ""
+        hist_f = pdir / "history.json"
+        code = code_f.read_text(encoding="utf-8") if code_f.exists() else ""
+        meta["code"] = code
+        meta["parameters"] = extract_script_parameters(code)
         meta["blueprint_svg"] = svg_f.read_text(encoding="utf-8") if svg_f.exists() else ""
+        if hist_f.exists():
+            try:
+                raw_h = json.loads(hist_f.read_text(encoding="utf-8"))
+                meta["history"] = [
+                    {
+                        "version": h.get("version"),
+                        "timestamp": h.get("timestamp"),
+                        "prompt": h.get("prompt", ""),
+                        "model_used": h.get("model_used", ""),
+                    }
+                    for h in raw_h
+                ]
+            except Exception:
+                meta["history"] = []
+        else:
+            meta["history"] = []
         return meta
 
     def delete_project(self, project_id: str) -> dict[str, Any]:
@@ -516,6 +694,27 @@ class CADStudioEngine:
         elif (pdir / "model.glb").exists():
             (pdir / "model.glb").unlink()
 
+        # Append version snapshot to project history.json (up to 15 versions for instant undo)
+        hist_f = pdir / "history.json"
+        history: list[dict[str, Any]] = []
+        if hist_f.exists():
+            try:
+                history = json.loads(hist_f.read_text(encoding="utf-8"))
+            except Exception:
+                history = []
+        if not history or history[-1].get("code") != code:
+            history.append(
+                {
+                    "version": len(history) + 1,
+                    "timestamp": now,
+                    "prompt": prompt[:140],
+                    "model_used": model_used,
+                    "code": code,
+                }
+            )
+            history = history[-15:]
+            hist_f.write_text(json.dumps(history, indent=1), encoding="utf-8")
+
         meta = {
             "id": pid,
             "title": artifact.title,
@@ -538,7 +737,51 @@ class CADStudioEngine:
             ],
         }
         (pdir / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-        return {**meta, "code": code, "blueprint_svg": artifact.blueprint_svg}
+        return {
+            **meta,
+            "code": code,
+            "parameters": extract_script_parameters(code),
+            "blueprint_svg": artifact.blueprint_svg,
+            "history": [
+                {
+                    "version": h["version"],
+                    "timestamp": h["timestamp"],
+                    "prompt": h["prompt"],
+                    "model_used": h["model_used"],
+                }
+                for h in history
+            ],
+        }
+
+    async def update_parameters(self, project_id: str, params: dict[str, float | int]) -> dict[str, Any]:
+        proj = self.get_project(project_id)
+        updated_code = apply_script_parameters(str(proj.get("code") or ""), params)
+        return await asyncio.to_thread(
+            self._save_build,
+            project_id=project_id,
+            prompt="Updated parametric sliders",
+            code=updated_code,
+            model_used="parametric-slider",
+            fallback_title=str(proj.get("title") or "CAD Model"),
+        )
+
+    async def restore_version(self, project_id: str, version: int) -> dict[str, Any]:
+        pdir = self._project_dir(project_id)
+        hist_f = pdir / "history.json"
+        if not hist_f.exists():
+            raise FileNotFoundError("No version history found for this project.")
+        history = json.loads(hist_f.read_text(encoding="utf-8"))
+        target = next((h for h in history if int(h.get("version", -1)) == int(version)), None)
+        if not target:
+            raise FileNotFoundError(f"Version v{version} not found.")
+        return await asyncio.to_thread(
+            self._save_build,
+            project_id=project_id,
+            prompt=f"Restored v{version}: {target.get('prompt', '')}",
+            code=str(target["code"]),
+            model_used=f"restored-v{version}",
+            fallback_title="Restored CAD Model",
+        )
 
     async def build_from_template(self, template_id: str) -> dict[str, Any]:
         tpl = CAD_TEMPLATES.get(template_id)
@@ -608,6 +851,8 @@ class CADStudioEngine:
         existing_code: str = "",
         project_id: str | None = None,
         model_key: str = "",
+        design_mode: str = "3d_solid",
+        quality: str = "standard",
     ) -> dict[str, Any]:
         clean_prompt = prompt.strip()
         if not clean_prompt:
@@ -630,16 +875,32 @@ class CADStudioEngine:
 
         base_url, identifier = await self.lmstudio.ensure_chat_model(chosen, context_length=16384)
 
+        mode_hint = ""
+        if design_mode == "3d_print":
+            mode_hint = (
+                "\nDESIGN MODE: 3D PRINT OPTIMIZED — ensure a flat bottom resting cleanly on z=0, "
+                "minimum wall thickness >= 2.2mm, zero floating parts, and minimal unsupported overhangs."
+            )
+        elif design_mode == "2d_drawing":
+            mode_hint = (
+                "\nDESIGN MODE: 2D TECHNICAL DRAWING / LASER CUT — use `cad.line2d`, `cad.rect2d`, "
+                "`cad.circle2d`, `cad.arc2d`, `cad.polyline2d`, and `cad.text2d` to create an accurate "
+                "dimensioned 2D engineering drawing in mm (do not create 3D solids)."
+            )
+
+        if quality == "ultra":
+            mode_hint += "\nDETAIL LEVEL: ULTRA HIGH DETAIL — use high segment counts (ring_points=44, subdivisions=4) and rich multi-material semantic details."
+
         if existing_code.strip():
             user_msg = (
                 f"Modify the existing parametric CAD script below to apply this user request:\n"
-                f"REQUEST: {clean_prompt}\n\n"
+                f"REQUEST: {clean_prompt}{mode_hint}\n\n"
                 f"EXISTING SCRIPT:\n```python\n{existing_code.strip()}\n```\n\n"
                 f"Return the complete updated Python CAD script."
             )
         else:
             user_msg = (
-                f"Design this CAD model/drawing in millimeters:\n{clean_prompt}\n\n"
+                f"Design this CAD model/drawing in millimeters:\n{clean_prompt}{mode_hint}\n\n"
                 "Return ONLY the complete parametric Python script using `cad`."
             )
 
@@ -657,12 +918,12 @@ class CADStudioEngine:
         code = _extract_python_code(raw_reply)
 
         # Attempt execution + critic-guided self-refinement (keeps highest-scoring watertight build!)
+        max_attempts = 1 if quality == "draft" else (4 if quality == "ultra" else 3)
         best_res: dict[str, Any] | None = None
         best_q = -1.0
-        best_artifact: CADBuildArtifact | None = None
         auto_healed = False
 
-        for attempt in range(3):
+        for attempt in range(max_attempts):
             try:
                 artifact = await asyncio.to_thread(
                     execute_cad_script, code, clean_prompt[:60]
@@ -672,7 +933,6 @@ class CADStudioEngine:
                 )
                 if q_score > best_q:
                     best_q = q_score
-                    best_artifact = artifact
                     best_res = await asyncio.to_thread(
                         self._save_build,
                         project_id=project_id or (best_res["id"] if best_res else None),
@@ -684,7 +944,7 @@ class CADStudioEngine:
                     best_res["quality_score"] = q_score
                     best_res["quality_issues"] = issues
 
-                if not issues or q_score >= 96.0 or attempt == 2:
+                if not issues or q_score >= 96.0 or attempt == max_attempts - 1:
                     break
 
                 # Feed concrete geometric critic feedback back to local LM Studio for refinement
@@ -709,9 +969,9 @@ class CADStudioEngine:
                 )
                 code = _extract_python_code(reply)
             except (CADExecutionError, CADSecurityError) as err:
-                if attempt == 2 and best_res is not None:
+                if attempt == max_attempts - 1 and best_res is not None:
                     break
-                if attempt == 2:
+                if attempt == max_attempts - 1:
                     raise
                 auto_healed = True
                 messages.append({"role": "assistant", "content": f"```python\n{code}\n```"})

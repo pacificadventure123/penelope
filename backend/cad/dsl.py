@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import io
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -714,6 +715,100 @@ class PenelopeCAD:
         )
 
 
+def extract_script_parameters(code: str) -> list[dict[str, Any]]:
+    """
+    Extracts editable top-level numeric parametric variables (e.g. `length = 120.0  # mm`)
+    from a CAD script so the UI can render live interactive dimension sliders.
+    """
+    params: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    pattern = re.compile(
+        r"^([a-zA-Z][a-zA-Z0-9_]{0,28})\s*=\s*(-?\d+(?:\.\d+)?)\s*(?:#\s*(.*))?$"
+    )
+    for line in code.splitlines():
+        m = pattern.match(line.strip())
+        if not m:
+            continue
+        name, val_str, comment = m.group(1), m.group(2), (m.group(3) or "").strip()
+        if name in seen or name.startswith("_"):
+            continue
+        seen.add(name)
+        is_int = "." not in val_str
+        val = int(val_str) if is_int else float(val_str)
+        if val <= 0:
+            pmin = round(val * 2.0 - 10.0, 2) if val < 0 else 0.0
+            pmax = max(10.0, abs(val) * 2.0)
+        else:
+            pmin = max(1 if is_int else 0.5, round(val * 0.35, 2))
+            pmax = round(val * 2.2, 2)
+        step = 1 if is_int else (0.5 if val < 30 else 1.0)
+        params.append(
+            {
+                "name": name,
+                "label": name.replace("_", " ").title(),
+                "value": val,
+                "min": int(pmin) if is_int else pmin,
+                "max": max(int(pmax), int(val) + 2) if is_int else max(pmax, val + 1.0),
+                "step": step,
+                "is_int": is_int,
+                "note": comment[:60],
+            }
+        )
+        if len(params) >= 16:
+            break
+    return params
+
+
+def apply_script_parameters(code: str, updates: dict[str, float | int]) -> str:
+    """Safely updates top-level numeric parameter assignments in a CAD script."""
+    if not updates:
+        return code
+    pattern = re.compile(
+        r"^(\s*)([a-zA-Z][a-zA-Z0-9_]{0,28})(\s*=\s*)(-?\d+(?:\.\d+)?)(\s*(?:#.*)?)$"
+    )
+    out_lines: list[str] = []
+    for line in code.splitlines():
+        m = pattern.match(line)
+        if m and m.group(2) in updates:
+            name = m.group(2)
+            raw_new = updates[name]
+            was_int = "." not in m.group(4)
+            formatted = str(int(round(float(raw_new)))) if was_int else f"{float(raw_new):.2f}".rstrip("0").rstrip(".")
+            if not was_int and "." not in formatted:
+                formatted += ".0"
+            out_lines.append(f"{m.group(1)}{name}{m.group(3)}{formatted}{m.group(5)}")
+        else:
+            out_lines.append(line)
+    return "\n".join(out_lines) + ("\n" if code.endswith("\n") else "")
+
+
+def _count_connected_parts(mesh: trimesh.Trimesh) -> int:
+    n_v = len(mesh.vertices)
+    if n_v == 0 or len(mesh.faces) == 0:
+        return 0
+    parent = list(range(n_v))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    used = set()
+    for a, b, c in mesh.faces:
+        ia, ib, ic = int(a), int(b), int(c)
+        used.add(ia)
+        used.add(ib)
+        used.add(ic)
+        ra, rb = find(ia), find(ib)
+        if ra != rb:
+            parent[rb] = ra
+        ra, rc = find(ia), find(ic)
+        if ra != rc:
+            parent[rc] = ra
+    return len({find(v) for v in used})
+
+
 def _validate_cad_ast(code: str) -> None:
     try:
         tree = ast.parse(code)
@@ -1144,17 +1239,33 @@ def execute_cad_script(code: str, fallback_title: str = "Penelope CAD Model") ->
             glb_bytes = None
 
         size = mesh.bounds[1] - mesh.bounds[0]
+        w_mm = round(float(size[0]), 2)
+        d_mm = round(float(size[1]), 2)
+        h_mm = round(float(size[2]), 2)
+        vol_cm3 = round(abs(float(mesh.volume)) / 1000.0, 2)
+        area_cm2 = round(float(mesh.area) / 100.0, 2)
+        # Practical FDM 3D printing estimate (PLA 1.24 g/cm³ @ ~28% effective shell+infill fill)
+        pla_g = round(max(0.5, vol_cm3 * 1.24 * 0.28 + area_cm2 * 0.045), 1)
+        est_cost = round((pla_g / 1000.0) * 20.0, 2)
+        est_min = int(max(8, round(pla_g * 2.1 + h_mm * 0.45)))
+        comps = _count_connected_parts(mesh)
         stats.update(
             {
                 "has_3d": True,
-                "width_mm": round(float(size[0]), 2),
-                "depth_mm": round(float(size[1]), 2),
-                "height_mm": round(float(size[2]), 2),
+                "width_mm": w_mm,
+                "depth_mm": d_mm,
+                "height_mm": h_mm,
                 "triangles": int(len(mesh.faces)),
                 "vertices": int(len(mesh.vertices)),
-                "volume_cm3": round(abs(float(mesh.volume)) / 1000.0, 2),
+                "volume_cm3": vol_cm3,
+                "surface_area_cm2": area_cm2,
                 "watertight": bool(mesh.is_watertight),
+                "connected_components": comps,
                 "material_parts": len(scene.geometry),
+                "pla_grams": pla_g,
+                "est_cost_usd": est_cost,
+                "est_print_min": est_min,
+                "fits_256_bed": bool(w_mm <= 256.0 and d_mm <= 256.0 and h_mm <= 256.0),
             }
         )
 

@@ -420,7 +420,32 @@ export interface CADStats {
   triangles: number
   vertices: number
   volume_cm3: number
+  surface_area_cm2?: number
   watertight: boolean
+  connected_components?: number
+  material_parts?: number
+  pla_grams?: number
+  est_cost_usd?: number
+  est_print_min?: number
+  fits_256_bed?: boolean
+}
+
+export interface CADParameter {
+  name: string
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  is_int: boolean
+  note?: string
+}
+
+export interface CADHistoryEntry {
+  version: number
+  timestamp: string
+  prompt: string
+  model_used: string
 }
 
 export interface CADProject {
@@ -433,14 +458,18 @@ export interface CADProject {
   updated_at: string
   exports: string[]
   code?: string
+  parameters?: CADParameter[]
+  history?: CADHistoryEntry[]
   blueprint_svg?: string
   generation_ms?: number
   auto_healed?: boolean
+  quality_score?: number
 }
 
 export interface CADTemplate {
   id: string
   title: string
+  category?: string
   prompt: string
 }
 

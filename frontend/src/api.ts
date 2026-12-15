@@ -495,6 +495,8 @@ export const api = {
     existing_code?: string
     project_id?: string | null
     model_key?: string
+    design_mode?: '3d_solid' | '3d_print' | '2d_drawing'
+    quality?: 'draft' | 'standard' | 'ultra'
   }) =>
     jsonFetch<CADProject>('/api/cad/generate', {
       method: 'POST',
@@ -511,6 +513,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  updateCadParams: (projectId: string, params: Record<string, number>) =>
+    jsonFetch<CADProject>(`/api/cad/projects/${encodeURIComponent(projectId)}/params`, {
+      method: 'POST',
+      body: JSON.stringify({ params }),
+    }),
+
+  restoreCadVersion: (projectId: string, version: number) =>
+    jsonFetch<CADProject>(
+      `/api/cad/projects/${encodeURIComponent(projectId)}/restore/${version}`,
+      { method: 'POST' },
+    ),
 }
 
 export interface StreamCallbacks {

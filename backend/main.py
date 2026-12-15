@@ -1828,6 +1828,8 @@ class CADGenerateRequest(BaseModel):
     existing_code: str = ""
     project_id: str | None = None
     model_key: str = ""
+    design_mode: str = "3d_solid"  # "3d_solid" | "3d_print" | "2d_drawing"
+    quality: str = "standard"  # "draft" | "standard" | "ultra"
 
 
 class CADRunCodeRequest(BaseModel):
@@ -1835,6 +1837,10 @@ class CADRunCodeRequest(BaseModel):
     project_id: str | None = None
     title: str = "Custom CAD Model"
     prompt: str = ""
+
+
+class CADUpdateParamsRequest(BaseModel):
+    params: dict[str, float | int]
 
 
 @app.get("/api/cad/templates")
@@ -1880,6 +1886,8 @@ async def api_cad_generate(req: CADGenerateRequest) -> dict[str, Any]:
             existing_code=req.existing_code,
             project_id=req.project_id,
             model_key=req.model_key,
+            design_mode=req.design_mode,
+            quality=req.quality,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1898,6 +1906,26 @@ async def api_cad_run_code(req: CADRunCodeRequest) -> dict[str, Any]:
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"CAD script error: {exc}") from exc
+
+
+@app.post("/api/cad/projects/{project_id}/params")
+async def api_cad_update_params(project_id: str, req: CADUpdateParamsRequest) -> dict[str, Any]:
+    try:
+        return await cad_studio.update_parameters(project_id, req.params)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Parameter update failed: {exc}") from exc
+
+
+@app.post("/api/cad/projects/{project_id}/restore/{version}")
+async def api_cad_restore_version(project_id: str, version: int) -> dict[str, Any]:
+    try:
+        return await cad_studio.restore_version(project_id, version)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Restore failed: {exc}") from exc
 
 
 @app.get("/api/cad/projects/{project_id}/export/{fmt}")
