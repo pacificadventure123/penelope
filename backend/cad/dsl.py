@@ -252,6 +252,161 @@ class PenelopeCAD:
             body = body - self.cylinder(radius=float(bore_r), height=float(thickness) + 4.0, center=True)
         return body
 
+    def loft_profile(
+        self,
+        stations: list[tuple[float, ...]] | list[list[float]],
+        *,
+        ring_points: int = 24,
+    ) -> Solid:
+        """
+        Builds a smooth, watertight 3D lofted solid along the X axis from cross-section stations.
+        Each station is `(x, width, z_bot, z_top)` or `(x, width, z_bot, z_top, top_width_ratio)`.
+        `top_width_ratio` (default 0.86) controls upper tumblehome/taper for curved automotive roofs,
+        fenders, hulls, or ergonomic housings.
+        """
+        if not stations or len(stations) < 2:
+            raise CADExecutionError("loft_profile requires at least 2 stations.")
+
+        parsed: list[tuple[float, float, float, float, float]] = []
+        for st in stations:
+            if len(st) < 4:
+                raise CADExecutionError("Each loft_profile station needs (x, width, z_bot, z_top[, top_ratio]).")
+            x = float(st[0])
+            w = max(1.0, float(st[1]))
+            zb = float(st[2])
+            zt = max(zb + 0.8, float(st[3]))
+            tr = float(st[4]) if len(st) >= 5 else 0.86
+            tr = max(0.25, min(1.0, tr))
+            parsed.append((x, w, zb, zt, tr))
+
+        parsed.sort(key=lambda item: item[0])
+        # Ensure strictly increasing X spacing
+        clean_stations: list[tuple[float, float, float, float, float]] = []
+        for st in parsed:
+            if clean_stations and abs(st[0] - clean_stations[-1][0]) < 1e-3:
+                continue
+            clean_stations.append(st)
+        if len(clean_stations) < 2:
+            raise CADExecutionError("loft_profile needs stations with distinct X coordinates.")
+
+        k = max(16, int(ring_points))
+        # Rounded superellipse cross-section parameterized counter-clockwise from +Y toward +Z
+        verts: list[tuple[float, float, float]] = []
+        for x, w, zb, zt, tr in clean_stations:
+            hw = w / 2.0
+            zh = (zt - zb) / 2.0
+            zmid = (zt + zb) / 2.0
+            for j in range(k):
+                ang = 2.0 * math.pi * (j / k)
+                ca = math.cos(ang)
+                sa = math.sin(ang)
+                # Superellipse exponent 0.65 gives smooth rounded automotive shoulders instead of harsh boxes
+                sy = math.copysign(abs(ca) ** 0.68, ca)
+                sz = math.copysign(abs(sa) ** 0.68, sa)
+                # Apply upper tumblehome taper smoothly on the upper half (sz > 0)
+                taper = 1.0 - (1.0 - tr) * max(0.0, sz)
+                vy = sy * hw * taper
+                vz = zmid + sz * zh
+                verts.append((x, vy, vz))
+
+        n_st = len(clean_stations)
+        faces: list[tuple[int, int, int]] = []
+        for i in range(n_st - 1):
+            r0 = i * k
+            r1 = (i + 1) * k
+            for j in range(k):
+                jn = (j + 1) % k
+                v00 = r0 + j
+                v01 = r0 + jn
+                v10 = r1 + j
+                v11 = r1 + jn
+                faces.append((v00, v01, v11))
+                faces.append((v00, v11, v10))
+
+        # Back cap (-X facing)
+        x0, _, zb0, zt0, _ = clean_stations[0]
+        c_back = len(verts)
+        verts.append((x0, 0.0, (zb0 + zt0) / 2.0))
+        for j in range(k):
+            jn = (j + 1) % k
+            faces.append((c_back, jn, j))
+
+        # Front cap (+X facing)
+        xm, _, zbm, ztm, _ = clean_stations[-1]
+        c_front = len(verts)
+        verts.append((xm, 0.0, (zbm + ztm) / 2.0))
+        base_last = (n_st - 1) * k
+        for j in range(k):
+            jn = (j + 1) % k
+            faces.append((c_front, base_last + j, base_last + jn))
+
+        mesh_obj = mf.Mesh(
+            vert_properties=np.asarray(verts, dtype=np.float32),
+            tri_verts=np.asarray(faces, dtype=np.uint32),
+        )
+        return Solid(mf.Manifold(mesh_obj))
+
+    def beveled_box(self, w: float, d: float, h: float, bevel: float = 2.0, center: bool = True) -> Solid:
+        w, d, h = float(w), float(d), float(h)
+        b = max(0.2, min(float(bevel), min(w, d, h) * 0.25))
+        sol = self.loft_profile(
+            [
+                (-w / 2.0, d - 2 * b, -h / 2.0 + b, h / 2.0 - b, 0.96),
+                (-w / 2.0 + b, d, -h / 2.0, h / 2.0, 0.98),
+                (w / 2.0 - b, d, -h / 2.0, h / 2.0, 0.98),
+                (w / 2.0, d - 2 * b, -h / 2.0 + b, h / 2.0 - b, 0.96),
+            ],
+            ring_points=20,
+        )
+        if not center:
+            sol = sol.translate(w / 2.0, d / 2.0, h / 2.0)
+        return sol
+
+    def wheel(
+        self,
+        outer_r: float = 14.0,
+        width: float = 10.0,
+        *,
+        rim_r: float | None = None,
+        spokes: int = 5,
+        hub_r: float | None = None,
+    ) -> Solid:
+        """
+        Detailed 3D mechanical wheel oriented along the Y axis (ready to roll along X).
+        Includes beveled tire shoulders, recessed alloy rim barrel, multi-spoke star pattern, and center hub.
+        """
+        r_out = max(4.0, float(outer_r))
+        w = max(3.0, float(width))
+        r_rim = float(rim_r) if rim_r is not None else r_out * 0.64
+        r_hub = float(hub_r) if hub_r is not None else r_rim * 0.34
+        bev = min(w * 0.18, r_out * 0.14)
+        mid_w = max(1.0, w - 2.0 * bev)
+
+        # Beveled tire outer profile (along Z before rotating to Y)
+        tire_mid = self.cylinder(radius=r_out, height=mid_w, segments=48, center=True)
+        sh_top = self.cone(r_out, r_out - bev * 0.7, bev, segments=48, center=True).translate(0, 0, (mid_w + bev) / 2.0)
+        sh_bot = self.cone(r_out - bev * 0.7, r_out, bev, segments=48, center=True).translate(0, 0, -(mid_w + bev) / 2.0)
+        tire = tire_mid + sh_top + sh_bot
+
+        # Recessed rim dish on both faces
+        dish_depth = w * 0.28
+        dish = self.cylinder(radius=r_rim, height=dish_depth + 1.0, segments=40, center=True)
+        wheel_solid = tire - dish.translate(0, 0, (w - dish_depth) / 2.0 + 0.4) - dish.translate(0, 0, -(w - dish_depth) / 2.0 - 0.4)
+
+        # Multi-spoke alloy star & center hub
+        hub = self.cylinder(radius=r_hub, height=w * 0.88, segments=28, center=True)
+        n_sp = max(3, min(int(spokes), 10))
+        spoke_len = r_rim * 0.96
+        spoke_w = max(1.3, r_rim * 0.19)
+        spoke_h = w * 0.72
+        spoke_parts: list[Solid] = [wheel_solid, hub]
+        for i in range(n_sp):
+            ang = i * (360.0 / n_sp)
+            sp = self.box(spoke_len, spoke_w, spoke_h, center=True).translate(spoke_len / 2.0, 0, 0).rotate(0, 0, ang)
+            spoke_parts.append(sp)
+
+        return self.union(*spoke_parts).rotate(90, 0, 0)
+
     # --- Functional Transforms & Booleans ---
 
     def union(self, *solids: Solid) -> Solid:

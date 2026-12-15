@@ -34,6 +34,26 @@ cad.text2d(25, 30, "100x60 PLATE")
     assert "<circle" in art.blueprint_svg
 
 
+def test_loft_profile_and_wheel_produce_watertight_solids() -> None:
+    code = """
+cad.set_title("Loft & Wheel Test")
+body = cad.loft_profile([
+    (-65, 52, 8, 24, 0.88),
+    (-25, 62, 8, 40, 0.70),
+    (15, 62, 8, 40, 0.70),
+    (45, 58, 8, 22, 0.85),
+    (68, 46, 8, 16, 0.90),
+])
+axle = cad.cylinder(radius=3.5, height=62, center=True).rotate(90, 0, 0)
+w = cad.wheel(outer_r=13.5, width=9.5, spokes=5)
+car = body + axle.translate(38, 0, 13.5) + w.translate(38, 30, 13.5) + w.translate(38, -30, 13.5)
+cad.set_result(car)
+"""
+    art = execute_cad_script(code)
+    assert art.stats["watertight"] is True
+    assert art.stats["triangles"] > 800
+
+
 def test_cad_sandbox_blocks_imports_and_dunders() -> None:
     with pytest.raises(CADSecurityError):
         execute_cad_script("import os\ncad.box(10,10,10)")
