@@ -8,6 +8,7 @@ import re
 import struct
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import ezdxf
@@ -293,7 +294,7 @@ class PenelopeCAD:
     All dimensions are in millimeters (mm). Z is up.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, base_mesh_path: Path | str | None = None) -> None:
         self._result: Solid | None = None
         self._parts: list[Solid] = []
         self._labeled_parts: list[tuple[str, str, Solid]] = []  # (name, material, solid)
@@ -301,6 +302,94 @@ class PenelopeCAD:
         self._entities_2d: list[dict[str, Any]] = []
         self._title: str = "Penelope CAD Model"
         self._fast_manifold_mode: bool = False
+        self._base_mesh_path: Path | None = Path(base_mesh_path) if base_mesh_path else None
+        self._base_mesh_cache: Solid | None = None
+        self._has_base_mesh: bool = False
+
+    def base_mesh(self) -> Solid:
+        """
+        Loads the project's frozen high-detail sculpted base mesh (`base_mesh.stl`) as an editable
+        watertight Solid so you can non-destructively add parametric attachments (`base + tow_hook`)
+        or precision cuts (`base - hole`) without regenerating or mutating the sculpted base!
+        """
+        if self._base_mesh_cache is not None:
+            self._has_base_mesh = True
+            return self._base_mesh_cache
+        if not self._base_mesh_path or not self._base_mesh_path.exists():
+            raise CADExecutionError(
+                "No frozen base mesh exists for this project. Use `cad.base_mesh()` only when refining an AI-sculpted or imported 3D model."
+            )
+        loaded = trimesh.load(str(self._base_mesh_path), file_type="stl")
+        if isinstance(loaded, trimesh.Scene):
+            loaded = loaded.dump(concatenate=True)
+        if not isinstance(loaded, trimesh.Trimesh) or len(loaded.faces) == 0:
+            raise CADExecutionError("Frozen base mesh is empty or invalid.")
+        loaded.merge_vertices()
+        m_mesh = mf.Mesh(
+            vert_properties=np.asarray(loaded.vertices, dtype=np.float32),
+            tri_verts=np.asarray(loaded.faces, dtype=np.uint32),
+        )
+        m_solid = mf.Manifold(m_mesh)
+        if m_solid.num_tri() == 0:
+            raise CADExecutionError("Frozen base mesh could not be loaded as a watertight Manifold solid.")
+        self._base_mesh_cache = Solid(m_solid)
+        self._has_base_mesh = True
+        return self._base_mesh_cache
+
+    def tow_hook(
+        self,
+        ring_r: float = 5.5,
+        tube_r: float = 1.9,
+        stem_len: float = 9.0,
+        bracket_w: float = 11.0,
+        bracket_h: float = 7.5,
+        bracket_t: float = 3.5,
+    ) -> Solid:
+        """
+        Precision CNC/forged tow hook extending along +X: mounting flange bracket at x=0,
+        solid cylindrical stem along +X, and heavy torus recovery ring at the tip.
+        """
+        rr = max(2.5, float(ring_r))
+        tr = max(0.9, min(float(tube_r), rr * 0.45))
+        sl = max(3.0, float(stem_len))
+        bw = max(6.0, float(bracket_w))
+        bh = max(4.5, float(bracket_h))
+        bt = max(2.0, float(bracket_t))
+        bracket = self.rounded_box(bt, bw, bh, r=min(1.2, bt * 0.35), center=True).translate(bt * 0.5, 0.0, 0.0)
+        stem = self.cylinder(radius=tr * 1.12, height=sl + bt * 0.6, segments=24, center=True).rotate(0, 90, 0).translate(bt * 0.5 + sl * 0.5, 0.0, 0.0)
+        ring = self.torus(rr, tr, major_seg=32, minor_seg=16).translate(bt * 0.5 + sl + rr - tr * 0.5, 0.0, 0.0)
+        return self.union(bracket, stem, ring)
+
+    def mounting_tab(
+        self,
+        width: float = 16.0,
+        length: float = 14.0,
+        thickness: float = 4.0,
+        hole_r: float = 2.2,
+    ) -> Solid:
+        """Rounded mounting ear/tab extending along +X with a centered vertical bolt clearance hole."""
+        w = max(6.0, float(width))
+        l = max(6.0, float(length))
+        th = max(2.0, float(thickness))
+        hr = max(0.0, min(float(hole_r), min(w, l) * 0.36))
+        tab = self.rounded_box(l, w, th, r=min(w * 0.42, l * 0.42), center=True).translate(l * 0.5, 0.0, 0.0)
+        if hr > 0.3:
+            hole = self.cylinder(radius=hr, height=th + 6.0, segments=24, center=True).translate(l * 0.62, 0.0, 0.0)
+            tab = tab - hole
+        return tab
+
+    def slice_bottom(self, solid: Solid, cut_z: float = 2.0) -> Solid:
+        """Slices `cut_z` mm off the bottom of `solid` to create a wide, flat 3D-printable base resting on z=0."""
+        bmin, bmax = solid.bounds
+        cz = max(0.2, min(float(cut_z), (bmax[2] - bmin[2]) * 0.45))
+        span_x = (bmax[0] - bmin[0]) + 40.0
+        span_y = (bmax[1] - bmin[1]) + 40.0
+        cutter_h = cz + 20.0
+        cx = (bmin[0] + bmax[0]) * 0.5
+        cy = (bmin[1] + bmax[1]) * 0.5
+        cutter = self.box(span_x, span_y, cutter_h, center=True).translate(cx, cy, bmin[2] + cz - cutter_h * 0.5)
+        sliced = solid - cutter
+        return sliced.translate(0.0, 0.0, -sliced.z_min)
 
     @contextmanager
     def _fast_manifold(self):
@@ -3729,10 +3818,11 @@ def execute_cad_script(
     fallback_title: str = "Penelope CAD Model",
     *,
     defer_heavy_exports: bool = False,
+    base_mesh_path: Path | str | None = None,
 ) -> CADBuildArtifact:
     """Safely executes a parametric PenelopeCAD script and builds STL, OBJ, DXF, and SVG Blueprint."""
     _validate_cad_ast(code)
-    cad = PenelopeCAD()
+    cad = PenelopeCAD(base_mesh_path=base_mesh_path)
     cad.set_title(fallback_title)
     if "cad.sculpt_" in code and not any(
         k in code for k in ("cad.fillet(", "cad.chamfer(", "cad.shell(", "cad.revolve(")
@@ -3923,8 +4013,8 @@ def execute_cad_script(
         scene = trimesh.Scene()
         if grouped_by_mat:
             # Visual GLB priority subtraction: prevent body paint from Z-fighting through cabin glass/lights
-            # (In fast sculpted mode, sculptors already position canopy/lights cleanly proud of body -> skip extra boolean!)
-            if cad._fast_manifold_mode:
+            # (Skip on fast sculpted mode or high-poly frozen base_mesh hybrids so 400k-tri GLB exports stay <1s!)
+            if cad._fast_manifold_mode or cad._has_base_mesh:
                 prio_union = None
                 low_keys: tuple[str, ...] = ()
             else:

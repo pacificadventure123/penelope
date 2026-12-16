@@ -6,7 +6,9 @@ import {
   Clock,
   Code2,
   Cpu,
+  Crosshair,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileCode2,
@@ -40,7 +42,7 @@ import type {
   InstalledModel,
 } from '../types'
 import { CadSketcher2D, type SketchExtrudePayload } from './CadSketcher2D'
-import { CadViewport3D } from './CadViewport3D'
+import { CadViewport3D, type SurfacePickPoint } from './CadViewport3D'
 
 interface CadStudioPanelProps {
   installedModels: InstalledModel[]
@@ -80,6 +82,15 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
   const [hiddenParts, setHiddenParts] = useState<string[]>([])
   const [opValue, setOpValue] = useState<number>(2.0)
   const [applyingOp, setApplyingOp] = useState(false)
+  const [desktopApps, setDesktopApps] = useState<
+    Array<{ id: string; name: string; format: string; role: string; installed: boolean; path: string }>
+  >([])
+  const [launchingApp, setLaunchingApp] = useState<string | null>(null)
+  const [pickMode, setPickMode] = useState(false)
+  const [pickedPoint, setPickedPoint] = useState<SurfacePickPoint | null>(null)
+  const [attachSizeMm, setAttachSizeMm] = useState<number>(12)
+  const [attachMat, setAttachMat] = useState<string>('paint_red')
+  const [attachingFeature, setAttachingFeature] = useState(false)
   const [importingFile, setImportingFile] = useState(false)
   const importInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -145,6 +156,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
     setHiddenParts([])
     setPartNames(proj.stats.part_names || [])
     setVisualInspection(proj.visual_inspection || null)
+    setPickedPoint(null)
     setViewMode(proj.stats.has_3d ? '3d' : 'blueprint')
     setReloadNonce(Date.now())
   }
@@ -167,18 +179,20 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
 
   const loadWorkspace = async () => {
     try {
-      const [tpls, projs, ks, mats, g3p] = await Promise.all([
+      const [tpls, projs, ks, mats, g3p, dapps] = await Promise.all([
         api.listCadTemplates(),
         api.listCadProjects(),
         api.getCadKernelStatus().catch(() => null),
         api.listCadMaterials().catch(() => []),
         api.listGen3dProviders().catch(() => []),
+        api.listCadDesktopApps().catch(() => ({ apps: [] })),
       ])
       setTemplates(tpls)
       setProjects(projs)
       if (ks) setKernelStatus(ks)
       if (mats.length) setMaterials(mats)
       if (g3p.length) setGen3dProviders(g3p)
+      if (dapps?.apps) setDesktopApps(dapps.apps)
       if (!activeProject && projs.length > 0) {
         const full = await api.getCadProject(projs[0].id)
         syncProjectState(full)
@@ -200,6 +214,58 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
       syncProjectState(full)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to open project')
+    }
+  }
+
+  const handleOpenInDesktopApp = async (appId: string) => {
+    if (!activeProject) return
+    setLaunchingApp(appId)
+    setError(null)
+    try {
+      const res = await api.openCadInDesktopApp(activeProject.id, appId)
+      setNotice(`Opened .${res.format.toUpperCase()} in ${res.app_name}.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open desktop app')
+    } finally {
+      setLaunchingApp(null)
+    }
+  }
+
+  const handleAttachFeature = async (
+    featureType: 'tow_hook' | 'mounting_tab' | 'boss' | 'hole' | 'slice_bottom',
+  ) => {
+    if (!activeProject) return
+    if (featureType !== 'slice_bottom' && !pickedPoint) {
+      setError('Click a spot on the 3D model first (with Click-to-Edit active) to place this feature.')
+      return
+    }
+    setAttachingFeature(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const pt = pickedPoint || { x: 0, y: 0, z: 0, nx: 1, ny: 0, nz: 0 }
+      const updated = await api.attachCadFeature(activeProject.id, {
+        feature_type: featureType,
+        x: pt.x,
+        y: pt.y,
+        z: pt.z,
+        nx: pt.nx,
+        ny: pt.ny,
+        nz: pt.nz,
+        size_mm: attachSizeMm,
+        protrusion_mm: attachSizeMm,
+        material: attachMat,
+      })
+      syncProjectState(updated)
+      setPickMode(false)
+      setNotice(
+        `Fused ${featureType.replace('_', ' ')} non-destructively onto your model — tweak its position/size live in Sliders or Undo in History!`,
+      )
+      setProjects(await api.listCadProjects())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Feature attachment failed')
+    } finally {
+      setAttachingFeature(false)
     }
   }
 
@@ -1173,6 +1239,80 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                     </div>
                   )}
 
+                  {/* Hybrid Click-to-Edit Placement Bar (Non-destructive tow hooks, tabs, bosses, holes & flat cuts) */}
+                  {activeProject.stats.has_3d && viewMode === '3d' && (pickMode || pickedPoint) && (
+                    <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-lg border border-fuchsia-400/35 bg-fuchsia-500/10 px-2.5 py-1.5 text-[10.5px]">
+                      <span className="flex items-center gap-1 font-bold text-fuchsia-200">
+                        <Crosshair className="h-3.5 w-3.5 text-fuchsia-400" />
+                        CLICK-TO-EDIT:
+                      </span>
+                      {pickedPoint ? (
+                        <span className="rounded bg-black/40 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200">
+                          ({pickedPoint.x}, {pickedPoint.y}, {pickedPoint.z}) mm
+                        </span>
+                      ) : (
+                        <span className="text-fuchsia-200/80">
+                          Click anywhere on the 3D surface (e.g. rear bumper) to pin a point…
+                        </span>
+                      )}
+                      <label className="flex items-center gap-1 text-slate-300">
+                        <span>Size:</span>
+                        <input
+                          type="number"
+                          min={2}
+                          max={50}
+                          step={1}
+                          value={attachSizeMm}
+                          onChange={(e) => setAttachSizeMm(Math.max(2, Number(e.target.value) || 12))}
+                          className="w-12 rounded border border-white/15 bg-[#12182b] px-1.5 py-0.5 font-mono text-[10px] text-cyan-200 outline-none"
+                        />
+                        <span>mm</span>
+                      </label>
+                      <select
+                        value={attachMat}
+                        onChange={(e) => setAttachMat(e.target.value)}
+                        className="rounded border border-white/15 bg-[#12182b] px-1.5 py-0.5 text-[10px] text-slate-200 outline-none"
+                      >
+                        <option value="paint_red">Red</option>
+                        <option value="chrome">Chrome</option>
+                        <option value="steel">Steel</option>
+                        <option value="anodized_black">Black</option>
+                        <option value="brass">Brass</option>
+                        <option value="alloy">Aluminum</option>
+                      </select>
+                      {(
+                        [
+                          { id: 'tow_hook', label: '+ Tow Hook' },
+                          { id: 'mounting_tab', label: '+ Tab' },
+                          { id: 'boss', label: '+ Boss' },
+                          { id: 'hole', label: '- Drill Hole' },
+                          { id: 'slice_bottom', label: '- Flat Base' },
+                        ] as const
+                      ).map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          disabled={attachingFeature || (f.id !== 'slice_bottom' && !pickedPoint)}
+                          onClick={() => handleAttachFeature(f.id)}
+                          className="rounded-md border border-fuchsia-400/40 bg-[#1a1330] px-2 py-0.5 font-semibold text-fuchsia-100 transition hover:bg-fuchsia-500/30 disabled:opacity-40"
+                        >
+                          {attachingFeature ? 'Fusing...' : f.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPickMode(false)
+                          setPickedPoint(null)
+                        }}
+                        className="ml-auto rounded p-0.5 text-slate-400 hover:text-white"
+                        title="Close Click-to-Edit"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+
                   {/* Active Canvas */}
                   {viewMode === '3d' && activeProject.stats.has_3d ? (
                     <CadViewport3D
@@ -1190,6 +1330,9 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                       onPartsDetected={(detected) => {
                         if (detected.length > 0) setPartNames(detected)
                       }}
+                      pickMode={pickMode}
+                      onTogglePickMode={() => setPickMode((v) => !v)}
+                      onSurfacePick={(pt) => setPickedPoint(pt)}
                     />
                   ) : viewMode === '4view' && activeProject.stats.has_3d ? (
                     <div className="flex flex-col gap-2 rounded-xl border border-cyan-500/25 bg-[#080d19] p-2.5">
@@ -1317,6 +1460,30 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                           .{fmt}
                         </a>
                       ))}
+                      {desktopApps.filter((a) => a.installed).length > 0 && (
+                        <>
+                          <span className="ml-1 font-semibold text-slate-400">Send To:</span>
+                          {desktopApps
+                            .filter((a) => a.installed)
+                            .map((app) => (
+                              <button
+                                key={app.id}
+                                type="button"
+                                disabled={launchingApp !== null}
+                                onClick={() => handleOpenInDesktopApp(app.id)}
+                                title={`${app.role} (.${app.format.toUpperCase()})`}
+                                className="flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-500/12 px-2 py-1 text-[10.5px] font-semibold text-emerald-200 transition hover:border-emerald-300/60 hover:bg-emerald-500/25 disabled:opacity-45"
+                              >
+                                <ExternalLink className="h-3 w-3 text-emerald-300" />
+                                {launchingApp === app.id
+                                  ? 'Opening...'
+                                  : app.id === 'explorer'
+                                    ? app.name
+                                    : `${app.name} (.${app.format.toUpperCase()})`}
+                              </button>
+                            ))}
+                        </>
+                      )}
                     </div>
 
                     {activeProject.stats.has_3d && (() => {

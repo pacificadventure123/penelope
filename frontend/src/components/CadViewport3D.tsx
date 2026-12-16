@@ -7,6 +7,7 @@ import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import {
   Box,
   Camera,
+  Crosshair,
   Eye,
   Grid,
   Layers,
@@ -21,6 +22,15 @@ import {
   X,
 } from 'lucide-react'
 
+export interface SurfacePickPoint {
+  x: number
+  y: number
+  z: number
+  nx: number
+  ny: number
+  nz: number
+}
+
 interface CadViewport3DProps {
   stlUrl: string | null
   glbUrl?: string | null
@@ -29,6 +39,9 @@ interface CadViewport3DProps {
   units?: 'mm' | 'cm' | 'in'
   hiddenParts?: string[]
   onPartsDetected?: (parts: string[]) => void
+  pickMode?: boolean
+  onTogglePickMode?: () => void
+  onSurfacePick?: (pick: SurfacePickPoint) => void
 }
 
 interface MeasureResult {
@@ -63,6 +76,9 @@ export function CadViewport3D({
   units = 'mm',
   hiddenParts = [],
   onPartsDetected,
+  pickMode = false,
+  onTogglePickMode,
+  onSurfacePick,
 }: CadViewport3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [wireframe, setWireframe] = useState(false)
@@ -105,9 +121,13 @@ export function CadViewport3D({
     maxDim: 120,
   })
 
-  // Keep latest measureMode & first picked point in refs for DOM click handler
+  // Keep latest measureMode, pickMode & first picked point in refs for DOM click handler
   const measureModeRef = useRef(measureMode)
   measureModeRef.current = measureMode
+  const pickModeRef = useRef(pickMode)
+  pickModeRef.current = pickMode
+  const onSurfacePickRef = useRef(onSurfacePick)
+  onSurfacePickRef.current = onSurfacePick
   const measureP1Ref = useRef<THREE.Vector3 | null>(null)
 
   const syncOrthoFrustum = (width: number, height: number) => {
@@ -484,7 +504,7 @@ export function CadViewport3D({
       pointerDownXY = [ev.clientX, ev.clientY]
     }
     const onPointerUp = (ev: PointerEvent) => {
-      if (!measureModeRef.current || !rootGroupRef.current || !activeCameraRef.current) return
+      if ((!measureModeRef.current && !pickModeRef.current) || !rootGroupRef.current || !activeCameraRef.current) return
       if (pointerDownXY) {
         const moveDist = Math.hypot(ev.clientX - pointerDownXY[0], ev.clientY - pointerDownXY[1])
         if (moveDist > 6) return // ignore orbit drags
@@ -500,7 +520,25 @@ export function CadViewport3D({
       })
       const hits = raycaster.intersectObjects(targetMeshes, false)
       if (!hits.length) return
-      const pt = hits[0].point.clone()
+      const hit = hits[0]
+      const pt = hit.point.clone()
+
+      if (pickModeRef.current && onSurfacePickRef.current) {
+        // Compute world-space outward surface normal and convert Three.js Y-up -> CAD Z-up
+        const nLocal = hit.face ? hit.face.normal.clone() : new THREE.Vector3(0, 1, 0)
+        const nMat = new THREE.Matrix3().getNormalMatrix(hit.object.matrixWorld)
+        const nWorld = nLocal.applyMatrix3(nMat).normalize()
+        drawMeasurementOverlay(pt, pt.clone().addScaledVector(nWorld, 14))
+        onSurfacePickRef.current({
+          x: Number(pt.x.toFixed(2)),
+          y: Number((-pt.z).toFixed(2)),
+          z: Number(pt.y.toFixed(2)),
+          nx: Number(nWorld.x.toFixed(3)),
+          ny: Number((-nWorld.z).toFixed(3)),
+          nz: Number(nWorld.y.toFixed(3)),
+        })
+        return
+      }
 
       if (!measureP1Ref.current) {
         measureP1Ref.current = pt
@@ -909,6 +947,26 @@ export function CadViewport3D({
           <Ruler className="h-3 w-3" />
           Measure
         </button>
+        {onTogglePickMode && (
+          <button
+            onClick={() => {
+              if (!pickMode) {
+                setMeasureMode(false)
+                setAutoRotate(false)
+              }
+              onTogglePickMode()
+            }}
+            title="Click anywhere on the 3D model to attach a tow hook, tab, boss, or drill a hole non-destructively!"
+            className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold transition ${
+              pickMode
+                ? 'bg-fuchsia-500 text-white shadow-sm shadow-fuchsia-500/40'
+                : 'text-fuchsia-200 hover:bg-fuchsia-500/20'
+            }`}
+          >
+            <Crosshair className="h-3 w-3" />
+            Click-to-Edit
+          </button>
+        )}
         <button
           onClick={() => setShowBBox((v) => !v)}
           title="Toggle 3D Bounding Box"
@@ -1164,7 +1222,7 @@ export function CadViewport3D({
       <div
         ref={containerRef}
         className={`h-full w-full ${
-          measureMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+          measureMode || pickMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
         }`}
       />
     </div>

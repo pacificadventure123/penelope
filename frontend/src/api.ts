@@ -1,5 +1,6 @@
 import type {
   AIActivityStatus,
+  AppsInventoryResponse,
   Attachment,
   AuditEntry,
   BrowserPageResponse,
@@ -19,6 +20,7 @@ import type {
   OperatorInspectElement,
   OperatorStatus,
   Settings,
+  ShopHubStatus,
   SystemStatus,
   VPNStatus,
   VideoItem,
@@ -595,6 +597,47 @@ export const api = {
 
   listGen3dProviders: () => jsonFetch<Gen3DProvider[]>('/api/cad/gen3d/providers'),
 
+  listCadDesktopApps: () =>
+    jsonFetch<{
+      apps: Array<{
+        id: string
+        name: string
+        format: string
+        role: string
+        installed: boolean
+        path: string
+      }>
+    }>('/api/cad/desktop-apps'),
+
+  openCadInDesktopApp: (projectId: string, appId: string) =>
+    jsonFetch<{ ok: boolean; app_id: string; app_name: string; file: string; format: string }>(
+      `/api/cad/projects/${encodeURIComponent(projectId)}/open-in-app`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ app_id: appId }),
+      },
+    ),
+
+  attachCadFeature: (
+    projectId: string,
+    payload: {
+      feature_type: 'tow_hook' | 'mounting_tab' | 'boss' | 'hole' | 'slice_bottom'
+      x: number
+      y: number
+      z: number
+      nx: number
+      ny: number
+      nz: number
+      size_mm?: number
+      protrusion_mm?: number
+      material?: string
+    },
+  ) =>
+    jsonFetch<CADProject>(`/api/cad/projects/${encodeURIComponent(projectId)}/attach-feature`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   generateGen3dMesh: async (payload: {
     prompt: string
     provider: string
@@ -648,6 +691,31 @@ export const api = {
       `/api/cad/projects/${encodeURIComponent(projectId)}/restore/${version}`,
       { method: 'POST' },
     ),
+
+  // Unified Shop Hub & Custom Apps Cleanup
+  getShopHubStatus: () => jsonFetch<ShopHubStatus>('/api/hub/shop/status'),
+
+  sendShopDogChat: (message: string, mode = 'smart') =>
+    jsonFetch<{ reply: string; source: string; snapshot?: Record<string, unknown> }>(
+      '/api/hub/shop/shopdog/chat',
+      {
+        method: 'POST',
+        body: JSON.stringify({ message, mode }),
+      },
+    ),
+
+  restartShopDog: () =>
+    jsonFetch<{ ok: boolean; stderr?: string }>('/api/hub/shop/shopdog/restart', {
+      method: 'POST',
+    }),
+
+  getAppsInventory: () => jsonFetch<AppsInventoryResponse>('/api/hub/apps/inventory'),
+
+  performAppAction: (appId: string, action: string) =>
+    jsonFetch<{ ok: boolean; message: string; moved?: string[] }>('/api/hub/apps/action', {
+      method: 'POST',
+      body: JSON.stringify({ app_id: appId, action }),
+    }),
 }
 
 export interface StreamCallbacks {

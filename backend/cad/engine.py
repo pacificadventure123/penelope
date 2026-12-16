@@ -1230,6 +1230,36 @@ class CADStudioEngine:
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(meta.get("title") or project_id)).strip("_")[:48] or project_id
         return fpath.read_bytes(), mime, f"{slug}{ext}"
 
+    def _resolve_base_mesh_path(self, project_id: str | None) -> Path | None:
+        """Returns the immutable frozen `base_mesh.stl` path for hybrid sculpted+parametric projects."""
+        if not project_id:
+            return None
+        pdir = self._project_dir(project_id)
+        base_f = pdir / "base_mesh.stl"
+        if base_f.exists():
+            return base_f
+        # Auto-migrate existing AI-sculpted / imported projects seamlessly on first hybrid edit!
+        stl_f = pdir / "model.stl"
+        script_f = pdir / "script.py"
+        if stl_f.exists() and script_f.exists():
+            try:
+                sc = script_f.read_text(encoding="utf-8", errors="ignore")
+                if any(
+                    k in sc
+                    for k in (
+                        "cad.base_mesh(",
+                        "Watertight single-solid sculpted",
+                        "# Imported ",
+                        "Colab Private",
+                        "Hunyuan3D",
+                    )
+                ):
+                    base_f.write_bytes(stl_f.read_bytes())
+                    return base_f
+            except Exception:
+                pass
+        return None
+
     def _save_build(
         self,
         *,
@@ -1238,8 +1268,11 @@ class CADStudioEngine:
         code: str,
         model_used: str,
         fallback_title: str = "Penelope CAD Model",
+        base_mesh_path: Path | None = None,
     ) -> dict[str, Any]:
-        cache_key = hashlib.sha256(f"{fallback_title}\n{code}".encode("utf-8")).hexdigest()
+        eff_base = base_mesh_path or self._resolve_base_mesh_path(project_id)
+        base_tag = f"{eff_base}:{eff_base.stat().st_mtime_ns}" if (eff_base and eff_base.exists()) else ""
+        cache_key = hashlib.sha256(f"{fallback_title}\n{base_tag}\n{code}".encode("utf-8")).hexdigest()
         with _ARTIFACT_CACHE_LOCK:
             cached = _ARTIFACT_CACHE.get(cache_key)
             if cached is not None:
@@ -1247,7 +1280,12 @@ class CADStudioEngine:
         if cached is not None:
             artifact = cached
         else:
-            artifact = execute_cad_script(code, fallback_title=fallback_title, defer_heavy_exports=True)
+            artifact = execute_cad_script(
+                code,
+                fallback_title=fallback_title,
+                defer_heavy_exports=True,
+                base_mesh_path=eff_base,
+            )
             with _ARTIFACT_CACHE_LOCK:
                 _ARTIFACT_CACHE[cache_key] = artifact
                 _ARTIFACT_CACHE.move_to_end(cache_key)
@@ -1593,10 +1631,19 @@ class CADStudioEngine:
         svg_text, dxf_bytes = _build_orthographic_blueprint(
             mesh, [], title, max_edges=450, watertight_flag=is_wt, vol_cm3_override=vol_cm3
         )
-        code = f'# {model_used_override}: {title}\ncad.set_title("{title}")\n# Watertight single-solid sculpted 3D CAD normalized to {w_mm} x {d_mm} x {h_mm} mm.\n# Ready to 3D print (.STL) or CNC CAM (.STEP) + 3-view .DXF/.SVG blueprints!\n'
+        b0, b1 = mesh.bounds
+        code = (
+            f'# Hybrid Sculpted + Parametric CAD ({model_used_override}): {title}\n'
+            f'# Frozen base mesh: {w_mm} x {d_mm} x {h_mm} mm '
+            f'(x=[{b0[0]:.1f}..{b1[0]:.1f}], y=[{b0[1]:.1f}..{b1[1]:.1f}], z=[0.0..{b1[2]:.1f}])\n'
+            f'cad.set_title("{title}")\n\n'
+            f'base = cad.base_mesh()\n'
+            f'cad.part(base, material="{mat_name}", name="sculpted_base")\n'
+        )
 
         (pdir / "script.py").write_text(code, encoding="utf-8")
         (pdir / "model.stl").write_bytes(stl_bytes)
+        (pdir / "base_mesh.stl").write_bytes(stl_bytes)
         if obj_bytes is not None:
             (pdir / "model.obj").write_bytes(obj_bytes)
         (pdir / "model.glb").write_bytes(glb_bytes)
@@ -2273,7 +2320,45 @@ class CADStudioEngine:
             prim_hints.append("Keep any bench test stand thin (8-10mm base + vertical mounting post overlapping >=4mm into the duct/boom!) — NEVER make a solid box equal to the full assembly height!")
         prim_block = "\nENGINEERING TOOLBOX REMINDERS:\n- " + "\n- ".join(prim_hints)
 
-        if existing_code.strip():
+        # Detect Hybrid Freeze-Base Refine mode (editing an AI-sculpted / imported mesh without regenerating it!)
+        base_mesh_path = self._resolve_base_mesh_path(project_id) if existing_code.strip() else None
+        is_hybrid_base = base_mesh_path is not None
+
+        if is_hybrid_base and base_mesh_path is not None:
+            bm = await asyncio.to_thread(_trimesh.load, str(base_mesh_path), file_type="stl")
+            if isinstance(bm, _trimesh.Scene):
+                bm = bm.dump(concatenate=True)
+            b0, b1 = bm.bounds
+            ext = b1 - b0
+            long_axis = "X" if ext[0] >= ext[1] else "Y"
+            # Normalize legacy stub scripts so LLM sees `base = cad.base_mesh()`
+            eff_existing = existing_code.strip()
+            if "cad.base_mesh(" not in eff_existing:
+                eff_existing = (
+                    f'cad.set_title("{clean_prompt[:55]}")\n'
+                    f'base = cad.base_mesh()\n'
+                    f'cad.part(base, material="alloy", name="sculpted_base")\n'
+                )
+            user_msg = (
+                f"HYBRID FREEZE-BASE PARAMETRIC EDIT MODE:\n"
+                f"You are adding or cutting precision parametric CAD features onto a FROZEN high-detail sculpted 3D model.\n"
+                f"CRITICAL RULES:\n"
+                f"1. ALWAYS load the frozen sculpted model with `base = cad.base_mesh()` — NEVER rebuild or replace the base object from scratch!\n"
+                f"2. Exact frozen `base` bounding box (mm): x=[{b0[0]:.1f}..{b1[0]:.1f}] (width {ext[0]:.1f}), "
+                f"y=[{b0[1]:.1f}..{b1[1]:.1f}] (depth {ext[1]:.1f}), z=[{b0[2]:.1f}..{b1[2]:.1f}] (height {ext[2]:.1f}). "
+                f"Longest horizontal axis is {long_axis}.\n"
+                f"3. Build ONLY the requested attachment(s) or cut(s) with clean top-level numeric variables (for live sliders!):\n"
+                f"   - For tow hooks: `hook = cad.tow_hook(ring_r=..., tube_r=..., stem_len=..., bracket_w=..., bracket_h=...)` "
+                f"(extends along +X by default; `.rotate(0, 0, 180)` for -X, `.rotate(0, 0, 90)` for +Y, `.rotate(0, 0, -90)` for -Y) "
+                f"then snap flush onto the bumper/face with `hook = cad.attach(base, hook, face='-x'|'+x'|'-y'|'+y', overlap=4.0, offset=(0, 0, z_off))`!\n"
+                f"   - For mounting tabs/brackets: `cad.mounting_tab(...)` or `cad.ribbed_bracket(...)` + `cad.attach(base, tab, ...)`!\n"
+                f"   - For holes/cuts: `base = base - cutter` (or `base = cad.slice_bottom(base, cut_z=...)` to flatten the bottom).\n"
+                f"   - Register BOTH `cad.part(base, material=..., name='sculpted_base')` AND `cad.part(new_part, material='paint_red'|'chrome'|'steel'|..., name=...)` so the added feature has contrasting PBR color and auto-fuses into 1 watertight printable solid!\n\n"
+                f"USER EDIT REQUEST: {clean_prompt}{mode_hint}\n\n"
+                f"EXISTING HYBRID SCRIPT:\n```python\n{eff_existing}\n```\n\n"
+                f"Return ONLY the complete updated Python CAD script."
+            )
+        elif existing_code.strip():
             user_msg = (
                 f"Modify the existing parametric CAD script below to apply this user request:\n"
                 f"REQUEST: {clean_prompt}{mode_hint}{prim_block}\n\n"
@@ -2310,7 +2395,7 @@ class CADStudioEngine:
         for attempt in range(max_attempts):
             try:
                 artifact = await asyncio.to_thread(
-                    execute_cad_script, code, clean_prompt[:60]
+                    execute_cad_script, code, clean_prompt[:60], base_mesh_path=base_mesh_path
                 )
                 q_score, issues = await asyncio.to_thread(
                     analyze_cad_quality, artifact, clean_prompt
@@ -2324,6 +2409,7 @@ class CADStudioEngine:
                         code=code,
                         model_used=chosen,
                         fallback_title=clean_prompt[:60],
+                        base_mesh_path=base_mesh_path,
                     )
                     best_res["quality_score"] = q_score
                     best_res["quality_issues"] = issues
@@ -2392,6 +2478,7 @@ class CADStudioEngine:
         should_vision_check = (
             use_vision_critic
             and quality != "draft"
+            and not is_hybrid_base
             and best_res.get("stats", {}).get("has_3d")
             and (quality == "ultra" or not used_showroom_builder or best_q < 88.0)
         )
@@ -2478,3 +2565,264 @@ class CADStudioEngine:
         best_res["generation_ms"] = round((time.perf_counter() - t0) * 1000)
         best_res["auto_healed"] = auto_healed
         return best_res
+
+    async def attach_feature(
+        self,
+        *,
+        project_id: str,
+        feature_type: str,
+        x: float = 0.0,
+        y: float = 0.0,
+        z: float = 15.0,
+        nx: float = 1.0,
+        ny: float = 0.0,
+        nz: float = 0.0,
+        size_mm: float = 12.0,
+        protrusion_mm: float = 12.0,
+        material: str = "paint_red",
+    ) -> dict[str, Any]:
+        """
+        Non-destructive interactive Click-to-Edit feature attachment/cut on ANY sculpted or parametric model!
+        Appends clean editable parametric code (with live sliders) onto the active project without
+        regenerating or mutating the underlying solid/sculpt.
+        """
+        proj = self.get_project(project_id)
+        if not proj:
+            raise FileNotFoundError(f"CAD project '{project_id}' not found.")
+
+        ft = (feature_type or "tow_hook").strip().lower()
+        if ft not in {"tow_hook", "mounting_tab", "boss", "hole", "slice_bottom"}:
+            raise ValueError(f"Unsupported feature_type '{feature_type}'.")
+
+        base_mesh_path = self._resolve_base_mesh_path(project_id)
+        code = str(proj.get("code") or "").strip()
+        if base_mesh_path is not None and "cad.base_mesh(" not in code:
+            title_safe = str(proj.get("title") or "Sculpted CAD").replace('"', "'")
+            code = (
+                f'cad.set_title("{title_safe}")\n\n'
+                f'base = cad.base_mesh()\n'
+                f'cad.part(base, material="alloy", name="sculpted_base")\n'
+            )
+
+        # Compute clean orientation angles aligning local +X (for tow_hook / tab) or +Z (for boss / hole) to clicked surface normal
+        n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if n_len < 1e-4:
+            ux, uy, uz = 1.0, 0.0, 0.0
+        else:
+            ux, uy, uz = nx / n_len, ny / n_len, nz / n_len
+        yaw_deg = round(math.degrees(math.atan2(uy, ux)), 1)
+        pitch_deg = round(-math.degrees(math.asin(max(-1.0, min(1.0, uz)))), 1)
+
+        # Unique sequential feature prefix so multiple attachments each get their own live sliders
+        existing_idx = len(re.findall(r"# --- Click-to-Edit Feature #", code)) + 1
+        tag = f"f{existing_idx}"
+        mat_clean = material if material in CAD_MATERIALS else "paint_red"
+        sz = max(2.0, min(float(size_mm), 60.0))
+        prot = max(2.0, min(float(protrusion_mm), 60.0))
+        rx, ry, rz = round(float(x), 2), round(float(y), 2), round(float(z), 2)
+
+        if ft == "tow_hook":
+            snippet = (
+                f"\n# --- Click-to-Edit Feature #{existing_idx}: Parametric Tow Hook ---\n"
+                f"{tag}_ring_r = {round(sz * 0.48, 2)}   # Tow hook ring radius (mm)\n"
+                f"{tag}_stem = {round(prot * 0.65, 2)}     # Tow hook extension stem (mm)\n"
+                f"{tag}_x = {rx}\n"
+                f"{tag}_y = {ry}\n"
+                f"{tag}_z = {rz}\n"
+                f"_{tag} = cad.tow_hook(ring_r={tag}_ring_r, tube_r=max(1.4, {tag}_ring_r * 0.34), stem_len={tag}_stem, bracket_w={tag}_ring_r * 2.1, bracket_h={tag}_ring_r * 1.45)\n"
+                f"_{tag} = _{tag}.translate(-3.0, 0.0, 0.0).rotate(0.0, {pitch_deg}, {yaw_deg}).translate({tag}_x, {tag}_y, {tag}_z)\n"
+                f'cad.part(_{tag}, material="{mat_clean}", name="tow_hook_{existing_idx}")\n'
+            )
+            desc = f"Added parametric tow hook at ({rx}, {ry}, {rz}) mm"
+        elif ft == "mounting_tab":
+            snippet = (
+                f"\n# --- Click-to-Edit Feature #{existing_idx}: Mounting Tab ---\n"
+                f"{tag}_width = {round(sz * 1.35, 2)}   # Mounting tab width (mm)\n"
+                f"{tag}_len = {round(prot, 2)}        # Mounting tab length (mm)\n"
+                f"{tag}_hole_r = {round(max(1.5, sz * 0.19), 2)}  # Bolt hole radius (mm)\n"
+                f"{tag}_x = {rx}\n"
+                f"{tag}_y = {ry}\n"
+                f"{tag}_z = {rz}\n"
+                f"_{tag} = cad.mounting_tab(width={tag}_width, length={tag}_len, thickness=max(3.0, {tag}_width * 0.24), hole_r={tag}_hole_r)\n"
+                f"_{tag} = _{tag}.translate(-3.0, 0.0, 0.0).rotate(0.0, {pitch_deg}, {yaw_deg}).translate({tag}_x, {tag}_y, {tag}_z)\n"
+                f'cad.part(_{tag}, material="{mat_clean}", name="mounting_tab_{existing_idx}")\n'
+            )
+            desc = f"Added mounting tab at ({rx}, {ry}, {rz}) mm"
+        elif ft == "boss":
+            snippet = (
+                f"\n# --- Click-to-Edit Feature #{existing_idx}: Cylindrical Boss / Pin ---\n"
+                f"{tag}_radius = {round(sz * 0.5, 2)}   # Boss radius (mm)\n"
+                f"{tag}_height = {round(prot, 2)}       # Boss protrusion (mm)\n"
+                f"{tag}_x = {rx}\n"
+                f"{tag}_y = {ry}\n"
+                f"{tag}_z = {rz}\n"
+                f"_{tag} = cad.cylinder(radius={tag}_radius, height={tag}_height + 4.0, segments=32, center=True).rotate(0.0, 90.0, 0.0).translate({tag}_height * 0.5 - 1.5, 0.0, 0.0)\n"
+                f"_{tag} = _{tag}.rotate(0.0, {pitch_deg}, {yaw_deg}).translate({tag}_x, {tag}_y, {tag}_z)\n"
+                f'cad.part(_{tag}, material="{mat_clean}", name="boss_{existing_idx}")\n'
+            )
+            desc = f"Added cylindrical boss at ({rx}, {ry}, {rz}) mm"
+        elif ft == "hole":
+            # Cut hole directly out of every registered solid in the active script
+            snippet = (
+                f"\n# --- Click-to-Edit Feature #{existing_idx}: Precision Drill Bore ---\n"
+                f"{tag}_hole_r = {round(sz * 0.5, 2)}   # Drill hole radius (mm)\n"
+                f"{tag}_depth = {round(max(prot, 18.0), 2)}  # Bore depth (mm)\n"
+                f"{tag}_x = {rx}\n"
+                f"{tag}_y = {ry}\n"
+                f"{tag}_z = {rz}\n"
+                f"_{tag}_cut = cad.cylinder(radius={tag}_hole_r, height={tag}_depth, segments=32, center=True).rotate(0.0, 90.0, 0.0).rotate(0.0, {pitch_deg}, {yaw_deg}).translate({tag}_x, {tag}_y, {tag}_z)\n"
+                f"if 'base' in locals():\n"
+                f"    base = base - _{tag}_cut\n"
+                f"    cad._labeled_parts = [(n, m, s - _{tag}_cut) for (n, m, s) in cad._labeled_parts]\n"
+                f"else:\n"
+                f"    cad._labeled_parts = [(n, m, s - _{tag}_cut) for (n, m, s) in cad._labeled_parts]\n"
+                f"    if cad._result is not None:\n"
+                f"        cad._result = cad._result - _{tag}_cut\n"
+            )
+            desc = f"Drilled Ø{round(sz, 1)} mm bore at ({rx}, {ry}, {rz}) mm"
+        else:  # slice_bottom
+            cut_mm = round(max(0.5, min(sz, 25.0)), 2)
+            snippet = (
+                f"\n# --- Click-to-Edit Feature #{existing_idx}: Flat 3D-Print Base Slice ---\n"
+                f"{tag}_flat_cut_z = {cut_mm}   # Bottom mm sliced flat for print bed adhesion\n"
+                f"if cad._labeled_parts:\n"
+                f"    cad._labeled_parts = [(n, m, cad.slice_bottom(s, cut_z={tag}_flat_cut_z)) for (n, m, s) in cad._labeled_parts]\n"
+                f"elif cad._result is not None:\n"
+                f"    cad._result = cad.slice_bottom(cad._result, cut_z={tag}_flat_cut_z)\n"
+            )
+            desc = f"Sliced bottom {cut_mm} mm flat for 3D print bed adhesion"
+
+        new_code = code.rstrip() + "\n" + snippet
+        return await asyncio.to_thread(
+            self._save_build,
+            project_id=project_id,
+            prompt=desc,
+            code=new_code,
+            model_used=f"hybrid-click-edit ({ft})",
+            fallback_title=str(proj.get("title") or "Edited CAD Model"),
+            base_mesh_path=base_mesh_path,
+        )
+
+    @staticmethod
+    def detect_desktop_cad_apps() -> list[dict[str, Any]]:
+        """Detects installed desktop CAD, sculpting, and 3D-printing slicer applications on Windows."""
+        import glob as _glob
+        import os as _os
+        import shutil as _shutil
+
+        specs = [
+            (
+                "freecad",
+                "FreeCAD",
+                "step",
+                "CNC CAM & Parametric B-Rep",
+                [_shutil.which("FreeCAD"), _shutil.which("freecad")]
+                + _glob.glob(r"C:\Program Files\FreeCAD*\bin\FreeCAD.exe")
+                + _glob.glob(r"C:\Users\*\AppData\Local\Programs\FreeCAD*\bin\FreeCAD.exe"),
+            ),
+            (
+                "bambu",
+                "Bambu Studio",
+                "stl",
+                "3D Print Slicer",
+                _glob.glob(r"C:\Program Files\Bambu Studio\bambu-studio.exe"),
+            ),
+            (
+                "orcaslicer",
+                "OrcaSlicer",
+                "stl",
+                "3D Print Slicer",
+                [_shutil.which("orca-slicer")]
+                + _glob.glob(r"C:\Program Files\OrcaSlicer\orca-slicer.exe")
+                + _glob.glob(r"C:\Users\*\AppData\Local\Programs\OrcaSlicer\orca-slicer.exe"),
+            ),
+            (
+                "blender",
+                "Blender",
+                "glb",
+                "Visual Renders & Sculpting",
+                [_shutil.which("blender")]
+                + _glob.glob(r"C:\Program Files\Blender Foundation\Blender*\blender.exe"),
+            ),
+            (
+                "prusaslicer",
+                "PrusaSlicer",
+                "stl",
+                "3D Print Slicer",
+                _glob.glob(r"C:\Program Files\Prusa3D\PrusaSlicer\prusa-slicer.exe"),
+            ),
+            (
+                "cura",
+                "UltiMaker Cura",
+                "stl",
+                "3D Print Slicer",
+                _glob.glob(r"C:\Program Files\UltiMaker Cura*\UltiMaker-Cura.exe"),
+            ),
+            (
+                "fusion360",
+                "Fusion 360",
+                "step",
+                "CNC CAM & CAD",
+                _glob.glob(r"C:\Users\*\AppData\Local\Autodesk\webdeploy\production\*\Fusion360.exe"),
+            ),
+        ]
+        found: list[dict[str, Any]] = []
+        for app_id, name, fmt, role, candidates in specs:
+            exe = next((p for p in candidates if p and _os.path.exists(p)), "")
+            found.append(
+                {
+                    "id": app_id,
+                    "name": name,
+                    "format": fmt,
+                    "role": role,
+                    "installed": bool(exe),
+                    "path": exe,
+                }
+            )
+        # Always-available OS bridge actions
+        found.append(
+            {
+                "id": "explorer",
+                "name": "Show Folder",
+                "format": "stl",
+                "role": "Open project files in Explorer",
+                "installed": True,
+                "path": "explorer.exe",
+            }
+        )
+        return found
+
+    def open_project_in_desktop_app(self, project_id: str, app_id: str) -> dict[str, Any]:
+        """Materializes the matching CAD export (.STEP / .STL / .GLB) and opens it in an installed desktop app."""
+        import subprocess as _subprocess
+
+        pdir = self._project_dir(project_id)
+        if not pdir.exists():
+            raise FileNotFoundError(f"CAD project '{project_id}' not found.")
+
+        apps = {a["id"]: a for a in self.detect_desktop_cad_apps()}
+        target = apps.get((app_id or "").strip().lower())
+        if not target or not target["installed"]:
+            raise ValueError(f"Desktop app '{app_id}' is not installed on this machine.")
+
+        fmt = target["format"]
+        # Ensure the exact export file exists on disk (triggers lazy QEM .STEP export if needed!)
+        self.get_export_file(project_id, fmt)
+        fname_map = {"step": "model.step", "stl": "model.stl", "glb": "model.glb", "obj": "model.obj", "dxf": "drawing.dxf"}
+        fpath = (pdir / fname_map[fmt]).resolve()
+        if not fpath.exists():
+            raise FileNotFoundError(f"Export file '{fpath.name}' missing for project '{project_id}'.")
+
+        if target["id"] == "explorer":
+            _subprocess.Popen(["explorer.exe", f"/select,{fpath}"])
+        else:
+            _subprocess.Popen([target["path"], str(fpath)])
+
+        return {
+            "ok": True,
+            "app_id": target["id"],
+            "app_name": target["name"],
+            "file": str(fpath),
+            "format": fmt,
+        }
+

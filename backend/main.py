@@ -27,6 +27,7 @@ from backend.cad.engine import CADStudioEngine
 from backend.db import Database
 from backend.google_workspace import tools as gtools
 from backend.google_workspace.auth import GoogleAuthError, GoogleAuthManager
+from backend.hub import service as hub_service
 from backend.llm.lmstudio import LMStudioClient, LMStudioError
 from backend.llm.router import ModelRouter
 from backend.memory.store import MemoryStore
@@ -2129,6 +2130,64 @@ async def api_cad_restore_version(project_id: str, version: int) -> dict[str, An
         raise HTTPException(status_code=400, detail=f"Restore failed: {exc}") from exc
 
 
+@app.get("/api/cad/desktop-apps")
+async def api_cad_desktop_apps() -> dict[str, Any]:
+    return {"apps": cad_studio.detect_desktop_cad_apps()}
+
+
+class CadOpenInAppRequest(BaseModel):
+    app_id: str
+
+
+@app.post("/api/cad/projects/{project_id}/open-in-app")
+async def api_cad_open_in_app(project_id: str, req: CadOpenInAppRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(cad_studio.open_project_in_desktop_app, project_id, req.app_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Could not launch desktop CAD app: {exc}") from exc
+
+
+class CadAttachFeatureRequest(BaseModel):
+    feature_type: str = "tow_hook"
+    x: float = 0.0
+    y: float = 0.0
+    z: float = 15.0
+    nx: float = 1.0
+    ny: float = 0.0
+    nz: float = 0.0
+    size_mm: float = 12.0
+    protrusion_mm: float = 12.0
+    material: str = "paint_red"
+
+
+@app.post("/api/cad/projects/{project_id}/attach-feature")
+async def api_cad_attach_feature(project_id: str, req: CadAttachFeatureRequest) -> dict[str, Any]:
+    try:
+        return await cad_studio.attach_feature(
+            project_id=project_id,
+            feature_type=req.feature_type,
+            x=req.x,
+            y=req.y,
+            z=req.z,
+            nx=req.nx,
+            ny=req.ny,
+            nz=req.nz,
+            size_mm=req.size_mm,
+            protrusion_mm=req.protrusion_mm,
+            material=req.material,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Attach feature failed: {exc}") from exc
+
+
 @app.get("/api/cad/projects/{project_id}/export/{fmt}")
 async def api_cad_export(project_id: str, fmt: str) -> Response:
     try:
@@ -2145,6 +2204,60 @@ async def api_cad_export(project_id: str, fmt: str) -> Response:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------- Unified Shop Hub (ShopCam, OneHome Mom/Dad, ShopDog) & App Cleanup ----------
+
+
+class ShopDogChatRequest(BaseModel):
+    message: str
+    mode: str = "smart"
+
+
+class AppCleanupActionRequest(BaseModel):
+    app_id: str
+    action: str  # archive | delete | open_folder | launch_skydive | stop_skydive
+
+
+@app.get("/api/hub/shop/status")
+async def api_hub_shop_status() -> dict[str, Any]:
+    return await hub_service.get_shop_hub_status()
+
+
+@app.get("/api/hub/shop/camera/{cam_id}")
+async def api_hub_shop_camera(cam_id: str) -> FileResponse:
+    path = hub_service.get_camera_image_path(cam_id)
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"Camera snapshot not found: {cam_id}")
+    return FileResponse(str(path), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/hub/shop/shopdog/chat")
+async def api_hub_shopdog_chat(req: ShopDogChatRequest) -> dict[str, Any]:
+    try:
+        return await hub_service.send_shopdog_chat(req.message, req.mode)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/hub/shop/shopdog/restart")
+async def api_hub_shopdog_restart() -> dict[str, Any]:
+    return await hub_service.restart_shopdog_remote()
+
+
+@app.get("/api/hub/apps/inventory")
+async def api_hub_apps_inventory() -> dict[str, Any]:
+    return await hub_service.get_apps_inventory()
+
+
+@app.post("/api/hub/apps/action")
+async def api_hub_apps_action(req: AppCleanupActionRequest) -> dict[str, Any]:
+    try:
+        return await hub_service.perform_app_action(req.app_id, req.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 # ---------- Audit Log ----------

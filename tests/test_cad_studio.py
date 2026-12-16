@@ -380,3 +380,69 @@ def test_watertight_solid_repair_and_qem_step_export() -> None:
     assert step_bytes is not None and b"ISO-10303-21;" in step_bytes[:200]
 
 
+def test_hybrid_freeze_base_mesh_attach_feature_and_desktop_bridge(tmp_path, monkeypatch) -> None:
+    """Hybrid Freeze-Base cad.base_mesh() fuses tow hooks / tabs / holes onto sculpted meshes non-destructively."""
+    import asyncio
+    import trimesh
+    from backend.cad import engine as cad_engine
+    from backend.cad.engine import CADStudioEngine
+
+    # 1) Direct DSL primitives: tow_hook, mounting_tab, slice_bottom
+    prim_code = """
+cad.set_title("Tow Hook & Tab Test")
+b = cad.box(40, 24, 16, center=False)
+hook = cad.attach(b, cad.tow_hook(ring_r=5.5, stem_len=9.0), face="+x", overlap=3.0)
+tab = cad.attach(b, cad.mounting_tab(width=14.0, length=12.0, thickness=4.0, hole_r=2.2).rotate(0, 0, 180), face="-x", overlap=3.0)
+b = cad.slice_bottom(b, cut_z=1.5)
+cad.part(b, material="alloy", name="body")
+cad.part(hook, material="paint_red", name="tow_hook")
+cad.part(tab, material="steel", name="tab")
+"""
+    art = execute_cad_script(prim_code, defer_heavy_exports=True)
+    assert art.stats["watertight"] is True
+    assert art.stats["connected_components"] == 1
+    assert art.stats["material_parts"] == 3
+
+    # 2) Hybrid Freeze-Base attach_feature() on an imported STL base mesh
+    monkeypatch.setattr(cad_engine, "CAD_PROJECTS_DIR", tmp_path)
+    eng = CADStudioEngine(lmstudio=None)  # type: ignore[arg-type]
+    raw_stl = trimesh.creation.box(extents=(60.0, 120.0, 40.0)).export(file_type="stl")
+    imported = asyncio.run(eng.import_uploaded_file(raw_bytes=raw_stl, filename="sculpted_car.stl"))
+    pid = imported["id"]
+    try:
+        assert (tmp_path / pid / "base_mesh.stl").exists()
+        assert "cad.base_mesh()" in imported["code"]
+
+        # Attach a bright red parametric tow hook on the +Y rear face
+        edited = asyncio.run(
+            eng.attach_feature(
+                project_id=pid,
+                feature_type="tow_hook",
+                x=0.0,
+                y=58.0,
+                z=14.0,
+                nx=0.0,
+                ny=1.0,
+                nz=0.0,
+                size_mm=12.0,
+                protrusion_mm=14.0,
+                material="paint_red",
+            )
+        )
+        assert edited["stats"]["watertight"] is True
+        assert edited["stats"]["connected_components"] == 1
+        assert edited["stats"]["material_parts"] == 2
+        assert edited["stats"]["depth_mm"] > imported["stats"]["depth_mm"] + 8.0
+        param_names = [p["name"] for p in edited["parameters"]]
+        assert "f1_ring_r" in param_names and "f1_y" in param_names
+
+        # Desktop CAD bridge detection always returns valid entries including explorer
+        apps = eng.detect_desktop_cad_apps()
+        assert any(a["id"] == "explorer" and a["installed"] is True for a in apps)
+        assert any(a["id"] == "freecad" for a in apps)
+        assert any(a["id"] == "blender" for a in apps)
+    finally:
+        eng.delete_project(pid)
+
+
+
