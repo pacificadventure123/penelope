@@ -18,6 +18,7 @@ from backend.operator.actions import (
 )
 from backend.operator.brains import plan_hybrid_step, plan_uitars_step
 from backend.operator.overlay import DesktopOverlayHUD
+from backend.operator.paint_sim import run_local_masterwork_simulation
 from backend.operator.screen import (
     ScreenSnapshot,
     capture_desktop_snapshot,
@@ -280,6 +281,106 @@ class DesktopOperatorEngine:
             brain = self._state["brain"]
             goal = self._state["goal"]
 
+            # Pure-local Multi-Pass Masterwork Paint mode when user asks for detailed/masterwork Paint art
+            goal_low = goal.lower()
+            is_paint_masterwork = (
+                brain == "hybrid"
+                and "paint" in goal_low
+                and any(
+                    kw in goal_low
+                    for kw in ("masterwork", "masterpiece", "detailed", "painting", "artwork", "sunset", "landscape", "shaded", "realistic")
+                )
+            )
+            if is_paint_masterwork:
+                t_mw = time.perf_counter()
+                self._state["current_step"] = 1
+                act_tok = self.lmstudio.begin_activity(
+                    f"Paint Masterwork Sim: {goal[:36]}",
+                    self._state["model_key"],
+                    kind="pilot",
+                )
+                try:
+                    sim = await run_local_masterwork_simulation(
+                        base_url=base_url,
+                        model=identifier,
+                        subject=goal,
+                        polish_rounds=2,
+                        target_score=86,
+                        status_callback=_status_cb,
+                    )
+                finally:
+                    self.lmstudio.end_activity(act_tok)
+
+                self._state["steps"].append(
+                    {
+                        "step": 1,
+                        "thought": f"Simulated 4-stage painterly artwork offscreen ({sim['stroke_count']} strokes, Critic {sim['best_score']}/100).",
+                        "action": "paint_sim",
+                        "detail": f"Offscreen simulation complete — Critic {sim['best_score']}/100 ({sim['elapsed_s']}s)",
+                        "ms": round((time.perf_counter() - t_mw) * 1000),
+                        "status": "ok",
+                    }
+                )
+                if self._cancel_requested:
+                    self._state["status"] = "stopped"
+                    self._state["finished_at"] = _utc_iso()
+                    return
+
+                self._state["current_step"] = 2
+                self._state["status_message"] = "Opening MS Paint and painting winning masterwork live..."
+                snap0 = await asyncio.to_thread(
+                    capture_desktop_snapshot, monitor_index=monitor_index, include_uia=True
+                )
+                if "paint" not in (snap0.active_window or "").lower():
+                    await asyncio.to_thread(
+                        execute_desktop_action,
+                        {"action": "open_app", "app": "paint"},
+                        snap0,
+                        overlay=self.overlay,
+                        show_overlay=False,
+                        dry_run=bool(self._state["dry_run"]),
+                    )
+                    await asyncio.sleep(1.2)
+                    snap0 = await asyncio.to_thread(
+                        capture_desktop_snapshot, monitor_index=monitor_index, include_uia=True
+                    )
+
+                t_draw = time.perf_counter()
+                res_draw = await asyncio.to_thread(
+                    execute_desktop_action,
+                    {
+                        "action": "draw_strokes",
+                        "coord_space": "canvas100",
+                        "brush_size": 5.0,
+                        "allow_custom_rgb": True,
+                        "strokes": sim.get("strokes") or [],
+                    },
+                    snap0,
+                    overlay=self.overlay,
+                    show_overlay=False,
+                    dry_run=bool(self._state["dry_run"]),
+                    should_cancel=lambda: self._cancel_requested,
+                )
+                self._state["steps"].append(
+                    {
+                        "step": 2,
+                        "thought": "Replayed winning pure-local masterwork strokes live into MS Paint.",
+                        "action": "draw_strokes",
+                        "detail": res_draw.get("detail", ""),
+                        "ms": round((time.perf_counter() - t_draw) * 1000),
+                        "status": "ok" if res_draw.get("ok") else "error",
+                    }
+                )
+                summary = (
+                    f"Painted pure-local masterwork in MS Paint (Vision Critic {sim['best_score']}/100, "
+                    f"{sim['stroke_count']} painterly strokes, saved to {sim['final_image']})."
+                )
+                self._state["status"] = "completed"
+                self._state["summary"] = summary
+                self._state["status_message"] = summary
+                self._state["finished_at"] = _utc_iso()
+                return
+
             for step_num in range(1, max_steps + 1):
                 if self._cancel_requested:
                     break
@@ -504,6 +605,93 @@ class DesktopOperatorEngine:
             killswitch.stop()
             self.overlay.hide()
             self._pending_approval = None
+
+    async def run_paint_masterwork(
+        self,
+        *,
+        subject: str,
+        model_key: str = "",
+        polish_rounds: int = 3,
+        target_score: int = 86,
+        replay_in_paint: bool = False,
+        allow_custom_rgb: bool = True,
+        monitor_index: int = 1,
+    ) -> dict[str, Any]:
+        """
+        Runs a pure-local multi-stage MS Paint art simulation + Vision Critic polish
+        offscreen without hijacking the mouse, and optionally replays the winning
+        masterwork live into Windows 11 MS Paint.
+        """
+        clean_subject = subject.strip()
+        if not clean_subject:
+            raise ValueError("Please provide a subject to paint.")
+
+        models = await self.list_brain_models()
+        chosen_model = model_key.strip() or models["default_hybrid_model"]
+        if not chosen_model:
+            raise RuntimeError("No local vision model found in LM Studio.")
+
+        base_url, identifier = await self.lmstudio.ensure_chat_model(
+            chosen_model,
+            context_length=8192,
+        )
+
+        act_tok = self.lmstudio.begin_activity(
+            f"Paint Sim: {clean_subject[:40]}",
+            chosen_model,
+            kind="pilot",
+        )
+        try:
+            sim = await run_local_masterwork_simulation(
+                base_url=base_url,
+                model=identifier,
+                subject=clean_subject,
+                polish_rounds=max(0, min(int(polish_rounds), 6)),
+                target_score=max(50, min(int(target_score), 98)),
+            )
+        finally:
+            self.lmstudio.end_activity(act_tok)
+
+        replay_res: dict[str, Any] | None = None
+        if replay_in_paint and sim.get("strokes"):
+            # Launch/focus MS Paint and replay the winning strokes live
+            snap0 = await asyncio.to_thread(
+                capture_desktop_snapshot, monitor_index=monitor_index, include_uia=True
+            )
+            if "paint" not in (snap0.active_window or "").lower():
+                await asyncio.to_thread(
+                    execute_desktop_action,
+                    {"action": "open_app", "app": "paint"},
+                    snap0,
+                    overlay=self.overlay,
+                    show_overlay=False,
+                    dry_run=False,
+                )
+                await asyncio.sleep(1.2)
+                snap0 = await asyncio.to_thread(
+                    capture_desktop_snapshot, monitor_index=monitor_index, include_uia=True
+                )
+
+            replay_res = await asyncio.to_thread(
+                execute_desktop_action,
+                {
+                    "action": "draw_strokes",
+                    "coord_space": "canvas100",
+                    "brush_size": 5.0,
+                    "allow_custom_rgb": allow_custom_rgb,
+                    "strokes": sim["strokes"],
+                },
+                snap0,
+                overlay=self.overlay,
+                show_overlay=False,
+                dry_run=False,
+                should_cancel=lambda: self._cancel_requested,
+            )
+
+        return {
+            **{k: v for k, v in sim.items() if k != "strokes"},
+            "replay": replay_res,
+        }
 
     def start_uitars_install(self) -> dict[str, Any]:
         """Launches `lms get mradermacher/UI-TARS-1.5-7B-GGUF@Q4_K_M --gguf -y` in the background."""

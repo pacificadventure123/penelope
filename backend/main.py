@@ -1815,6 +1815,35 @@ async def api_operator_approve(req: OperatorApprovalRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+class OperatorPaintSimRequest(BaseModel):
+    subject: str
+    model_key: str = ""
+    polish_rounds: int = 3
+    target_score: int = 86
+    replay_in_paint: bool = False
+    allow_custom_rgb: bool = True
+    monitor_index: int = 1
+
+
+@app.post("/api/operator/paint-sim")
+async def api_operator_paint_sim(req: OperatorPaintSimRequest) -> dict[str, Any]:
+    """Runs pure-local multi-pass MS Paint masterwork simulation + Vision Critic polish."""
+    try:
+        return await desktop_operator.run_paint_masterwork(
+            subject=req.subject,
+            model_key=req.model_key,
+            polish_rounds=req.polish_rounds,
+            target_score=req.target_score,
+            replay_in_paint=req.replay_in_paint,
+            allow_custom_rgb=req.allow_custom_rgb,
+            monitor_index=req.monitor_index,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.post("/api/operator/ui-tars/install")
 async def api_operator_install_uitars() -> dict[str, Any]:
     """Starts local LM Studio download of UI-TARS-1.5-7B (Q4_K_M + mmproj vision projector)."""
@@ -2128,6 +2157,66 @@ async def api_cad_restore_version(project_id: str, version: int) -> dict[str, An
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Restore failed: {exc}") from exc
+
+
+class CadOpenSCADGenerateRequest(BaseModel):
+    prompt: str
+    project_id: str | None = None
+    model_key: str = ""
+    max_rounds: int = 3
+    target_score: int = 84
+    open_in_gui: bool = False
+
+
+class CadOpenSCADTrainRequest(BaseModel):
+    tiers: list[int] | None = None
+    model_key: str = ""
+    max_rounds_per_tier: int = 3
+    target_score: int = 84
+
+
+@app.get("/api/cad/openscad/library")
+async def api_cad_openscad_library() -> dict[str, Any]:
+    from backend.cad.openscad_engine import OPENSCAD_CURRICULUM, OpenSCADSkillLibrary, find_openscad_cli
+    lib = OpenSCADSkillLibrary()
+    return {
+        "installed": bool(find_openscad_cli()),
+        "cli_path": find_openscad_cli(),
+        "learned_skills": lib.list_entries(),
+        "curriculum": OPENSCAD_CURRICULUM,
+    }
+
+
+@app.post("/api/cad/openscad/generate")
+async def api_cad_openscad_generate(req: CadOpenSCADGenerateRequest) -> dict[str, Any]:
+    try:
+        return await cad_studio.generate_openscad_project(
+            prompt=req.prompt,
+            project_id=req.project_id,
+            model_key=req.model_key,
+            max_rounds=req.max_rounds,
+            target_score=req.target_score,
+            open_in_gui=req.open_in_gui,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/cad/openscad/train")
+async def api_cad_openscad_train(req: CadOpenSCADTrainRequest) -> dict[str, Any]:
+    try:
+        return await cad_studio.train_openscad_curriculum(
+            tiers=req.tiers,
+            model_key=req.model_key,
+            max_rounds_per_tier=req.max_rounds_per_tier,
+            target_score=req.target_score,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.get("/api/cad/desktop-apps")

@@ -2202,6 +2202,15 @@ class CADStudioEngine:
         t0 = time.perf_counter()
         em = (engine_mode or "auto").strip().lower()
 
+        # 0) Explicit OpenSCAD engine request (or user wrote "use openscad ..." / ".scad")
+        if em == "openscad" or re.search(r"\b(openscad|\.scad)\b", clean_prompt, re.I):
+            return await self.generate_openscad_project(
+                prompt=clean_prompt,
+                project_id=project_id,
+                model_key=model_key,
+                max_rounds=3 if quality != "fast" else 2,
+            )
+
         # 1) Explicit Studio AI 3D Replica OR Auto-routed real-world sculpted / Tier 3-5 complex machine when Online / Private GPU ready
         is_precision_mech = (
             (bool(_PRECISION_CAD_RE.search(clean_prompt)) and not bool(_COMPLEX_SCULPT_OVERRIDE_RE.search(clean_prompt)))
@@ -2712,6 +2721,15 @@ class CADStudioEngine:
 
         specs = [
             (
+                "openscad",
+                "OpenSCAD",
+                "scad",
+                "Parametric Code-CAD (.scad)",
+                [_shutil.which("openscad")]
+                + _glob.glob(r"C:\Program Files\OpenSCAD\openscad.exe")
+                + _glob.glob(r"C:\Program Files (x86)\OpenSCAD\openscad.exe"),
+            ),
+            (
                 "freecad",
                 "FreeCAD",
                 "step",
@@ -2806,10 +2824,21 @@ class CADStudioEngine:
             raise ValueError(f"Desktop app '{app_id}' is not installed on this machine.")
 
         fmt = target["format"]
-        # Ensure the exact export file exists on disk (triggers lazy QEM .STEP export if needed!)
-        self.get_export_file(project_id, fmt)
-        fname_map = {"step": "model.step", "stl": "model.stl", "glb": "model.glb", "obj": "model.obj", "dxf": "drawing.dxf"}
-        fpath = (pdir / fname_map[fmt]).resolve()
+        if fmt == "scad":
+            fpath = (pdir / "model.scad").resolve()
+            if not fpath.exists():
+                # Wrap any existing STL cleanly so even sculpted/DSL models open right in OpenSCAD
+                self.get_export_file(project_id, "stl")
+                fpath.write_text(
+                    '// Auto-wrapped by Penelope CAD Studio for OpenSCAD editing\n'
+                    'import("model.stl", convexity=10);\n',
+                    encoding="utf-8",
+                )
+        else:
+            # Ensure the exact export file exists on disk (triggers lazy QEM .STEP export if needed!)
+            self.get_export_file(project_id, fmt)
+            fname_map = {"step": "model.step", "stl": "model.stl", "glb": "model.glb", "obj": "model.obj", "dxf": "drawing.dxf"}
+            fpath = (pdir / fname_map[fmt]).resolve()
         if not fpath.exists():
             raise FileNotFoundError(f"Export file '{fpath.name}' missing for project '{project_id}'.")
 
@@ -2825,4 +2854,110 @@ class CADStudioEngine:
             "file": str(fpath),
             "format": fmt,
         }
+
+    async def generate_openscad_project(
+        self,
+        *,
+        prompt: str,
+        project_id: str | None = None,
+        model_key: str = "",
+        max_rounds: int = 3,
+        target_score: int = 84,
+        open_in_gui: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Generates a verified, watertight parametric OpenSCAD model using the local model +
+        learned OpenSCAD Skill Library, compiles it to STL via OpenSCAD CLI, imports it into
+        Penelope CAD Studio's live 3D viewer, and keeps `model.scad` ready for 1-click OpenSCAD launch.
+        """
+        from backend.cad.openscad_engine import (
+            OpenSCADSkillLibrary,
+            generate_verified_openscad,
+        )
+
+        # Prefer Qwen3-Coder-30B (launched cleanly via zero-mlock GPU server at ~415 MB RAM!)
+        chosen_coder = model_key.strip() or await self._choose_cad_model("")
+        base_url, coder_id = await self.lmstudio.ensure_chat_model(chosen_coder, context_length=8192)
+        # Skip Vision Critic swap during single-call OpenSCAD generation if coder is non-vision
+        # so 16GB GPU stays dedicated to Qwen3-Coder-30B with zero thrashing (uses objective mesh gate!)
+        installed = await self.lmstudio.list_installed_models()
+        coder_is_vision = any(m.model_key == chosen_coder and m.vision for m in installed)
+        vision_id = coder_id if coder_is_vision else ""
+
+        lib = OpenSCADSkillLibrary()
+        act_tok = self.lmstudio.begin_activity(
+            f"OpenSCAD: {prompt[:38]}",
+            chosen_coder,
+            kind="cad",
+        )
+        try:
+            res = await generate_verified_openscad(
+                base_url=base_url,
+                coder_model=coder_id,
+                vision_model=vision_id,
+                prompt=prompt,
+                library=lib,
+                max_rounds=max_rounds,
+                target_score=target_score,
+                save_to_library=True,
+            )
+        finally:
+            self.lmstudio.end_activity(act_tok)
+
+        if not res.get("ok") or not res.get("stl_path"):
+            raise RuntimeError(
+                f"OpenSCAD failed to compile a valid solid after {max_rounds} rounds: "
+                f"{(res.get('rounds') or [{}])[-1].get('errors', 'compile error')}"
+            )
+
+        stl_bytes = Path(res["stl_path"]).read_bytes()
+        title = re.sub(r"\b(use|with|in)?\s*openscad\b", "", prompt, flags=re.I).strip(" :,.-")[:60] or "OpenSCAD Part"
+        imported = await self.import_uploaded_file(
+            filename=f"{res['run_id']}.stl",
+            content=stl_bytes,
+            title=f"OpenSCAD: {title}",
+            project_id=project_id,
+            prompt_override=prompt,
+            model_used_override=f"OpenSCAD ({chosen_coder})",
+            material="alloy",
+        )
+        # Save the parametric .scad source right inside the project directory
+        pdir = self._project_dir(imported["id"])
+        if res.get("scad_path") and Path(res["scad_path"]).exists():
+            scad_txt = Path(res["scad_path"]).read_text(encoding="utf-8")
+            (pdir / "model.scad").write_text(scad_txt, encoding="utf-8")
+        if open_in_gui:
+            try:
+                self.open_project_in_desktop_app(imported["id"], "openscad")
+            except Exception:
+                pass
+        return {
+            **imported,
+            "openscad": res,
+        }
+
+    async def train_openscad_curriculum(
+        self,
+        *,
+        tiers: list[int] | None = None,
+        model_key: str = "",
+        max_rounds_per_tier: int = 3,
+        target_score: int = 84,
+    ) -> dict[str, Any]:
+        from backend.cad.openscad_engine import run_openscad_curriculum
+
+        chosen_coder = model_key.strip() or await self._choose_cad_model("")
+        base_url, coder_id = await self.lmstudio.ensure_chat_model(chosen_coder, context_length=8192)
+        installed = await self.lmstudio.list_installed_models()
+        coder_is_vision = any(m.model_key == chosen_coder and m.vision for m in installed)
+        vision_id = coder_id if coder_is_vision else ""
+
+        return await run_openscad_curriculum(
+            base_url=base_url,
+            coder_model=coder_id,
+            vision_model=vision_id,
+            tiers=tiers,
+            max_rounds_per_tier=max_rounds_per_tier,
+            target_score=target_score,
+        )
 

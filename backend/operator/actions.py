@@ -13,6 +13,12 @@ from typing import Any, Callable
 import pyautogui
 
 from backend.operator.overlay import DesktopOverlayHUD
+from backend.operator.painter import (
+    expand_painterly_strokes,
+    nearest_paint_swatch,
+    resolve_color_rgb,
+    rgb_to_hex,
+)
 from backend.operator.screen import ScreenSnapshot, UIElement
 
 pyautogui.FAILSAFE = True
@@ -231,6 +237,10 @@ def _discover_paint_ui() -> dict[str, Any]:
                             info["tools"]["eraser"] = (int(cx), int(cy))
                         elif ct == "SliderControl" and nm.lower() == "size":
                             info["size_slider_rect"] = (int(r.left), int(r.top), int(r.right), int(r.bottom))
+                        elif ct == "SliderControl" and nm.lower() == "opacity":
+                            info["opacity_slider_rect"] = (int(r.left), int(r.top), int(r.right), int(r.bottom))
+                        elif ct == "ButtonControl" and nm.lower() in {"edit colours", "edit colors"}:
+                            info["tools"]["edit_colors"] = (int(cx), int(cy))
                 except Exception:
                     pass
                 try:
@@ -245,8 +255,8 @@ def _discover_paint_ui() -> dict[str, Any]:
     return info
 
 
-def _set_paint_brush_size(size_px: float) -> bool:
-    """Sets MS Paint's brush Size slider directly via UIA RangeValuePattern."""
+def _set_paint_slider(slider_name: str, value: float) -> bool:
+    """Sets MS Paint's Size or Opacity slider directly via UIA RangeValuePattern."""
     try:
         import uiautomation as auto  # type: ignore
     except Exception:
@@ -256,39 +266,121 @@ def _set_paint_brush_size(size_px: float) -> bool:
             win = auto.WindowControl(searchDepth=1, SubName="Paint")
             if not win.Exists(0.4, 0):
                 return False
-            sl = win.SliderControl(Name="Size")
+            sl = win.SliderControl(Name=slider_name)
             if not sl.Exists(0.4, 0):
                 return False
             pat = sl.GetRangeValuePattern()
-            target = max(float(pat.Minimum), min(float(pat.Maximum), float(size_px)))
+            target = max(float(pat.Minimum), min(float(pat.Maximum), float(value)))
             pat.SetValue(target)
-            time.sleep(0.04)
+            time.sleep(0.03)
             return True
     except Exception:
         return False
 
 
+def _set_paint_brush_size(size_px: float) -> bool:
+    return _set_paint_slider("Size", size_px)
+
+
+def _set_paint_opacity(opacity_0_1: float) -> bool:
+    pct = max(5.0, min(100.0, float(opacity_0_1) * 100.0))
+    return _set_paint_slider("Opacity", pct)
+
+
+def _set_paint_custom_hex(hex_color: str, paint_ui: dict[str, Any]) -> bool:
+    """
+    Sets any 24-bit #RRGGBB color in Windows 11 MS Paint via the Edit colours
+    dialog's HexTextBox AutomationId.
+    """
+    edit_btn = (paint_ui.get("tools") or {}).get("edit_colors")
+    if not edit_btn:
+        return False
+    clean_hex = hex_color.lstrip("#").upper()
+    if len(clean_hex) != 6:
+        return False
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return False
+
+    try:
+        _win32_click(edit_btn[0], edit_btn[1], settle=0.06)
+        time.sleep(0.28)
+        with auto.UIAutomationInitializerInThread():
+            win = auto.WindowControl(searchDepth=1, SubName="Paint")
+            if not win.Exists(0.5, 0):
+                return False
+            dlg = win.WindowControl(Name="Edit colours")
+            if not dlg.Exists(0.4, 0):
+                dlg = win.WindowControl(Name="Edit colors")
+            if not dlg.Exists(0.5, 0):
+                return False
+            hex_box = dlg.EditControl(AutomationId="HexTextBox")
+            if not hex_box.Exists(0.5, 0):
+                pyautogui.press("escape")
+                return False
+            r = hex_box.BoundingRectangle
+            _win32_click((r.left + r.right) // 2, (r.top + r.bottom) // 2, settle=0.04)
+            pyautogui.hotkey("ctrl", "a")
+            time.sleep(0.03)
+            pyautogui.write(clean_hex, interval=0.01)
+            time.sleep(0.05)
+            ok_btn = dlg.ButtonControl(Name="OK")
+            if ok_btn.Exists(0.3, 0):
+                rb = ok_btn.BoundingRectangle
+                _win32_click((rb.left + rb.right) // 2, (rb.top + rb.bottom) // 2, settle=0.05)
+            else:
+                pyautogui.press("enter")
+            time.sleep(0.18)
+            return True
+    except Exception:
+        try:
+            pyautogui.press("escape")
+        except Exception:
+            pass
+        return False
+
+
 def _pick_paint_color(
-    color_name: str,
+    color_spec: str,
     paint_ui: dict[str, Any],
     snapshot: ScreenSnapshot,
+    *,
+    allow_custom_rgb: bool = True,
 ) -> bool:
-    low = color_name.strip().lower()
-    if not low:
+    raw = color_spec.strip()
+    if not raw:
         return False
+    low = raw.lower()
     colors: dict[str, tuple[int, int]] = paint_ui.get("colors") or {}
-    candidates = _PAINT_COLOR_ALIASES.get(low, [low])
+
+    # 1. Exact built-in swatch match (instant!)
+    if low in colors:
+        cx, cy = colors[low]
+        _win32_click(cx, cy, settle=0.04)
+        return True
+
+    # 2. Resolve to 24-bit RGB and check closeness to Paint's 20 swatches
+    rgb = resolve_color_rgb(raw)
+    nearest_name, dist = nearest_paint_swatch(rgb)
+    if dist <= 32.0 and nearest_name in colors:
+        cx, cy = colors[nearest_name]
+        _win32_click(cx, cy, settle=0.04)
+        return True
+
+    # 3. True custom 24-bit RGB color via Paint's Edit colours dialog
+    if allow_custom_rgb and (paint_ui.get("tools") or {}).get("edit_colors"):
+        if _set_paint_custom_hex(rgb_to_hex(rgb), paint_ui):
+            return True
+
+    # 4. Alias / nearest swatch fallback
+    candidates = _PAINT_COLOR_ALIASES.get(low, [nearest_name, low])
     for cand in candidates:
         if cand in colors:
             cx, cy = colors[cand]
             _win32_click(cx, cy, settle=0.04)
             return True
-    # Substring fallback on Paint palette
-    for k, (cx, cy) in colors.items():
-        if low in k or k in low:
-            _win32_click(cx, cy, settle=0.04)
-            return True
-    # Fallback to snapshot UIA elements
+
     match_el = next(
         (e for e in snapshot.elements if e.name.strip().lower() == low),
         None,
@@ -739,10 +831,12 @@ def execute_desktop_action(
                 return rx_val * u, rx_val * u
             return rx_val * sx, ry_val * sy
 
-        # Ensure MS Paint starts on the Brush tool with a crisp visible brush size
+        # Ensure MS Paint starts on the Brush tool with crisp brush size & opacity
         active_tool = "brush"
         default_brush = float(plan.get("brush_size") or 6.0)
+        allow_custom_rgb = bool(plan.get("allow_custom_rgb", True))
         current_brush: float | None = None
+        current_opacity: float | None = None
         current_color: str = ""
 
         def _ensure_tool(tool_name: str) -> None:
@@ -765,12 +859,22 @@ def execute_desktop_action(
                 if _set_paint_brush_size(bval):
                     current_brush = bval
 
+        def _set_opacity(op_val: float) -> None:
+            nonlocal current_opacity
+            if not paint_ui.get("found"):
+                return
+            oval = max(0.05, min(1.0, float(op_val)))
+            if current_opacity is None or abs(oval - current_opacity) >= 0.03:
+                if _set_paint_opacity(oval):
+                    current_opacity = oval
+
         if paint_ui.get("found"):
             bpos = (paint_ui.get("tools") or {}).get("brush")
             if bpos:
                 _win32_click(bpos[0], bpos[1], settle=0.05)
                 active_tool = "brush"
             _set_brush(default_brush)
+            _set_opacity(1.0)
 
         def _select_color(cname: str, cel_id: Any = None) -> None:
             nonlocal current_color
@@ -780,10 +884,13 @@ def execute_desktop_action(
                     _win32_click(cx, cy, settle=0.04)
                     current_color = f"id:{cel_id}"
                     return
-            low = cname.strip().lower()
-            if low and low != current_color:
-                if _pick_paint_color(low, paint_ui, snapshot):
-                    current_color = low
+            spec = cname.strip()
+            if not spec:
+                return
+            key = rgb_to_hex(resolve_color_rgb(spec))
+            if key != current_color:
+                if _pick_paint_color(spec, paint_ui, snapshot, allow_custom_rgb=allow_custom_rgb):
+                    current_color = key
 
         def _painter_fill_polygon(poly_pts: list[tuple[int, int]], fcolor: str) -> None:
             """
@@ -863,9 +970,10 @@ def execute_desktop_action(
             ]
             _painter_fill_polygon(ring_pts, fcolor)
 
+        expanded_strokes = expand_painterly_strokes(strokes)
         drawn = 0
         filled = 0
-        for stroke in strokes[:80]:
+        for stroke in expanded_strokes[:220]:
             if should_cancel and should_cancel():
                 break
             if not isinstance(stroke, dict):
@@ -875,6 +983,8 @@ def execute_desktop_action(
             color_el_id = stroke.get("color_element_id")
             color_name = str(stroke.get("color_name") or stroke.get("color") or "").strip()
             fill_color = str(stroke.get("fill_color") or "").strip()
+            no_outline = bool(stroke.get("no_outline", False))
+            stroke_opacity = max(0.05, min(1.0, float(stroke.get("opacity", 1.0))))
             outline_brush = float(stroke.get("brush_size") or default_brush)
 
             # Optional explicit flood-fill bucket action
@@ -884,6 +994,7 @@ def execute_desktop_action(
                 if fx_val is not None and fy_val is not None:
                     fx, fy = _map_pt(float(fx_val), float(fy_val))
                     _ensure_tool("fill")
+                    _set_opacity(1.0)
                     _select_color(color_name or fill_color or "red", color_el_id)
                     _win32_click(fx, fy, settle=0.06)
                     filled += 1
@@ -929,32 +1040,46 @@ def execute_desktop_action(
                 rx_raw = float(stroke.get("rx", stroke.get("r", 10)))
                 ry_raw = float(stroke["ry"]) if has_separate_ry else None
                 rx_px, ry_px = _map_radius(rx_raw, ry_raw)
+                angle_deg = float(stroke.get("angle", 0.0))
+                ca = math.cos(math.radians(angle_deg))
+                sa = math.sin(math.radians(angle_deg))
                 start_deg = float(stroke.get("start_deg", 0))
                 end_deg = float(stroke.get("end_deg", 360))
                 segs = max(20, min(int(stroke.get("segments", 36)), 64))
                 for i in range(segs + 1):
                     ang = math.radians(start_deg + (end_deg - start_deg) * (i / segs))
+                    lx = rx_px * math.cos(ang)
+                    ly = ry_px * math.sin(ang)
                     pts.append(
                         _clamp_canvas(
-                            int(round(cx_px + rx_px * math.cos(ang))),
-                            int(round(cy_px + ry_px * math.sin(ang))),
+                            int(round(cx_px + lx * ca - ly * sa)),
+                            int(round(cy_px + lx * sa + ly * ca)),
                         )
                     )
                 if abs(end_deg - start_deg) >= 359.0:
-                    ellipse_fill_args = (cx_px, cy_px, rx_px, ry_px)
+                    if abs(angle_deg) < 0.1:
+                        ellipse_fill_args = (cx_px, cy_px, rx_px, ry_px)
+                    else:
+                        poly_fill_pts = list(pts[:-1])
 
-            # 1) Paint opaque interior fill FIRST (Painter's Algorithm -> clean z-order!)
+            # 1) Paint opaque/translucent interior fill FIRST (Painter's Algorithm -> clean z-order!)
             if auto_fill and paint_ui.get("found"):
+                _set_opacity(stroke_opacity)
                 if ellipse_fill_args is not None:
                     _painter_fill_ellipse(*ellipse_fill_args, auto_fill)
                     filled += 1
+                    if no_outline:
+                        drawn += 1
                 elif poly_fill_pts is not None:
                     _painter_fill_polygon(poly_fill_pts, auto_fill)
                     filled += 1
+                    if no_outline:
+                        drawn += 1
 
             # 2) Paint crisp outline stroke on top
-            if len(pts) >= 2:
+            if not no_outline and len(pts) >= 2 and (color_name or not auto_fill):
                 _ensure_tool("brush")
+                _set_opacity(stroke_opacity)
                 _set_brush(outline_brush)
                 _select_color(color_name or auto_fill or "black", color_el_id)
                 _win32_smooth_stroke(
@@ -965,10 +1090,11 @@ def execute_desktop_action(
                 )
                 drawn += 1
 
-        # Leave Paint cleanly back on Brush tool with default size
+        # Leave Paint cleanly back on Brush tool with default size & 100% opacity
         if paint_ui.get("found"):
             _ensure_tool("brush")
             _set_brush(default_brush)
+            _set_opacity(1.0)
 
         return {
             "ok": drawn > 0,

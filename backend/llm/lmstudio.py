@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
+import os
 import shutil
 import subprocess
 import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, AsyncIterator, Iterator
 
 import httpx
@@ -60,6 +63,50 @@ class LMStudioClient:
         self._cached_port: int = 1235
         self._activities: dict[str, dict[str, Any]] = {}
         self._last_finished: dict[str, Any] | None = None
+        # Zero-mlock direct llama-server for large >=10 GB models (415 MB RAM vs 11.3 GB mlock!)
+        self._direct_proc: subprocess.Popen[Any] | None = None
+        self._direct_model_key: str = ""
+        self._direct_port: int = 1239
+
+    @staticmethod
+    def _find_llama_server_exe() -> str | None:
+        home = Path.home()
+        patterns = [
+            str(home / ".lmstudio" / "extensions" / "backends" / "llama.cpp-win-x86_64-vulkan-avx2-*" / "llama-server.exe"),
+            str(home / ".lmstudio" / "extensions" / "backends" / "llama.cpp-win-x86_64-amd-rocm-avx2-*" / "llama-server.exe"),
+        ]
+        for pat in patterns:
+            matches = sorted(glob.glob(pat), reverse=True)
+            for m in matches:
+                if os.path.isfile(m):
+                    return m
+        return None
+
+    @staticmethod
+    def _find_model_gguf_path(model_key: str, raw_items: list[dict[str, Any]]) -> str | None:
+        home = Path.home() / ".lmstudio" / "models"
+        for item in raw_items:
+            if (item.get("modelKey") or "") == model_key or (item.get("indexedModelIdentifier") or "") == model_key:
+                rel = str(item.get("path") or "").strip()
+                if rel:
+                    p = home / rel
+                    if p.is_file():
+                        return str(p)
+        return None
+
+    def _stop_direct_server(self) -> None:
+        if self._direct_proc is not None:
+            try:
+                if self._direct_proc.poll() is None:
+                    self._direct_proc.terminate()
+                    try:
+                        self._direct_proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self._direct_proc.kill()
+            except Exception:
+                pass
+            self._direct_proc = None
+            self._direct_model_key = ""
 
     def begin_activity(
         self,
@@ -269,39 +316,126 @@ class LMStudioClient:
             base_url = srv["base_url"]
             loaded = await self.list_loaded_models()
 
-            # Check if target chat model is already loaded
-            for m in loaded:
-                if m["type"] != "embedding" and (
-                    m["model_key"] == model_key or m["identifier"] == model_key
-                ):
-                    return base_url, m["identifier"] or model_key
+            # Check if target large model is already running on our zero-mlock direct llama-server
+            if (
+                self._direct_proc is not None
+                and self._direct_proc.poll() is None
+                and self._direct_model_key == model_key
+            ):
+                return assert_loopback_url(f"http://127.0.0.1:{self._direct_port}/v1"), model_key
 
-            # Unload any other loaded chat LLM (keep embeddings loaded!)
-            other_llms = [m for m in loaded if m["type"] != "embedding"]
-            for m in other_llms:
-                ident = m["identifier"] or m["model_key"]
-                if ident:
-                    if status_callback:
-                        await status_callback(f"Unloading {ident} to free VRAM...")
-                    try:
-                        await self._run_lms("unload", ident, timeout=30.0)
-                    except LMStudioError:
-                        # Fallback to unloading all if single identifier fails
+            # Inspect installed models (including raw path for zero-mlock direct GPU launch)
+            raw_ls = await self._run_lms("ls", "--json", timeout=20.0)
+            raw_items = self._extract_json(raw_ls) or []
+            installed = await self.list_installed_models()
+            target_info = next((i for i in installed if i.model_key == model_key), None)
+            target_gb = (target_info.size_bytes / (1024**3)) if target_info else 0.0
+            is_large_non_vision = target_gb >= 10.0 and not (target_info.vision if target_info else False)
+
+            # Check if target chat model is already loaded in LM Studio
+            if not is_large_non_vision:
+                for m in loaded:
+                    if m["type"] != "embedding" and (
+                        m["model_key"] == model_key or m["identifier"] == model_key
+                    ):
+                        return base_url, m["identifier"] or model_key
+
+            # Free any direct llama-server before swapping models
+            if self._direct_proc is not None:
+                self._stop_direct_server()
+
+            # Unload any other loaded LM Studio models (for >=10GB models, unload everything!)
+            other_models = [
+                m for m in loaded
+                if (target_gb >= 10.0) or m["type"] != "embedding"
+            ]
+            if other_models:
+                if status_callback:
+                    await status_callback("Unloading other models to give GPU & RAM full headroom...")
+                try:
+                    if target_gb >= 10.0:
                         await self._run_lms("unload", "--all", timeout=30.0)
-                        break
+                    else:
+                        for m in other_models:
+                            ident = m["identifier"] or m["model_key"]
+                            if ident:
+                                await self._run_lms("unload", ident, timeout=30.0)
+                except LMStudioError:
+                    await self._run_lms("unload", "--all", timeout=30.0)
+
+            # Zero-mlock Direct GPU Launch for large >=10 GB LLMs (like Qwen3-Coder-30B):
+            # Cuts System RAM from 11.3 GB (--load-mode mmap+mlock) down to ~415 MB!
+            if is_large_non_vision:
+                llama_exe = self._find_llama_server_exe()
+                gguf_path = self._find_model_gguf_path(model_key, raw_items)
+                if llama_exe and gguf_path:
+                    max_ctx = target_info.max_context_length if target_info else context_length
+                    effective_ctx = max(4096, min(int(context_length), 8192, int(max_ctx)))
+                    if status_callback:
+                        await status_callback(
+                            f"Loading {model_key} directly onto RX 7800 XT (--load-mode none, ~415 MB RAM)..."
+                        )
+                    load_tok = self.begin_activity(f"Loading {model_key} (Zero-MLock GPU)", model_key, kind="loading")
+                    try:
+                        proc = subprocess.Popen(
+                            [
+                                llama_exe,
+                                "--model",
+                                gguf_path,
+                                "--alias",
+                                model_key,
+                                "--host",
+                                "127.0.0.1",
+                                "--port",
+                                str(self._direct_port),
+                                "--no-webui",
+                                "--jinja",
+                                "--ctx-size",
+                                str(effective_ctx),
+                                "--n-gpu-layers",
+                                "999",
+                                "--parallel",
+                                "1",
+                                "--flash-attn",
+                                "on",
+                                "--kv-offload",
+                                "--load-mode",
+                                "none",
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        self._direct_proc = proc
+                        self._direct_model_key = model_key
+                        health_url = f"http://127.0.0.1:{self._direct_port}/health"
+                        ready = False
+                        async with httpx.AsyncClient(timeout=2.0) as hc:
+                            for _ in range(45):
+                                if proc.poll() is not None:
+                                    break
+                                try:
+                                    r = await hc.get(health_url)
+                                    if r.status_code == 200 and r.json().get("status") == "ok":
+                                        ready = True
+                                        break
+                                except Exception:
+                                    pass
+                                await asyncio.sleep(0.75)
+                        if ready:
+                            return assert_loopback_url(f"http://127.0.0.1:{self._direct_port}/v1"), model_key
+                        self._stop_direct_server()
+                    finally:
+                        self.end_activity(load_tok)
 
             if status_callback:
-                await status_callback(f"Loading {model_key} onto RX 7800 XT...")
+                await status_callback(f"Loading {model_key} onto RX 7800 XT (--parallel 1)...")
 
             load_tok = self.begin_activity(f"Loading {model_key}", model_key, kind="loading")
             try:
-                # Cap context length gracefully to the model's max if known
-                installed = await self.list_installed_models()
-                max_ctx = next(
-                    (i.max_context_length for i in installed if i.model_key == model_key),
-                    context_length,
-                )
-                effective_ctx = max(4096, min(int(context_length), int(max_ctx)))
+                max_ctx = target_info.max_context_length if target_info else context_length
+                safe_cap = 8192 if target_gb >= 10.0 else int(context_length)
+                effective_ctx = max(4096, min(int(context_length), safe_cap, int(max_ctx)))
 
                 await self._run_lms(
                     "load",
@@ -310,6 +444,8 @@ class LMStudioClient:
                     "max",
                     "-c",
                     str(effective_ctx),
+                    "--parallel",
+                    "1",
                     "--identifier",
                     model_key,
                     "-y",
@@ -343,6 +479,7 @@ class LMStudioClient:
 
     async def free_vram(self, stop_server: bool = False) -> dict[str, Any]:
         async with self._swap_lock:
+            self._stop_direct_server()
             try:
                 await self._run_lms("unload", "--all", timeout=30.0)
             except LMStudioError:
