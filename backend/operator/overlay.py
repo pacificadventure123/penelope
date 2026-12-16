@@ -75,9 +75,22 @@ class DesktopOverlayHUD:
             root.configure(bg=transparent_key)
             root.attributes("-transparentcolor", transparent_key)
 
-            sw = root.winfo_screenwidth()
-            sh = root.winfo_screenheight()
-            root.geometry(f"{sw}x{sh}+0+0")
+            # Span the entire Windows virtual screen (supports dual monitors & negative coords!)
+            try:
+                vx = int(ctypes.windll.user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+                vy = int(ctypes.windll.user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+                sw = int(ctypes.windll.user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+                sh = int(ctypes.windll.user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+                if sw <= 0 or sh <= 0:
+                    raise ValueError("Invalid virtual screen metrics")
+            except Exception:
+                vx, vy = 0, 0
+                sw = root.winfo_screenwidth()
+                sh = root.winfo_screenheight()
+
+            geo_x = f"+{vx}" if vx >= 0 else f"{vx}"
+            geo_y = f"+{vy}" if vy >= 0 else f"{vy}"
+            root.geometry(f"{sw}x{sh}{geo_x}{geo_y}")
 
             canvas = tk.Canvas(
                 root,
@@ -136,8 +149,8 @@ class DesktopOverlayHUD:
                                 hide_job[0] = None
 
                             canvas.delete("all")
-                            x = int(msg["x"])
-                            y = int(msg["y"])
+                            x = int(msg["x"]) - vx
+                            y = int(msg["y"]) - vy
                             color = str(msg.get("color") or "#38bdf8")
                             label = str(msg.get("label") or "Penelope Pilot")
                             box = msg.get("box")
@@ -145,6 +158,8 @@ class DesktopOverlayHUD:
                             # Draw element bounding box if known
                             if box and len(box) == 4:
                                 bx, by, bw, bh = box
+                                bx -= vx
+                                by -= vy
                                 canvas.create_rectangle(
                                     bx - 2,
                                     by - 2,

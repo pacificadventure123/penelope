@@ -2155,24 +2155,80 @@ class LiveNetworkManager:
         self._cache[nid] = entry
         return {**entry, "healed": False}
 
+    async def _background_refresh_all(self) -> None:
+        try:
+            sem = asyncio.Semaphore(8)
+            async with httpx.AsyncClient(
+                headers=_HEADERS, timeout=6.0, follow_redirects=True
+            ) as client:
+                async def _task(net: dict[str, Any]) -> None:
+                    async with sem:
+                        try:
+                            await self.verify_network(net, client=client, force_recheck=False)
+                        except Exception:
+                            pass
+
+                await asyncio.gather(*(_task(n) for n in LIVE_NETWORKS))
+            self._save_cache()
+        except Exception:
+            pass
+        finally:
+            self._bg_refresh_task = None
+
     async def list_networks(
         self,
         *,
         force_recheck: bool = False,
         include_directory: bool = False,
     ) -> list[dict[str, Any]]:
-        sem = asyncio.Semaphore(6)
-        async with httpx.AsyncClient(
-            headers=_HEADERS, timeout=10.0, follow_redirects=True
-        ) as client:
-
-            async def _task(net: dict[str, Any]) -> dict[str, Any]:
-                async with sem:
-                    return await self.verify_network(
-                        net, client=client, force_recheck=force_recheck
+        now = time.time()
+        if not force_recheck:
+            # Instant non-blocking return from cache/catalog; refresh stale entries in background
+            results: list[dict[str, Any]] = []
+            any_stale = False
+            for net in LIVE_NETWORKS:
+                nid = net["id"]
+                cached = self._cache.get(nid)
+                if cached:
+                    results.append(cached)
+                    if (now - float(cached.get("checked_ts") or 0.0)) >= _CACHE_TTL_SECONDS:
+                        any_stale = True
+                else:
+                    any_stale = True
+                    clean_cat = normalize_network_category(net)
+                    hint_q = str(net.get("quality_hint") or "HD 1080p")
+                    results.append(
+                        {
+                            "id": nid,
+                            "name": net["name"],
+                            "category": clean_cat,
+                            "badge_color": net["badge_color"],
+                            "status": "checking",
+                            "quality": hint_q,
+                            "is_hd": _is_hd_quality(hint_q),
+                            "source_tier": "official",
+                            "source_note": "",
+                            "checked_at": "",
+                            "checked_ts": 0.0,
+                            "video": None,
+                        }
                     )
+            if any_stale and getattr(self, "_bg_refresh_task", None) is None:
+                self._bg_refresh_task = asyncio.create_task(self._background_refresh_all())
+        else:
+            sem = asyncio.Semaphore(6)
+            async with httpx.AsyncClient(
+                headers=_HEADERS, timeout=8.0, follow_redirects=True
+            ) as client:
 
-            results = await asyncio.gather(*(_task(n) for n in LIVE_NETWORKS))
+                async def _task(net: dict[str, Any]) -> dict[str, Any]:
+                    async with sem:
+                        return await self.verify_network(
+                            net, client=client, force_recheck=True
+                        )
+
+                results = await asyncio.gather(*(_task(n) for n in LIVE_NETWORKS))
+            self._save_cache()
 
         # Normalize all categories into clean TV Guide sections
         cat_rank = {c: idx for idx, c in enumerate(CATEGORY_ORDER)}
@@ -2189,8 +2245,6 @@ class LiveNetworkManager:
                 }
             )
         normalized.sort(key=lambda x: cat_rank.get(x["category"], 99))
-
-        self._save_cache()
 
         if include_directory:
             if not self.directory.channels:

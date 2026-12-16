@@ -50,7 +50,9 @@ export function DesktopOperatorPanel() {
   const [showOverlay, setShowOverlay] = useState(true)
   const [dryRun, setDryRun] = useState(false)
   const [maxSteps, setMaxSteps] = useState(12)
+  const [monitorIndex, setMonitorIndex] = useState(1)
   const [annotatedView, setAnnotatedView] = useState(true)
+  const [rightTab, setRightTab] = useState<'timeline' | 'uia'>('timeline')
 
   const [inspecting, setInspecting] = useState(false)
   const [elements, setElements] = useState<OperatorInspectElement[]>([])
@@ -191,14 +193,24 @@ export function DesktopOperatorPanel() {
     setInspecting(true)
     setError(null)
     try {
-      const res = await api.inspectDesktop(1, true)
+      const res = await api.inspectDesktop(monitorIndex, true)
       setElements(res.elements)
+      setRightTab('uia')
       setFrameNonce(Date.now())
       await fetchStatus()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Screen inspection failed')
     } finally {
       setInspecting(false)
+    }
+  }
+
+  const handleClearTimeline = async () => {
+    try {
+      await api.clearOperatorHistory()
+      await fetchStatus()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear timeline')
     }
   }
 
@@ -216,9 +228,10 @@ export function DesktopOperatorPanel() {
         show_overlay: showOverlay,
         dry_run: dryRun,
         max_steps: maxSteps,
-        monitor_index: 1,
+        monitor_index: monitorIndex,
       })
       setStatus(st)
+      setRightTab('timeline')
       setFrameNonce(Date.now())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start Penelope Pilot')
@@ -296,9 +309,9 @@ export function DesktopOperatorPanel() {
       : status?.models?.vision_models || []
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[#0b0e17] text-slate-100">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[#0b0e17] text-slate-100">
       {/* Header Bar */}
-      <div className="border-b border-white/8 bg-[#0f1320] px-5 py-3.5">
+      <div className="shrink-0 border-b border-white/8 bg-[#0f1320] px-5 py-3">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 via-indigo-500 to-purple-600 shadow-lg shadow-indigo-500/25">
@@ -324,6 +337,21 @@ export function DesktopOperatorPanel() {
           </div>
 
           <div className="flex items-center gap-2">
+            {status?.monitors && status.monitors.length > 1 && (
+              <select
+                aria-label="Target Monitor"
+                value={monitorIndex}
+                disabled={isRunning}
+                onChange={(e) => setMonitorIndex(Number(e.target.value) || 1)}
+                className="rounded-lg border border-white/12 bg-[#161c2e] px-2.5 py-1.5 text-xs font-medium text-slate-200 outline-none focus:border-sky-400/45 disabled:opacity-50"
+              >
+                {status.monitors.map((m) => (
+                  <option key={m.index} value={m.index}>
+                    Monitor {m.index} ({m.width}×{m.height}){m.primary ? ' · Primary' : ''}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               onClick={handleInspectScreen}
               disabled={inspecting || isRunning}
@@ -346,7 +374,7 @@ export function DesktopOperatorPanel() {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto px-5 py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <div className="mx-auto max-w-7xl space-y-4">
           {error && (
             <div className="flex items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/12 px-3.5 py-2.5 text-xs text-rose-200">
@@ -383,7 +411,11 @@ export function DesktopOperatorPanel() {
                   </div>
                   <p className="mt-0.5 text-[11px] text-slate-400">
                     Combines exact Windows UI Automation Set-of-Mark boxes [1][2][3] with local
-                    vision (`{status?.models?.default_hybrid_model || 'google/gemma-4-12b'}`).
+                    vision{' '}
+                    <code className="rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
+                      {status?.models?.default_hybrid_model || 'gemma4-12b'}
+                    </code>
+                    .
                   </p>
                 </div>
               </button>
@@ -791,7 +823,7 @@ export function DesktopOperatorPanel() {
               <div className="relative flex min-h-[320px] flex-1 items-center justify-center bg-[#070910] p-2">
                 {status?.has_frame ? (
                   <img
-                    src={`/api/operator/screenshot?annotated=${annotatedView ? 'true' : 'false'}&t=${frameNonce}`}
+                    src={`/api/operator/screenshot?annotated=${annotatedView ? 'true' : 'false'}&monitor_index=${monitorIndex}&t=${frameNonce}`}
                     alt="Penelope Pilot desktop view"
                     className="max-h-[460px] w-full rounded-lg border border-white/8 object-contain"
                   />
@@ -814,8 +846,11 @@ export function DesktopOperatorPanel() {
               </div>
 
               {/* Status Footer */}
-              <div className="flex items-center justify-between border-t border-white/8 bg-[#0d111d] px-4 py-2 text-[11px] text-slate-400">
-                <span className="flex items-center gap-2 truncate">
+              <div className="flex items-center justify-between gap-2 border-t border-white/8 bg-[#0d111d] px-4 py-2 text-[11px] text-slate-400">
+                <span
+                  className="flex min-w-0 items-center gap-2 truncate"
+                  title={status?.status_message || 'Idle'}
+                >
                   <span
                     className={`h-2 w-2 shrink-0 rounded-full ${
                       status?.status === 'running'
@@ -831,77 +866,125 @@ export function DesktopOperatorPanel() {
                   />
                   <span className="truncate">{status?.status_message || 'Idle'}</span>
                 </span>
-                {status?.monitors && status.monitors[0] && (
+                {status?.monitors && (status.monitors[monitorIndex - 1] || status.monitors[0]) && (
                   <span className="shrink-0 font-mono text-[10px] text-slate-500">
-                    {status.monitors[0].width}×{status.monitors[0].height}
+                    M{monitorIndex}: {(status.monitors[monitorIndex - 1] || status.monitors[0]).width}×
+                    {(status.monitors[monitorIndex - 1] || status.monitors[0]).height}
                   </span>
                 )}
               </div>
             </section>
 
-            {/* Right Col: Live Step Timeline & Grounded Elements */}
+            {/* Right Col: Live Step Timeline & Grounded UIA Elements */}
             <section className="flex max-h-[540px] flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#111625]">
-              <div className="flex items-center justify-between border-b border-white/8 px-4 py-2.5 text-xs">
-                <span className="flex items-center gap-1.5 font-semibold text-slate-100">
-                  <Terminal className="h-3.5 w-3.5 text-indigo-400" />
-                  Action Timeline ({status?.steps?.length || 0})
-                </span>
-                {status?.status && status.status !== 'idle' && (
-                  <span className="rounded-full bg-white/8 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-300">
-                    {status.status}
-                  </span>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 px-3 py-2 text-xs">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('timeline')}
+                    className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                      rightTab === 'timeline'
+                        ? 'bg-indigo-500/25 text-indigo-100 ring-1 ring-indigo-400/40'
+                        : 'text-slate-400 hover:bg-white/6 hover:text-slate-200'
+                    }`}
+                  >
+                    <Terminal className="h-3 w-3 text-indigo-400" />
+                    Timeline ({status?.steps?.length || 0})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightTab('uia')}
+                    className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold transition ${
+                      rightTab === 'uia'
+                        ? 'bg-sky-500/25 text-sky-100 ring-1 ring-sky-400/40'
+                        : 'text-slate-400 hover:bg-white/6 hover:text-slate-200'
+                    }`}
+                  >
+                    <Layers className="h-3 w-3 text-sky-400" />
+                    UIA Controls ({elements.length})
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {status?.steps && status.steps.length > 0 && !isRunning && (
+                    <button
+                      type="button"
+                      onClick={handleClearTimeline}
+                      className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-white/10"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  {status?.status && status.status !== 'idle' && (
+                    <span className="rounded-full bg-white/8 px-2 py-0.5 text-[10px] font-semibold uppercase text-slate-300">
+                      {status.status}
+                    </span>
+                  )}
+                </div>
               </div>
 
               <div className="flex-1 space-y-2 overflow-y-auto p-3 text-xs">
-                {status?.steps && status.steps.length > 0 ? (
-                  status.steps.map((st) => (
-                    <div
-                      key={`${st.step}-${st.action}`}
-                      className="rounded-xl border border-white/8 bg-[#0d111d] p-2.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1.5 font-semibold text-slate-100">
-                          <span className="rounded bg-indigo-500/25 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
-                            #{st.step}
-                          </span>
-                          <span className="uppercase text-sky-300">{st.action}</span>
-                          {st.dry_run && (
-                            <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9.5px] text-amber-200">
-                              DRY
+                {rightTab === 'uia' ? (
+                  elements.length > 0 ? (
+                    <div className="space-y-1">
+                      <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                        Detected Windows UIA Controls ({elements.length})
+                      </div>
+                      {elements.slice(0, 40).map((el) => (
+                        <div
+                          key={el.id}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-white/6 bg-[#0d111d] px-2.5 py-1.5 text-[11px]"
+                        >
+                          <span className="truncate text-slate-200" title={`${el.name} (${el.cx}, ${el.cy})`}>
+                            <span className="mr-1.5 rounded bg-indigo-500/25 px-1 py-0.5 font-mono text-[10px] font-bold text-indigo-200">
+                              [{el.id}]
                             </span>
-                          )}
-                        </span>
-                        <span className="font-mono text-[10px] text-slate-500">{st.ms} ms</span>
-                      </div>
-                      {st.thought && (
-                        <p className="mt-1 text-[11px] leading-snug text-slate-300">{st.thought}</p>
-                      )}
-                      <div className="mt-1 text-[10.5px] text-emerald-300/90">{st.detail}</div>
-                    </div>
-                  ))
-                ) : elements.length > 0 ? (
-                  <div className="space-y-1">
-                    <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
-                      Detected Windows UIA Controls ({elements.length})
-                    </div>
-                    {elements.slice(0, 30).map((el) => (
-                      <div
-                        key={el.id}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-white/6 bg-[#0d111d] px-2.5 py-1.5 text-[11px]"
-                      >
-                        <span className="truncate text-slate-200">
-                          <span className="mr-1.5 rounded bg-indigo-500/25 px-1 py-0.5 font-mono text-[10px] font-bold text-indigo-200">
-                            [{el.id}]
+                            {el.name}
                           </span>
-                          {el.name}
-                        </span>
-                        <span className="shrink-0 font-mono text-[9.5px] text-slate-500">
-                          {el.control_type}
-                        </span>
+                          <span className="shrink-0 font-mono text-[9.5px] text-slate-500">
+                            {el.control_type}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="py-12 text-center text-slate-500">
+                      Click <strong className="text-sky-300">Inspect Screen</strong> to detect
+                      numbered Windows UI Automation controls on Monitor {monitorIndex}.
+                    </div>
+                  )
+                ) : status?.steps && status.steps.length > 0 ? (
+                  status.steps.map((st) => {
+                    const normThought = (st.thought || '').trim()
+                    const normDetail = (st.detail || '').trim()
+                    const showDetail = Boolean(normDetail && normDetail !== normThought)
+                    return (
+                      <div
+                        key={`${st.step}-${st.action}`}
+                        className="rounded-xl border border-white/8 bg-[#0d111d] p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 font-semibold text-slate-100">
+                            <span className="rounded bg-indigo-500/25 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200">
+                              #{st.step}
+                            </span>
+                            <span className="uppercase text-sky-300">{st.action}</span>
+                            {st.dry_run && (
+                              <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9.5px] text-amber-200">
+                                DRY
+                              </span>
+                            )}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">{st.ms} ms</span>
+                        </div>
+                        {normThought && (
+                          <p className="mt-1 text-[11px] leading-snug text-slate-300">{normThought}</p>
+                        )}
+                        {showDetail && (
+                          <div className="mt-1 text-[10.5px] text-emerald-300/90">{normDetail}</div>
+                        )}
                       </div>
-                    ))}
-                  </div>
+                    )
+                  })
                 ) : (
                   <div className="py-12 text-center text-slate-500">
                     No actions yet. Enter a goal above or click{' '}

@@ -789,7 +789,7 @@ export function CadStudioPanel({ installedModels }: CadStudioPanelProps) {
                       }}
                       placeholder="Optional HF Token (5x GPU)"
                       title="Optional free HuggingFace token (huggingface.co/settings/tokens) for 5x ZeroGPU quota & full PBR-textured TRELLIS"
-                      className="w-40 rounded-lg border border-white/12 bg-[#0c111e] px-2 py-1 font-mono text-[10.5px] text-fuchsia-200 placeholder-slate-500 outline-none"
+                      className="w-48 rounded-lg border border-white/12 bg-[#0c111e] px-2 py-1 font-mono text-[10.5px] text-fuchsia-200 placeholder-slate-500 outline-none"
                     />
                   )}
                   <label className="flex items-center gap-1 text-slate-400">

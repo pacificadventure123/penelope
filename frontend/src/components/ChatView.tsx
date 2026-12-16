@@ -322,10 +322,10 @@ export function ChatView({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto px-4 py-6">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
         <div className="mx-auto max-w-3xl space-y-5">
           {messages.length === 0 && !draft && (
-            <div className="flex flex-col items-center justify-center py-12 text-center">
+            <div className="flex flex-col items-center py-4 text-center">
               <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-500 text-2xl font-bold text-white shadow-xl shadow-indigo-500/20">
                 P
               </div>
@@ -581,6 +581,7 @@ export function ChatView({
                   </button>
                   <button
                     type="button"
+                    aria-label="Close Paint Studio"
                     onClick={() => setPaintDrawerOpen(false)}
                     className="text-slate-400 hover:text-slate-200"
                   >

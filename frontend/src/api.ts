@@ -811,6 +811,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ filename }),
     }),
+
+  clearOperatorHistory: () =>
+    jsonFetch<{ ok: boolean; detail?: string }>('/api/operator/clear', {
+      method: 'POST',
+    }),
 }
 
 export interface StreamCallbacks {

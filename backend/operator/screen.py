@@ -10,14 +10,17 @@ from typing import Any
 import mss
 from PIL import Image, ImageDraw, ImageFont
 
-# Ensure process is DPI-aware on Windows so UIA coordinates match mss pixel coordinates 1:1
+# Ensure process is Per-Monitor-V2 DPI-aware on Windows so UIA, mss, and Win32 SendInput match 1:1 across dual monitors
 try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
+    ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
 except Exception:
     try:
-        ctypes.windll.user32.SetProcessDPIAware()
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
     except Exception:
-        pass
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
 
 
 INTERACTIVE_CONTROL_TYPES = {

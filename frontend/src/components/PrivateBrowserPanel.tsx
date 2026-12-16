@@ -1127,6 +1127,7 @@ export function PrivateBrowserPanel({
               )}
               <span className="truncate">{tab.loading ? 'Loading...' : tab.title}</span>
               <button
+                aria-label="Close tab"
                 onClick={(e) => {
                   e.stopPropagation()
                   handleCloseTab(tab.id)

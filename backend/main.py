@@ -1827,11 +1827,16 @@ async def api_operator_inspect(monitor_index: int = 1, include_uia: bool = True)
 
 
 @app.get("/api/operator/screenshot")
-async def api_operator_screenshot(annotated: bool = True, refresh: bool = False) -> Response:
+async def api_operator_screenshot(
+    annotated: bool = True,
+    refresh: bool = False,
+    monitor_index: int = 1,
+) -> Response:
     try:
         img_bytes = await desktop_operator.get_latest_screenshot(
             annotated=annotated,
             refresh=refresh,
+            monitor_index=monitor_index,
         )
         return Response(
             content=img_bytes,
@@ -1866,6 +1871,11 @@ async def api_operator_start(req: OperatorStartRequest) -> dict[str, Any]:
 @app.post("/api/operator/stop")
 async def api_operator_stop() -> dict[str, Any]:
     return desktop_operator.stop_task("Stopped by user from Penelope UI.")
+
+
+@app.post("/api/operator/clear")
+async def api_operator_clear() -> dict[str, Any]:
+    return desktop_operator.clear_history()
 
 
 @app.post("/api/operator/approve")

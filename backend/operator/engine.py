@@ -56,6 +56,8 @@ class DesktopOperatorEngine:
         self._pending_approval: dict[str, Any] | None = None
 
         self._latest_snapshot: ScreenSnapshot | None = None
+        self._models_cache: tuple[float, dict[str, Any]] | None = None
+        self._monitors_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._state: dict[str, Any] = {
             "status": "idle",  # idle | running | waiting_approval | completed | stopped | error
             "task_id": None,
@@ -88,8 +90,11 @@ class DesktopOperatorEngine:
             "error": None,
         }
 
-    async def list_brain_models(self) -> dict[str, Any]:
-        """Lists installed local LM Studio models suitable for Hybrid Vision and UI-TARS."""
+    async def list_brain_models(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        """Lists installed local LM Studio models suitable for Hybrid Vision and UI-TARS (10s TTL cached)."""
+        now = time.monotonic()
+        if not force_refresh and self._models_cache is not None and (now - self._models_cache[0]) < 10.0:
+            return self._models_cache[1]
         try:
             installed = await self.lmstudio.list_installed_models()
             loaded = await self.lmstudio.list_loaded_models()
@@ -102,7 +107,7 @@ class DesktopOperatorEngine:
             m.to_dict()
             for m in llms
             if m.vision
-            or any(k in m.model_key.lower() for k in ("gemma-4", "vl", "vision", "ui-tars", "llava", "pixtral", "minicpm-v"))
+            or any(k in m.model_key.lower() for k in ("gemma4", "gemma-4", "vl", "vision", "ui-tars", "llava", "pixtral", "minicpm-v"))
         ]
         uitars_models = [
             m.to_dict()
@@ -112,12 +117,12 @@ class DesktopOperatorEngine:
         loaded_keys = [m.get("model_key") or m.get("identifier") for m in loaded if m.get("type") != "embedding"]
 
         default_hybrid = next(
-            (m["model_key"] for m in vision_models if "gemma-4" in m["model_key"].lower()),
+            (m["model_key"] for m in vision_models if "gemma4" in m["model_key"].lower() or "gemma-4" in m["model_key"].lower()),
             vision_models[0]["model_key"] if vision_models else (llms[0].model_key if llms else ""),
         )
         default_uitars = uitars_models[0]["model_key"] if uitars_models else ""
 
-        return {
+        result = {
             "vision_models": vision_models,
             "uitars_models": uitars_models,
             "uitars_installed": len(uitars_models) > 0,
@@ -126,6 +131,16 @@ class DesktopOperatorEngine:
             "loaded_llm_keys": loaded_keys,
             "uitars_hf_spec": UI_TARS_HF_SPEC,
         }
+        self._models_cache = (now, result)
+        return result
+
+    def _get_cached_monitors(self) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        if self._monitors_cache is not None and (now - self._monitors_cache[0]) < 15.0:
+            return self._monitors_cache[1]
+        mons = list_monitors()
+        self._monitors_cache = (now, mons)
+        return mons
 
     async def inspect_screen(self, *, monitor_index: int = 1, include_uia: bool = True) -> dict[str, Any]:
         """Captures the desktop + Windows UIA elements safely without moving the mouse."""
@@ -146,10 +161,17 @@ class DesktopOperatorEngine:
             "captured_at": snap.captured_at,
         }
 
-    async def get_latest_screenshot(self, *, annotated: bool = True, refresh: bool = False) -> bytes:
+    async def get_latest_screenshot(
+        self,
+        *,
+        annotated: bool = True,
+        refresh: bool = False,
+        monitor_index: int = 1,
+    ) -> bytes:
         if refresh or self._latest_snapshot is None:
             self._latest_snapshot = await asyncio.to_thread(
                 capture_desktop_snapshot,
+                monitor_index=monitor_index,
                 include_uia=annotated,
             )
             self._state["active_window"] = self._latest_snapshot.active_window
@@ -162,11 +184,21 @@ class DesktopOperatorEngine:
             **self._state,
             "pending_approval": self._pending_approval,
             "models": models,
-            "monitors": list_monitors(),
+            "monitors": self._get_cached_monitors(),
             "uitars_install": self._install_state,
             "has_frame": self._latest_snapshot is not None,
             "frame_ts": self._latest_snapshot.captured_at if self._latest_snapshot else 0.0,
         }
+
+    def clear_history(self) -> dict[str, Any]:
+        if self._state["status"] in {"running", "waiting_approval"}:
+            return {"ok": False, "detail": "Stop the active task before clearing timeline."}
+        self._state["steps"] = []
+        self._state["summary"] = ""
+        self._state["error"] = None
+        self._state["status"] = "idle"
+        self._state["status_message"] = "Ready — strictly local on AMD RX 7800 XT (LM Studio)."
+        return {"ok": True}
 
     def stop_task(self, reason: str = "Stopped by user.") -> dict[str, Any]:
         self._cancel_requested = True
@@ -211,7 +243,7 @@ class DesktopOperatorEngine:
         if self._task and not self._task.done():
             raise RuntimeError("A Penelope Pilot task is already running. Stop it first.")
 
-        models = await self.list_brain_models()
+        models = await self.list_brain_models(force_refresh=True)
         brain_norm = "ui_tars" if brain.strip().lower() in {"ui_tars", "uitars", "ui-tars"} else "hybrid"
 
         chosen_model = model_key.strip()
@@ -270,6 +302,14 @@ class DesktopOperatorEngine:
         try:
             async def _status_cb(msg: str) -> None:
                 self._state["status_message"] = msg
+
+            # Stop warm Vulkan SD server cleanly before loading Vision LLM so RX 7800 XT VRAM never collides
+            try:
+                from backend.operator.sd_refiner import stop_local_sd_server
+
+                await stop_local_sd_server()
+            except Exception:
+                pass
 
             base_url, identifier = await self.lmstudio.ensure_chat_model(
                 self._state["model_key"],
@@ -567,7 +607,7 @@ class DesktopOperatorEngine:
 
                 # Record in Penelope's local SQLite audit log
                 try:
-                    self.db.log_audit(
+                    self.db.log_tool_event(
                         conversation_id=None,
                         tool_name=f"pilot_{action}",
                         arguments={
@@ -584,8 +624,25 @@ class DesktopOperatorEngine:
                 except Exception:
                     pass
 
-                # Small settle pause before next observation
+                # Stuck-loop guard: if exact same action+target repeated twice without progress, add guidance
+                if len(self._state["steps"]) >= 2:
+                    prev_s = self._state["steps"][-2]
+                    if prev_s.get("action") == action and prev_s.get("target") == step_entry["target"] and action in {"click", "double_click"}:
+                        step_entry["detail"] = f"{step_entry['detail']} (Hint: try a different element, hotkey, or open_app if unchanged)"
+
+                # Small settle pause + refresh live snapshot so UI preview shows real post-action desktop
                 await asyncio.sleep(0.45)
+                try:
+                    post_snap = await asyncio.to_thread(
+                        capture_desktop_snapshot,
+                        monitor_index=monitor_index,
+                        include_uia=(brain == "hybrid"),
+                    )
+                    self._latest_snapshot = post_snap
+                    self._state["active_window"] = post_snap.active_window
+                    self._state["detected_elements"] = len(post_snap.elements)
+                except Exception:
+                    pass
 
             if self._cancel_requested:
                 self._state["status"] = "stopped"
@@ -631,6 +688,12 @@ class DesktopOperatorEngine:
         if not chosen_model:
             raise RuntimeError("No local vision model found in LM Studio.")
 
+        try:
+            from backend.operator.sd_refiner import stop_local_sd_server
+
+            await stop_local_sd_server()
+        except Exception:
+            pass
         base_url, identifier = await self.lmstudio.ensure_chat_model(
             chosen_model,
             context_length=8192,

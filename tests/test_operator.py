@@ -185,3 +185,22 @@ def test_paint_studio_intent_detection_and_security() -> None:
     # Path traversal guard
     assert resolve_paint_image_file("../secret.txt") is None
     assert resolve_paint_image_file("..\\..\\Windows\\win.ini") is None
+
+
+def test_pilot_skydive_vram_audit_and_virtual_screen_overlay() -> None:
+    import inspect
+    from backend.operator import engine, overlay
+
+    eng_src = inspect.getsource(engine.DesktopOperatorEngine)
+    # Audit logging must call real Database.log_tool_event (never nonexistent log_audit)
+    assert "log_tool_event(" in eng_src
+    assert "log_audit(" not in eng_src
+    # Must stop warm Vulkan SD server before loading LM Studio Vision LLM
+    assert "stop_local_sd_server" in eng_src
+    # Must detect both gemma4 and gemma-4 keys
+    assert '"gemma4"' in eng_src
+
+    ov_src = inspect.getsource(overlay.DesktopOverlayHUD._run_loop)
+    # Must query Windows Virtual Screen metrics (76..79) so Monitor 2 negative coords work
+    assert "GetSystemMetrics(76)" in ov_src
+    assert "GetSystemMetrics(78)" in ov_src
