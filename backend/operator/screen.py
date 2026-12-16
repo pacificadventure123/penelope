@@ -81,6 +81,7 @@ class ScreenSnapshot:
     vlm_raw_b64: str
     vlm_annotated_b64: str
     captured_at: float
+    canvas_rect: tuple[int, int, int, int] | None = None  # monitor-relative (x, y, w, h)
 
 
 def list_monitors() -> list[dict[str, Any]]:
@@ -107,29 +108,54 @@ def _collect_uia_elements(
     mon_h: int,
     max_elements: int = 75,
     max_seconds: float = 1.1,
-) -> tuple[str, list[UIElement]]:
+) -> tuple[str, list[UIElement], tuple[int, int, int, int] | None]:
     """
     Walks the active Windows foreground window + taskbar via Windows UI Automation
     to obtain exact clickable element bounding boxes within a strict time budget.
+    Also detects MS Paint's drawing canvas rect when active.
     """
     elements: list[UIElement] = []
     active_title = ""
+    canvas_rect: tuple[int, int, int, int] | None = None
     t0 = time.perf_counter()
 
     try:
         import uiautomation as auto  # type: ignore
     except Exception:
-        return active_title, elements
+        return active_title, elements, None
 
     seen_centers: set[tuple[int, int]] = set()
 
     def _visit(ctrl: Any, win_title: str, depth: int) -> None:
+        nonlocal canvas_rect
         if len(elements) >= max_elements or (time.perf_counter() - t0) > max_seconds:
             return
-        if depth > 7:
+        if depth > 9:
             return
         try:
             ctype = ctrl.ControlTypeName or ""
+            aid = ""
+            try:
+                aid = (ctrl.AutomationId or "").strip()
+            except Exception:
+                aid = ""
+
+            # Detect MS Paint canvas surface (GroupControl AutomationId='image')
+            if canvas_rect is None and aid == "image" and "paint" in win_title.lower():
+                rect_c = ctrl.BoundingRectangle
+                if rect_c and rect_c.width() >= 100 and rect_c.height() >= 80:
+                    cx1 = max(mon_left, rect_c.left)
+                    cy1 = max(mon_top, rect_c.top)
+                    cx2 = min(mon_left + mon_w, rect_c.right)
+                    cy2 = min(mon_top + mon_h, rect_c.bottom)
+                    if cx2 - cx1 >= 80 and cy2 - cy1 >= 80:
+                        canvas_rect = (
+                            int(cx1 - mon_left),
+                            int(cy1 - mon_top),
+                            int(cx2 - cx1),
+                            int(cy2 - cy1),
+                        )
+
             if ctype in INTERACTIVE_CONTROL_TYPES:
                 rect = ctrl.BoundingRectangle
                 if rect and rect.width() >= 8 and rect.height() >= 8:
@@ -147,10 +173,7 @@ def _collect_uia_elements(
                         if bucket not in seen_centers:
                             name = (ctrl.Name or "").strip()
                             if not name:
-                                try:
-                                    name = (ctrl.AutomationId or "").strip()
-                                except Exception:
-                                    name = ""
+                                name = aid
                             if name or ctype in {"EditControl", "ButtonControl", "ComboBoxControl"}:
                                 seen_centers.add(bucket)
                                 elements.append(
@@ -197,7 +220,7 @@ def _collect_uia_elements(
     except Exception:
         pass
 
-    return active_title, elements
+    return active_title, elements, canvas_rect
 
 
 def _render_som_image(img: Image.Image, elements: list[UIElement]) -> Image.Image:
@@ -271,10 +294,10 @@ def capture_desktop_snapshot(
     mon_w = int(mon["width"])
     mon_h = int(mon["height"])
 
-    active_title, elements = (
+    active_title, elements, canvas_rect = (
         _collect_uia_elements(mon_left, mon_top, mon_w, mon_h, max_elements=max_elements)
         if include_uia
-        else ("", [])
+        else ("", [], None)
     )
 
     annotated_img = _render_som_image(img, elements) if elements else img
@@ -296,6 +319,7 @@ def capture_desktop_snapshot(
         vlm_raw_b64=base64.b64encode(raw_jpeg).decode("ascii"),
         vlm_annotated_b64=base64.b64encode(ann_jpeg).decode("ascii"),
         captured_at=time.time(),
+        canvas_rect=canvas_rect,
     )
 
 

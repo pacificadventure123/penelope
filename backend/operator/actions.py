@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import ctypes.wintypes
 import math
 import os
 import re
@@ -15,7 +16,287 @@ from backend.operator.overlay import DesktopOverlayHUD
 from backend.operator.screen import ScreenSnapshot, UIElement
 
 pyautogui.FAILSAFE = True
-pyautogui.PAUSE = 0.05
+pyautogui.PAUSE = 0.03
+
+# ---------------------------------------------------------------------------
+# True Win32 SendInput(INPUT_MOUSE) helpers (required for Windows 11 WinUI 3
+# apps like MS Paint, which ignore SetCursorPos during mouse drags!).
+# ---------------------------------------------------------------------------
+_INPUT_MOUSE = 0
+_MOUSEEVENTF_MOVE = 0x0001
+_MOUSEEVENTF_LEFTDOWN = 0x0002
+_MOUSEEVENTF_LEFTUP = 0x0004
+_MOUSEEVENTF_VIRTUALDESK = 0x4000
+_MOUSEEVENTF_ABSOLUTE = 0x8000
+
+_SM_XVIRTUALSCREEN = 76
+_SM_YVIRTUALSCREEN = 77
+_SM_CXVIRTUALSCREEN = 78
+_SM_CYVIRTUALSCREEN = 79
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.wintypes.LONG),
+        ("dy", ctypes.wintypes.LONG),
+        ("mouseData", ctypes.wintypes.DWORD),
+        ("dwFlags", ctypes.wintypes.DWORD),
+        ("time", ctypes.wintypes.DWORD),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("mi", _MOUSEINPUT)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.wintypes.DWORD),
+        ("union", _INPUT_UNION),
+    ]
+
+
+def _win32_abs_coords(x: int, y: int) -> tuple[int, int]:
+    """Maps virtual-desktop pixel (x, y) to Win32 0..65535 SendInput space."""
+    user32 = ctypes.windll.user32
+    vx = int(user32.GetSystemMetrics(_SM_XVIRTUALSCREEN))
+    vy = int(user32.GetSystemMetrics(_SM_YVIRTUALSCREEN))
+    vw = max(1, int(user32.GetSystemMetrics(_SM_CXVIRTUALSCREEN)))
+    vh = max(1, int(user32.GetSystemMetrics(_SM_CYVIRTUALSCREEN)))
+    ax = int(round(((x - vx) * 65535.0) / max(1, vw - 1)))
+    ay = int(round(((y - vy) * 65535.0) / max(1, vh - 1)))
+    return max(0, min(65535, ax)), max(0, min(65535, ay))
+
+
+def _win32_send_mouse(flags: int, x: int | None = None, y: int | None = None) -> None:
+    """Injects a genuine Win32 hardware-style mouse event via SendInput."""
+    ax = 0
+    ay = 0
+    eff_flags = flags
+    if x is not None and y is not None:
+        ax, ay = _win32_abs_coords(int(x), int(y))
+        eff_flags |= _MOUSEEVENTF_MOVE | _MOUSEEVENTF_ABSOLUTE | _MOUSEEVENTF_VIRTUALDESK
+    inp = _INPUT()
+    inp.type = _INPUT_MOUSE
+    inp.union.mi = _MOUSEINPUT(ax, ay, 0, eff_flags, 0, None)
+    ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(_INPUT))
+
+
+def _win32_click(x: int, y: int, *, settle: float = 0.035) -> None:
+    _win32_send_mouse(0, x, y)
+    time.sleep(settle)
+    _win32_send_mouse(_MOUSEEVENTF_LEFTDOWN, x, y)
+    time.sleep(0.025)
+    _win32_send_mouse(_MOUSEEVENTF_LEFTUP, x, y)
+    time.sleep(settle)
+
+
+def _win32_smooth_stroke(
+    pts: list[tuple[int, int]],
+    *,
+    step_px: float = 5.0,
+    step_delay: float = 0.0022,
+    should_cancel: Callable[[], bool] | None = None,
+) -> None:
+    """
+    Draws a silky-smooth continuous mouse drag through `pts` using dense
+    Win32 SendInput(MOUSEEVENTF_MOVE | ABSOLUTE | VIRTUALDESK) events so
+    Windows 11 WinUI 3 canvases (MS Paint, etc.) paint crisp unbroken strokes.
+    """
+    if len(pts) < 2:
+        return
+    x0, y0 = int(pts[0][0]), int(pts[0][1])
+    _win32_send_mouse(0, x0, y0)
+    time.sleep(0.025)
+    _win32_send_mouse(_MOUSEEVENTF_LEFTDOWN, x0, y0)
+    time.sleep(0.025)
+    try:
+        cx, cy = x0, y0
+        for nx, ny in pts[1:]:
+            if should_cancel and should_cancel():
+                break
+            nx_i, ny_i = int(nx), int(ny)
+            dist = math.hypot(nx_i - cx, ny_i - cy)
+            steps = max(3, int(math.ceil(dist / max(2.0, step_px))))
+            for s in range(1, steps + 1):
+                if should_cancel and should_cancel():
+                    break
+                t = s / steps
+                ix = int(round(cx + (nx_i - cx) * t))
+                iy = int(round(cy + (ny_i - cy) * t))
+                _win32_send_mouse(0, ix, iy)
+                if step_delay > 0:
+                    time.sleep(step_delay)
+            cx, cy = nx_i, ny_i
+    finally:
+        _win32_send_mouse(_MOUSEEVENTF_LEFTUP, cx, cy)
+    time.sleep(0.03)
+
+
+_PAINT_COLOR_ALIASES: dict[str, list[str]] = {
+    "black": ["black"],
+    "white": ["white"],
+    "red": ["red", "dark red"],
+    "dark red": ["dark red", "red"],
+    "dark_red": ["dark red", "red"],
+    "crimson": ["dark red", "red"],
+    "maroon": ["dark red", "red"],
+    "orange": ["orange", "gold"],
+    "yellow": ["yellow", "gold", "light yellow"],
+    "gold": ["gold", "yellow"],
+    "light yellow": ["light yellow", "yellow"],
+    "green": ["green", "lime"],
+    "lime": ["lime", "green"],
+    "light green": ["lime", "green"],
+    "blue": ["indigo", "turquoise", "blue-grey"],
+    "dark blue": ["indigo", "blue-grey"],
+    "indigo": ["indigo", "turquoise"],
+    "sky blue": ["light turquoise", "turquoise", "indigo"],
+    "light blue": ["light turquoise", "turquoise"],
+    "cyan": ["turquoise", "light turquoise"],
+    "turquoise": ["turquoise", "light turquoise"],
+    "light turquoise": ["light turquoise", "turquoise"],
+    "blue-grey": ["blue-grey", "grey"],
+    "purple": ["purple", "lavender"],
+    "violet": ["purple", "lavender"],
+    "lavender": ["lavender", "purple"],
+    "pink": ["rose", "lavender"],
+    "rose": ["rose"],
+    "brown": ["brown", "dark red"],
+    "grey": ["grey", "light grey", "blue-grey"],
+    "gray": ["grey", "light grey", "blue-grey"],
+    "dark grey": ["grey", "black"],
+    "dark gray": ["grey", "black"],
+    "light grey": ["light grey", "grey"],
+    "light gray": ["light grey", "grey"],
+    "silver": ["light grey", "grey"],
+}
+
+
+def _discover_paint_ui() -> dict[str, Any]:
+    """
+    Inspects the active Windows 11 MS Paint window via UIA to locate:
+    - exact canvas bounding rect (left, top, right, bottom)
+    - Brushes / Fill / Pencil tool button centers
+    - all 20 Colour palette swatch centers
+    - Size slider control handle (for instant RangeValuePattern brush sizing)
+    """
+    info: dict[str, Any] = {
+        "found": False,
+        "canvas": None,
+        "colors": {},
+        "tools": {},
+        "size_slider_rect": None,
+    }
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return info
+
+    try:
+        with auto.UIAutomationInitializerInThread():
+            win = auto.WindowControl(searchDepth=1, SubName="Paint")
+            if not win.Exists(0.6, 0):
+                return info
+            info["found"] = True
+            try:
+                win.SetFocus()
+            except Exception:
+                pass
+
+            def _walk(ctrl: Any, depth: int = 0) -> None:
+                if depth > 10:
+                    return
+                try:
+                    ct = ctrl.ControlTypeName or ""
+                    nm = (ctrl.Name or "").strip()
+                    aid = (ctrl.AutomationId or "").strip()
+                    r = ctrl.BoundingRectangle
+                    if r and r.width() > 4 and r.height() > 4:
+                        cx = (r.left + r.right) // 2
+                        cy = (r.top + r.bottom) // 2
+                        if aid == "image" and r.width() >= 100 and r.height() >= 80:
+                            info["canvas"] = (int(r.left), int(r.top), int(r.right), int(r.bottom))
+                        elif ct == "ListItemControl" and nm and nm.lower() != "empty":
+                            info["colors"][nm.lower()] = (int(cx), int(cy))
+                        elif aid == "BrushesSplitButton" or (ct == "RadioButtonControl" and nm.lower() == "brushes"):
+                            # Split button: click upper 28% icon area so it activates Brush instead of opening dropdown
+                            info["tools"]["brush"] = (int(cx), int(r.top + max(6, int(r.height() * 0.28))))
+                        elif ct == "ButtonControl" and nm.lower() in {"fill", "fill with colour", "fill with color"}:
+                            info["tools"]["fill"] = (int(cx), int(cy))
+                        elif aid == "PencilTool" or (ct == "ButtonControl" and nm.lower() == "pencil"):
+                            info["tools"]["pencil"] = (int(cx), int(cy))
+                        elif aid == "EraserTool" or (ct == "ButtonControl" and nm.lower() == "eraser"):
+                            info["tools"]["eraser"] = (int(cx), int(cy))
+                        elif ct == "SliderControl" and nm.lower() == "size":
+                            info["size_slider_rect"] = (int(r.left), int(r.top), int(r.right), int(r.bottom))
+                except Exception:
+                    pass
+                try:
+                    for ch in ctrl.GetChildren():
+                        _walk(ch, depth + 1)
+                except Exception:
+                    pass
+
+            _walk(win, 0)
+    except Exception:
+        pass
+    return info
+
+
+def _set_paint_brush_size(size_px: float) -> bool:
+    """Sets MS Paint's brush Size slider directly via UIA RangeValuePattern."""
+    try:
+        import uiautomation as auto  # type: ignore
+    except Exception:
+        return False
+    try:
+        with auto.UIAutomationInitializerInThread():
+            win = auto.WindowControl(searchDepth=1, SubName="Paint")
+            if not win.Exists(0.4, 0):
+                return False
+            sl = win.SliderControl(Name="Size")
+            if not sl.Exists(0.4, 0):
+                return False
+            pat = sl.GetRangeValuePattern()
+            target = max(float(pat.Minimum), min(float(pat.Maximum), float(size_px)))
+            pat.SetValue(target)
+            time.sleep(0.04)
+            return True
+    except Exception:
+        return False
+
+
+def _pick_paint_color(
+    color_name: str,
+    paint_ui: dict[str, Any],
+    snapshot: ScreenSnapshot,
+) -> bool:
+    low = color_name.strip().lower()
+    if not low:
+        return False
+    colors: dict[str, tuple[int, int]] = paint_ui.get("colors") or {}
+    candidates = _PAINT_COLOR_ALIASES.get(low, [low])
+    for cand in candidates:
+        if cand in colors:
+            cx, cy = colors[cand]
+            _win32_click(cx, cy, settle=0.04)
+            return True
+    # Substring fallback on Paint palette
+    for k, (cx, cy) in colors.items():
+        if low in k or k in low:
+            _win32_click(cx, cy, settle=0.04)
+            return True
+    # Fallback to snapshot UIA elements
+    match_el = next(
+        (e for e in snapshot.elements if e.name.strip().lower() == low),
+        None,
+    )
+    if match_el:
+        _win32_click(match_el.cx, match_el.cy, settle=0.04)
+        return True
+    return False
 
 _SENSITIVE_TERMS = re.compile(
     r"\b(delete|remove|erase|format|wipe|uninstall|shutdown|restart|reboot|purchase|checkout|buy now|place order|pay now|send email|send message|transfer money|wire|rm\s+-|remove-item|del\s+/|format\s+[a-z]:)\b",
@@ -27,6 +308,9 @@ _SAFE_APPS: dict[str, list[str]] = {
     "calc": ["calc.exe"],
     "notepad": ["notepad.exe"],
     "paint": ["mspaint.exe"],
+    "ms paint": ["mspaint.exe"],
+    "mspaint": ["mspaint.exe"],
+    "microsoft paint": ["mspaint.exe"],
     "explorer": ["explorer.exe"],
     "file explorer": ["explorer.exe"],
     "settings": ["cmd", "/c", "start", "ms-settings:"],
@@ -286,8 +570,14 @@ def execute_desktop_action(
         ex, ey, _ = resolve_action_target(end_plan, snapshot)
         if ex is None or ey is None:
             return {"ok": False, "detail": "Missing end coordinates for drag."}
-        pyautogui.moveTo(tx, ty, duration=0.12)
-        pyautogui.dragTo(ex, ey, duration=0.35, button="left")
+        if overlay is not None:
+            overlay.hide()
+        _win32_smooth_stroke(
+            [(tx, ty), (ex, ey)],
+            step_px=6.0,
+            step_delay=0.003,
+            should_cancel=should_cancel,
+        )
         return {"ok": True, "action": action, "x": ex, "y": ey, "detail": f"Dragged ({tx},{ty}) -> ({ex},{ey})"}
 
     if action == "type_text":
@@ -332,12 +622,33 @@ def execute_desktop_action(
         return {"ok": True, "action": action, "x": tx, "y": ty, "detail": f"Scrolled {direction} ({amount})"}
 
     if action == "open_app":
-        app_name = str(plan.get("app") or plan.get("text") or "").strip()
+        app_name = str(
+            plan.get("app")
+            or plan.get("app_name")
+            or plan.get("application")
+            or plan.get("text")
+            or ""
+        ).strip()
         low = app_name.lower()
+        if not low:
+            # Infer from thought if model omitted `app` field
+            thought_low = str(plan.get("thought") or "").lower()
+            for known in _SAFE_APPS:
+                if known in thought_low:
+                    app_name = known
+                    low = known
+                    break
+        if not low:
+            return {"ok": False, "detail": "Missing app name for open_app."}
         if low in _SAFE_APPS:
             subprocess.Popen(_SAFE_APPS[low], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            time.sleep(0.9)
+            time.sleep(1.0)
             return {"ok": True, "action": action, "detail": f"Launched {app_name}"}
+        for known, cmd in _SAFE_APPS.items():
+            if known in low:
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(1.0)
+                return {"ok": True, "action": action, "detail": f"Launched {known}"}
         if low.startswith(("http://", "https://")):
             os.startfile(app_name)
             time.sleep(0.8)
@@ -362,95 +673,311 @@ def execute_desktop_action(
             return {"ok": False, "detail": "No strokes provided for draw_strokes."}
         coord_space = str(plan.get("coord_space") or "vlm").lower()
 
+        # Hide HUD overlay so nothing sits above the drawing canvas
+        if overlay is not None:
+            overlay.hide()
+            time.sleep(0.05)
+
+        is_paint = "paint" in (snapshot.active_window or "").lower()
+        paint_ui = _discover_paint_ui() if is_paint else {"found": False, "canvas": None, "colors": {}, "tools": {}}
+        canvas_box = paint_ui.get("canvas")
+        if canvas_box is None and snapshot.canvas_rect is not None:
+            cx0, cy0, cw0, ch0 = snapshot.canvas_rect
+            canvas_box = (
+                snapshot.monitor_left + cx0,
+                snapshot.monitor_top + cy0,
+                snapshot.monitor_left + cx0 + cw0,
+                snapshot.monitor_top + cy0 + ch0,
+            )
+
+        def _clamp_canvas(px: int, py: int) -> tuple[int, int]:
+            if canvas_box:
+                l, t, r, b = canvas_box
+                margin = 8
+                if (r - l) > 24 and (b - t) > 24:
+                    px = max(l + margin, min(r - margin, px))
+                    py = max(t + margin, min(b - margin, py))
+            return px, py
+
+        # Reference rectangle for canvas100 (0..100 percentage coords inside white canvas)
+        if canvas_box:
+            ref_l, ref_t, ref_r, ref_b = canvas_box
+            ref_w = max(40, ref_r - ref_l)
+            ref_h = max(40, ref_b - ref_t)
+        else:
+            ref_l = snapshot.monitor_left + int(snapshot.width * 0.15)
+            ref_t = snapshot.monitor_top + int(snapshot.height * 0.25)
+            ref_w = max(40, int(snapshot.width * 0.70))
+            ref_h = max(40, int(snapshot.height * 0.65))
+
         def _map_pt(px_val: float, py_val: float) -> tuple[int, int]:
+            if coord_space == "canvas100":
+                mx = int(round(ref_l + (px_val / 100.0) * ref_w))
+                my = int(round(ref_t + (py_val / 100.0) * ref_h))
+                return _clamp_canvas(mx, my)
             rx, ry, _ = resolve_action_target(
                 {"x": px_val, "y": py_val, "coord_space": coord_space}, snapshot
             )
-            return (rx or snapshot.monitor_left + 100), (ry or snapshot.monitor_top + 100)
+            return _clamp_canvas(rx or (snapshot.monitor_left + 100), ry or (snapshot.monitor_top + 100))
 
-        def _trace_points(pts: list[tuple[int, int]]) -> None:
-            if len(pts) < 2:
+        def _map_radius(rx_val: float, ry_val: float | None = None) -> tuple[float, float]:
+            """Maps radii into screen pixels; keeps circles truly round in canvas100."""
+            if coord_space == "canvas100":
+                unit = min(ref_w, ref_h) / 100.0
+                if ry_val is None:
+                    return rx_val * unit, rx_val * unit
+                return (rx_val / 100.0) * ref_w, (ry_val / 100.0) * ref_h
+            sx = snapshot.width / max(1.0, float(snapshot.vlm_width))
+            sy = snapshot.height / max(1.0, float(snapshot.vlm_height))
+            if coord_space == "norm1000":
+                sx = snapshot.width / 1000.0
+                sy = snapshot.height / 1000.0
+            elif coord_space == "screen":
+                sx = sy = 1.0
+            if ry_val is None:
+                u = min(sx, sy)
+                return rx_val * u, rx_val * u
+            return rx_val * sx, ry_val * sy
+
+        # Ensure MS Paint starts on the Brush tool with a crisp visible brush size
+        active_tool = "brush"
+        default_brush = float(plan.get("brush_size") or 6.0)
+        current_brush: float | None = None
+        current_color: str = ""
+
+        def _ensure_tool(tool_name: str) -> None:
+            nonlocal active_tool
+            if not paint_ui.get("found"):
                 return
-            x0, y0 = pts[0]
-            pyautogui.moveTo(x0, y0, duration=0.05)
-            pyautogui.mouseDown(button="left")
-            try:
-                for x1, y1 in pts[1:]:
-                    if should_cancel and should_cancel():
-                        break
-                    pyautogui.moveTo(x1, y1, duration=0.015)
-            finally:
-                pyautogui.mouseUp(button="left")
-            time.sleep(0.03)
+            if active_tool == tool_name:
+                return
+            pos = (paint_ui.get("tools") or {}).get(tool_name)
+            if pos:
+                _win32_click(pos[0], pos[1], settle=0.05)
+                active_tool = tool_name
+
+        def _set_brush(size_val: float) -> None:
+            nonlocal current_brush
+            if not paint_ui.get("found"):
+                return
+            bval = max(2.0, min(80.0, float(size_val)))
+            if current_brush is None or abs(bval - current_brush) >= 0.5:
+                if _set_paint_brush_size(bval):
+                    current_brush = bval
+
+        if paint_ui.get("found"):
+            bpos = (paint_ui.get("tools") or {}).get("brush")
+            if bpos:
+                _win32_click(bpos[0], bpos[1], settle=0.05)
+                active_tool = "brush"
+            _set_brush(default_brush)
+
+        def _select_color(cname: str, cel_id: Any = None) -> None:
+            nonlocal current_color
+            if cel_id is not None:
+                cx, cy, _ = resolve_action_target({"element_id": cel_id}, snapshot)
+                if cx is not None and cy is not None:
+                    _win32_click(cx, cy, settle=0.04)
+                    current_color = f"id:{cel_id}"
+                    return
+            low = cname.strip().lower()
+            if low and low != current_color:
+                if _pick_paint_color(low, paint_ui, snapshot):
+                    current_color = low
+
+        def _painter_fill_polygon(poly_pts: list[tuple[int, int]], fcolor: str) -> None:
+            """
+            True Painter's-Algorithm opaque scanline fill using MS Paint's thick Brush.
+            Unlike flood-fill bucket, this paints cleanly OVER overlapping shapes/edges
+            with zero bleeding and zero outline-hit glitches!
+            """
+            if len(poly_pts) < 3 or not paint_ui.get("found"):
+                return
+            ys = [p[1] for p in poly_pts]
+            min_y, max_y = min(ys), max(ys)
+            h_px = max_y - min_y
+            if h_px < 4:
+                return
+            # Choose thick brush proportional to shape height (fast + solid coverage)
+            fill_brush = max(10.0, min(42.0, h_px * 0.28))
+            step_y = max(6, int(fill_brush * 0.62))
+            _ensure_tool("brush")
+            _set_brush(fill_brush)
+            _select_color(fcolor)
+
+            # Horizontal scanline intersections
+            n = len(poly_pts)
+            y = min_y + max(2, int(fill_brush * 0.35))
+            end_y = max_y - max(2, int(fill_brush * 0.35))
+            if y > end_y:
+                y = (min_y + max_y) // 2
+                end_y = y
+            flip = False
+            while y <= end_y:
+                if should_cancel and should_cancel():
+                    break
+                xs: list[float] = []
+                for i in range(n):
+                    x1, y1 = poly_pts[i]
+                    x2, y2 = poly_pts[(i + 1) % n]
+                    if (y1 <= y < y2) or (y2 <= y < y1):
+                        t = (y - y1) / float(y2 - y1)
+                        xs.append(x1 + t * (x2 - x1))
+                xs.sort()
+                for k in range(0, len(xs) - 1, 2):
+                    inset = min(fill_brush * 0.32, (xs[k + 1] - xs[k]) * 0.25)
+                    lx = int(round(xs[k] + inset))
+                    rx = int(round(xs[k + 1] - inset))
+                    if rx - lx >= 2:
+                        seg = [(rx, y), (lx, y)] if flip else [(lx, y), (rx, y)]
+                        _win32_smooth_stroke(seg, step_px=14.0, step_delay=0.0012, should_cancel=should_cancel)
+                        flip = not flip
+                y += step_y
+
+        def _painter_fill_ellipse(cx_px: int, cy_px: int, rx_px: float, ry_px: float, fcolor: str) -> None:
+            """Opaque concentric-ring / dot painter's fill for circles & ellipses."""
+            if not paint_ui.get("found"):
+                return
+            r_min = min(rx_px, ry_px)
+            if r_min < 2:
+                return
+            _ensure_tool("brush")
+            _select_color(fcolor)
+            # Small circles: single thick brush dot/stroke!
+            if max(rx_px, ry_px) <= 36 and abs(rx_px - ry_px) <= 8:
+                _set_brush(max(8.0, min(80.0, r_min * 1.9)))
+                _win32_smooth_stroke(
+                    [(cx_px - 1, cy_px), (cx_px + 1, cy_px)],
+                    step_px=2.0,
+                    step_delay=0.002,
+                    should_cancel=should_cancel,
+                )
+                return
+            # Larger circles/ellipses: scanline fill via dense polygon
+            ring_pts = [
+                _clamp_canvas(
+                    int(round(cx_px + rx_px * math.cos(math.radians(a)))),
+                    int(round(cy_px + ry_px * math.sin(math.radians(a)))),
+                )
+                for a in range(0, 360, 15)
+            ]
+            _painter_fill_polygon(ring_pts, fcolor)
 
         drawn = 0
-        for stroke in strokes[:60]:
+        filled = 0
+        for stroke in strokes[:80]:
             if should_cancel and should_cancel():
                 break
             if not isinstance(stroke, dict):
                 continue
 
-            # Optional color pick by UIA element_id or toolbar name (e.g. "Red", "Blue", "Black")
-            color_el_id = stroke.get("color_element_id")
-            color_name = str(stroke.get("color_name") or "").strip().lower()
-            if color_el_id is not None:
-                cx, cy, _ = resolve_action_target({"element_id": color_el_id}, snapshot)
-                if cx is not None and cy is not None:
-                    pyautogui.click(cx, cy)
-                    time.sleep(0.06)
-            elif color_name:
-                match_el = next(
-                    (e for e in snapshot.elements if e.name.strip().lower() == color_name),
-                    None,
-                )
-                if match_el:
-                    pyautogui.click(match_el.cx, match_el.cy)
-                    time.sleep(0.06)
-
             stype = str(stroke.get("type") or "polyline").lower()
+            color_el_id = stroke.get("color_element_id")
+            color_name = str(stroke.get("color_name") or stroke.get("color") or "").strip()
+            fill_color = str(stroke.get("fill_color") or "").strip()
+            outline_brush = float(stroke.get("brush_size") or default_brush)
+
+            # Optional explicit flood-fill bucket action
+            if stype == "fill":
+                fx_val = stroke.get("x", stroke.get("cx"))
+                fy_val = stroke.get("y", stroke.get("cy"))
+                if fx_val is not None and fy_val is not None:
+                    fx, fy = _map_pt(float(fx_val), float(fy_val))
+                    _ensure_tool("fill")
+                    _select_color(color_name or fill_color or "red", color_el_id)
+                    _win32_click(fx, fy, settle=0.06)
+                    filled += 1
+                    drawn += 1
+                continue
+
             pts: list[tuple[int, int]] = []
-            if stype == "polyline":
+            auto_fill = fill_color or (color_name if stype.startswith("filled_") else "")
+            ellipse_fill_args: tuple[int, int, float, float] | None = None
+            poly_fill_pts: list[tuple[int, int]] | None = None
+
+            if stype in {"polyline", "polygon", "filled_polygon"}:
                 raw_pts = stroke.get("points") or []
                 for p in raw_pts:
                     if isinstance(p, (list, tuple)) and len(p) >= 2:
                         pts.append(_map_pt(float(p[0]), float(p[1])))
-                if bool(stroke.get("closed")) and len(pts) >= 3:
-                    pts.append(pts[0])
+                is_closed = bool(stroke.get("closed")) or stype in {"polygon", "filled_polygon"} or bool(auto_fill)
+                if is_closed and len(pts) >= 3:
+                    poly_fill_pts = list(pts)
+                    if pts[-1] != pts[0]:
+                        pts.append(pts[0])
             elif stype == "line":
                 pts = [
                     _map_pt(float(stroke.get("x1", 0)), float(stroke.get("y1", 0))),
                     _map_pt(float(stroke.get("x2", 0)), float(stroke.get("y2", 0))),
                 ]
-            elif stype == "rect":
+            elif stype in {"rect", "filled_rect"}:
                 rx0 = float(stroke.get("x", 0))
                 ry0 = float(stroke.get("y", 0))
-                rw = float(stroke.get("w", 80))
-                rh = float(stroke.get("h", 50))
+                rw = float(stroke.get("w", 30))
+                rh = float(stroke.get("h", 20))
                 p1 = _map_pt(rx0, ry0)
                 p2 = _map_pt(rx0 + rw, ry0)
                 p3 = _map_pt(rx0 + rw, ry0 + rh)
                 p4 = _map_pt(rx0, ry0 + rh)
                 pts = [p1, p2, p3, p4, p1]
-            elif stype in {"circle", "ellipse", "arc"}:
-                cx_v = float(stroke.get("cx", 400))
-                cy_v = float(stroke.get("cy", 400))
-                rx_v = float(stroke.get("rx", stroke.get("r", 40)))
-                ry_v = float(stroke.get("ry", stroke.get("r", 40)))
+                poly_fill_pts = [p1, p2, p3, p4]
+            elif stype in {"circle", "ellipse", "arc", "filled_circle", "filled_ellipse"}:
+                cx_v = float(stroke.get("cx", 50))
+                cy_v = float(stroke.get("cy", 50))
+                cx_px, cy_px = _map_pt(cx_v, cy_v)
+                has_separate_ry = "ry" in stroke and stroke.get("ry") is not None
+                rx_raw = float(stroke.get("rx", stroke.get("r", 10)))
+                ry_raw = float(stroke["ry"]) if has_separate_ry else None
+                rx_px, ry_px = _map_radius(rx_raw, ry_raw)
                 start_deg = float(stroke.get("start_deg", 0))
                 end_deg = float(stroke.get("end_deg", 360))
-                segs = max(12, min(int(stroke.get("segments", 28)), 48))
+                segs = max(20, min(int(stroke.get("segments", 36)), 64))
                 for i in range(segs + 1):
                     ang = math.radians(start_deg + (end_deg - start_deg) * (i / segs))
-                    pts.append(_map_pt(cx_v + rx_v * math.cos(ang), cy_v + ry_v * math.sin(ang)))
+                    pts.append(
+                        _clamp_canvas(
+                            int(round(cx_px + rx_px * math.cos(ang))),
+                            int(round(cy_px + ry_px * math.sin(ang))),
+                        )
+                    )
+                if abs(end_deg - start_deg) >= 359.0:
+                    ellipse_fill_args = (cx_px, cy_px, rx_px, ry_px)
 
+            # 1) Paint opaque interior fill FIRST (Painter's Algorithm -> clean z-order!)
+            if auto_fill and paint_ui.get("found"):
+                if ellipse_fill_args is not None:
+                    _painter_fill_ellipse(*ellipse_fill_args, auto_fill)
+                    filled += 1
+                elif poly_fill_pts is not None:
+                    _painter_fill_polygon(poly_fill_pts, auto_fill)
+                    filled += 1
+
+            # 2) Paint crisp outline stroke on top
             if len(pts) >= 2:
-                _trace_points(pts)
+                _ensure_tool("brush")
+                _set_brush(outline_brush)
+                _select_color(color_name or auto_fill or "black", color_el_id)
+                _win32_smooth_stroke(
+                    pts,
+                    step_px=5.0,
+                    step_delay=0.002,
+                    should_cancel=should_cancel,
+                )
                 drawn += 1
+
+        # Leave Paint cleanly back on Brush tool with default size
+        if paint_ui.get("found"):
+            _ensure_tool("brush")
+            _set_brush(default_brush)
 
         return {
             "ok": drawn > 0,
             "action": action,
-            "detail": f"Drew {drawn} stroke(s) smoothly on canvas",
+            "detail": (
+                f"Drew {drawn} smooth layered stroke(s)"
+                + (f" ({filled} solid fills)" if filled else "")
+                + " on canvas — drawing applied."
+            ),
         }
 
     return {"ok": False, "detail": f"Unsupported action '{action}'"}

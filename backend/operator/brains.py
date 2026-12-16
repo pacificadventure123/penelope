@@ -35,14 +35,23 @@ Rules:
 1. Prefer `element_id` from the numbered Windows UIA list whenever the target button/input/menu is listed (it gives pixel-exact coordinates!).
 2. If the target is NOT in the UIA list (e.g., web page canvas or icon), omit `element_id` and supply pixel `x` and `y` in the screenshot's dimensions (0..vlm_width, 0..vlm_height).
 3. To open a Windows app fast, use `action: "open_app"` with `app: "calculator" | "notepad" | "explorer" | "settings" | "paint" | "terminal" | "<app name>"`.
-4. For drawing in MS Paint or any canvas, use `action: "draw_strokes"` with a rich `strokes` list in ONE step! Each stroke supports:
-   - `{"type": "rect", "x": 300, "y": 340, "w": 360, "h": 95, "color_name": "Red"}`
-   - `{"type": "polyline", "points": [[370, 340], [430, 260], [560, 260], [610, 340]], "closed": true}`
-   - `{"type": "circle", "cx": 390, "cy": 435, "r": 42, "color_name": "Black"}`
-   - `{"type": "ellipse", "cx": 500, "cy": 300, "rx": 40, "ry": 20}`
-   - `{"type": "arc", "cx": 500, "cy": 300, "r": 30, "start_deg": 0, "end_deg": 180}`
-   - `{"type": "line", "x1": 220, "y1": 480, "x2": 780, "y2": 480}`
-   Keep all drawing coordinates inside the visible white canvas area of the screenshot (0..vlm_width, 0..vlm_height). `color_name` (optional) automatically clicks a matching MS Paint toolbar color button if visible in UIA.
+4. For drawing in MS Paint or any canvas, use `action: "draw_strokes"` with `"coord_space": "canvas100"`, `"brush_size": 6`, and a rich, layered `strokes` list in ONE step!
+   In `"coord_space": "canvas100"`, x=0..100 is left-to-right across the white canvas, y=0..100 is top-to-bottom, and (50, 50) is dead center (circles use uniform radius so r=12 is always a true round circle!).
+   Each stroke supports layered Painter's-Algorithm solid fills (`fill_color` paints opaquely BEFORE the crisp `color_name` outline, so overlapping wheels, windows, hubcaps, and headlights stack cleanly without bleeding!):
+   - `{"type": "rect", "x": 22, "y": 46, "w": 56, "h": 22, "color_name": "Black", "fill_color": "Red"}`
+   - `{"type": "polyline", "points": [[33, 46], [40, 26], [60, 26], [67, 46]], "closed": true, "color_name": "Black", "fill_color": "Red"}`
+   - `{"type": "polyline", "points": [[42, 44], [45, 30], [53, 30], [53, 44]], "closed": true, "color_name": "Black", "fill_color": "Light turquoise"}`
+   - `{"type": "circle", "cx": 34, "cy": 70, "r": 11, "color_name": "Black", "fill_color": "Grey"}`
+   - `{"type": "circle", "cx": 34, "cy": 70, "r": 5, "color_name": "Black", "fill_color": "Light grey"}`
+   - `{"type": "ellipse", "cx": 78, "cy": 54, "rx": 3, "ry": 4.5, "color_name": "Black", "fill_color": "Yellow"}`
+   - `{"type": "arc", "cx": 50, "cy": 50, "r": 12, "start_deg": 0, "end_deg": 180, "color_name": "Black"}`
+   - `{"type": "line", "x1": 10, "y1": 84, "x2": 90, "y2": 84, "color_name": "Grey"}`
+   Drawing best practices:
+   - As soon as MS Paint is open on screen, call `action: "draw_strokes"` IMMEDIATELY — do NOT click Rectangle/Oval/Brush/Color buttons yourself (draw_strokes automatically selects Brush, sets size, switches colors, and paints layered fills!).
+   - Keep all coordinates cleanly inside x=10..90, y=12..88 so nothing clips at the edges.
+   - Paint back-to-front in ONE complete `strokes` array (e.g. ground/sky -> main body -> cabin/windows -> details/doors/headlights -> outer tires -> inner wheel rims).
+   - Supported Paint `color_name` / `fill_color` values: Black, Grey, Dark red, Red, Orange, Yellow, Green, Turquoise, Indigo, Purple, White, Light grey, Brown, Rose, Gold, Light yellow, Lime, Light turquoise, Blue-grey, Lavender.
+   - CRITICAL: Once `RECENT STEPS` already contains a successful `draw_strokes` AND the drawn object is visible on the canvas, return `action: "done"` IMMEDIATELY! Never draw a duplicate second pass on top.
 5. Set `"sensitive": true` before deleting files, sending messages/emails, making purchases, or running destructive commands.
 6. As soon as the user's goal is clearly achieved on screen, return `action: "done"` with a concise `summary`.
 7. Never repeat the exact same failed click more than twice — try a different element, hotkey, or `call_user` if blocked.
@@ -266,20 +275,26 @@ async def _call_local_vlm(
     messages: list[dict[str, Any]],
     temperature: float = 0.1,
     max_tokens: int = 384,
+    disable_thinking: bool = True,
 ) -> str:
     """Strictly loopback call to local LM Studio VLM (127.0.0.1)."""
     url = assert_loopback_url(base_url) + "/chat/completions"
+    payload: dict[str, Any] = {
+        "model": model_identifier,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": False,
+    }
+    if disable_thinking:
+        payload["reasoning_effort"] = "none"
+
     async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=10.0)) as client:
-        resp = await client.post(
-            url,
-            json={
-                "model": model_identifier,
-                "messages": messages,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-                "stream": False,
-            },
-        )
+        resp = await client.post(url, json=payload)
+        if resp.status_code == 400 and disable_thinking:
+            # Fallback if a specific model/runtime doesn't accept reasoning_effort
+            payload.pop("reasoning_effort", None)
+            resp = await client.post(url, json=payload)
         if resp.status_code != 200:
             raise RuntimeError(
                 f"Local LM Studio vision model returned HTTP {resp.status_code}: {resp.text[:300]}"
@@ -307,10 +322,27 @@ async def plan_hybrid_step(
     hist_block = "\n".join(hist_lines) if hist_lines else "(None yet)"
     elements_text = format_elements_prompt(snapshot.elements, max_items=60)
 
+    canvas_note = ""
+    if snapshot.canvas_rect is not None and snapshot.width > 0 and snapshot.height > 0:
+        cx, cy, cw, ch = snapshot.canvas_rect
+        sx = snapshot.vlm_width / float(snapshot.width)
+        sy = snapshot.vlm_height / float(snapshot.height)
+        vl = int(round(cx * sx))
+        vt = int(round(cy * sy))
+        vr = int(round((cx + cw) * sx))
+        vb = int(round((cy + ch) * sy))
+        vcx = (vl + vr) // 2
+        vcy = (vt + vb) // 2
+        canvas_note = (
+            f"PAINT CANVAS BOUNDS (VLM px): left={vl}, top={vt}, right={vr}, bottom={vb}, "
+            f"width={vr - vl}, height={vb - vt}, center=({vcx}, {vcy})\n"
+        )
+
     user_prompt = (
         f"GOAL: {goal}\n"
         f"ACTIVE WINDOW: {snapshot.active_window or 'Desktop'}\n"
-        f"IMAGE SIZE: {snapshot.vlm_width}x{snapshot.vlm_height} (screen {snapshot.width}x{snapshot.height})\n\n"
+        f"IMAGE SIZE: {snapshot.vlm_width}x{snapshot.vlm_height} (screen {snapshot.width}x{snapshot.height})\n"
+        f"{canvas_note}\n"
         f"RECENT STEPS:\n{hist_block}\n\n"
         f"NUMBERED WINDOWS UI ELEMENTS (prefer element_id!):\n{elements_text}\n\n"
         "Return ONLY the next single JSON action object."
@@ -340,7 +372,25 @@ async def plan_hybrid_step(
         max_tokens=1400,
     )
     plan = _extract_json_object(raw)
-    if (plan.get("element_id") is None and plan.get("x") is not None) or plan.get("action") == "draw_strokes":
+    if plan.get("action") == "draw_strokes":
+        cs = str(plan.get("coord_space") or "").strip().lower()
+        if cs in {"canvas100", "vlm", "norm1000", "screen"}:
+            plan["coord_space"] = cs
+        else:
+            # Auto-detect canvas100 (all stroke coords <= 105) vs vlm pixels
+            max_coord = 0.0
+            for st in plan.get("strokes") or []:
+                if not isinstance(st, dict):
+                    continue
+                for k in ("x", "y", "x1", "y1", "x2", "y2", "cx", "cy"):
+                    v = st.get(k)
+                    if isinstance(v, (int, float)):
+                        max_coord = max(max_coord, abs(float(v)))
+                for pt in st.get("points") or []:
+                    if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                        max_coord = max(max_coord, abs(float(pt[0])), abs(float(pt[1])))
+            plan["coord_space"] = "canvas100" if (0 < max_coord <= 105.0) else "vlm"
+    elif plan.get("element_id") is None and plan.get("x") is not None:
         plan["coord_space"] = "vlm"
     plan["brain"] = "hybrid"
     return plan
