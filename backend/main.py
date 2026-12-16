@@ -1844,6 +1844,61 @@ async def api_operator_paint_sim(req: OperatorPaintSimRequest) -> dict[str, Any]
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+class OperatorPaintPortraitRequest(BaseModel):
+    subject: str
+    mode: str = "studio"  # "turbo" (~2.6s) | "studio" (~3.4s) | "gallery" (2-pass hires)
+    lighting: str = "rembrandt"
+    pose: str = "three_quarter_left"
+    medium: str = "museum-grade classical oil portrait painting"
+    use_underpainting: bool = False
+    seed: int = 42
+    show_in_paint: bool = True
+
+
+@app.post("/api/operator/paint/portrait")
+async def api_operator_paint_portrait(req: OperatorPaintPortraitRequest) -> dict[str, Any]:
+    """Fast pure-local RX 7800 XT Vulkan portrait painter with optional live MS Paint display."""
+    from backend.operator.portrait_painter import paint_portrait_local, push_image_to_mspaint
+    from backend.operator.sd_refiner import is_local_sd_available
+
+    if not is_local_sd_available():
+        raise HTTPException(
+            status_code=503,
+            detail="Local Vulkan stable-diffusion.cpp binary or DreamShaperXL Turbo checkpoint not available.",
+        )
+    try:
+        out_dir = Path("data/sim_reports/portraits_live")
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_png = out_dir / f"portrait_{int(time.time())}.png"
+        img, meta = await paint_portrait_local(
+            req.subject,
+            mode=req.mode,
+            lighting=req.lighting,
+            pose=req.pose,
+            medium=req.medium,
+            use_underpainting=req.use_underpainting,
+            seed=req.seed,
+            out_path=out_png,
+        )
+        shown = False
+        if req.show_in_paint:
+            shown = await asyncio.to_thread(
+                push_image_to_mspaint,
+                img,
+                banner=f"PENELOPE PORTRAIT ({req.mode}) | {meta['total_s']:.2f}s | {req.subject[:48]}",
+            )
+        return {
+            "ok": True,
+            "image_path": str(out_png.resolve()),
+            "shown_in_paint": shown,
+            "meta": meta,
+        }
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @app.post("/api/operator/ui-tars/install")
 async def api_operator_install_uitars() -> dict[str, Any]:
     """Starts local LM Studio download of UI-TARS-1.5-7B (Q4_K_M + mmproj vision projector)."""

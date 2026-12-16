@@ -87,3 +87,35 @@ def test_sd_refiner_command_builder(tmp_path) -> None:
     assert "--strength" in cmd and cmd[cmd.index("--strength") + 1] == "0.48"
     assert "--vae-tiling" in cmd
     assert "--backend" in cmd and cmd[cmd.index("--backend") + 1] == "vae=cpu"
+
+
+def test_sd_server_cmd_and_portrait_engine(tmp_path) -> None:
+    from backend.operator.portrait_painter import (
+        PORTRAIT_SPEED_MODES,
+        build_portrait_prompt,
+        compute_portrait_metrics,
+    )
+    from backend.operator.portrait_shaders import render_portrait_underpainting
+    from backend.operator.sd_refiner import build_sd_extra_args_tag, build_sd_server_cmd
+
+    srv_cmd = build_sd_server_cmd(
+        sd_server=tmp_path / "sd-server.exe",
+        model_path=tmp_path / "DreamShaperXL_Turbo_v2_1.safetensors",
+        port=8795,
+    )
+    assert "--attn-type" in srv_cmd and srv_cmd[srv_cmd.index("--attn-type") + 1] == "flash"
+    assert "--conv-direct" in srv_cmd and srv_cmd[srv_cmd.index("--conv-direct") + 1] == "on"
+    assert "--backend" in srv_cmd and srv_cmd[srv_cmd.index("--backend") + 1] == "vulkan0"
+
+    tag = build_sd_extra_args_tag(steps=5, cfg_scale=1.0, scheduler="ays", strength=0.76)
+    assert "<sd_cpp_extra_args>" in tag and '"sample_steps":5' in tag and '"strength":0.76' in tag
+
+    assert set(PORTRAIT_SPEED_MODES.keys()) == {"turbo", "studio", "gallery"}
+    prompt = build_portrait_prompt("weathered sea captain", lighting="rembrandt", pose="three_quarter_left")
+    assert "Rembrandt" in prompt and "weathered sea captain" in prompt
+
+    img = render_portrait_underpainting(384, 480, lighting="rembrandt", beard=True, bokeh_count=4)
+    assert img.size == (384, 480) and img.mode == "RGB"
+    metrics = compute_portrait_metrics(img)
+    assert metrics["dynamic_range"] > 30.0
+    assert metrics["mean_luma"] > 10.0
