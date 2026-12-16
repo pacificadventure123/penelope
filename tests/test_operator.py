@@ -119,3 +119,37 @@ def test_sd_server_cmd_and_portrait_engine(tmp_path) -> None:
     metrics = compute_portrait_metrics(img)
     assert metrics["dynamic_range"] > 30.0
     assert metrics["mean_luma"] > 10.0
+
+
+def test_live_canvas_zero_clipboard_and_speed_config(tmp_path) -> None:
+    import inspect
+    from PIL import Image
+    from backend.operator import live_canvas, portrait_painter
+
+    # Regression guard: push_image_to_mspaint executable code must NEVER touch Clipboard or SendKeys!
+    src = inspect.getsource(portrait_painter.push_image_to_mspaint)
+    code_only = src.split('"""')[-1]
+    assert "Clipboard" not in code_only
+    assert "SendKeys" not in code_only
+    assert "AppActivate" not in code_only
+
+    # Speed clamping & persistence
+    assert live_canvas.clamp_paint_speed(0.01) == 0.1
+    assert live_canvas.clamp_paint_speed(42.0) == 10.0
+    cfg = live_canvas.set_paint_speed_config(0.8, instant=False)
+    assert cfg["speed"] == 0.8 and cfg["instant"] is False
+    loaded = live_canvas.get_paint_speed_config()
+    assert loaded["speed"] == 0.8 and loaded["instant"] is False
+
+    # Atomic file IPC publish without launching UI window
+    sample = Image.new("RGB", (128, 160), (140, 90, 70))
+    res = live_canvas.publish_live_paint_frame(
+        sample,
+        banner="Unit Test Frame",
+        speed=1.0,
+        instant=False,
+        ensure_window=False,
+    )
+    assert res["ok"] is True
+    assert res["state"]["speed"] == 1.0
+    assert res["state"]["banner"] == "Unit Test Frame"

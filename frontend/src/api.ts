@@ -716,6 +716,46 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ app_id: appId, action }),
     }),
+
+  // Live Paint Studio & Human Paint Speed Slider
+  getPaintSpeed: () =>
+    jsonFetch<{ speed: number; instant: boolean; updated_at: number; studio_window_open: boolean }>(
+      '/api/operator/paint/speed',
+    ),
+
+  setPaintSpeed: (speed: number, instant = false) =>
+    jsonFetch<{ speed: number; instant: boolean; updated_at: number; studio_window_open: boolean }>(
+      '/api/operator/paint/speed',
+      {
+        method: 'POST',
+        body: JSON.stringify({ speed, instant }),
+      },
+    ),
+
+  openLivePaintStudio: () =>
+    jsonFetch<{ ok: boolean; speed: number; instant: boolean }>('/api/operator/paint/studio/open', {
+      method: 'POST',
+    }),
+
+  paintPortraitLive: (payload: {
+    subject: string
+    mode?: 'turbo' | 'studio' | 'gallery'
+    lighting?: string
+    pose?: string
+    seed?: number
+    show_in_paint?: boolean
+    paint_speed?: number
+    instant?: boolean
+  }) =>
+    jsonFetch<{
+      ok: boolean
+      image_path: string
+      shown_in_paint: boolean
+      meta: Record<string, unknown>
+    }>('/api/operator/paint/portrait', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 }
 
 export interface StreamCallbacks {

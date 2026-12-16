@@ -360,65 +360,24 @@ def push_image_to_mspaint(
     *,
     banner: str = "",
     max_height: int = 760,
+    speed: float | None = None,
+    instant: bool | None = None,
 ) -> bool:
     """
-    Display a live portrait frame directly inside the active Microsoft Paint (`mspaint.exe`)
-    window on Windows so the user can watch the AI paint and train in real time.
-    Uses Win32 clipboard + Ctrl+V into the existing Paint window (or opens Paint if closed).
+    Safely display a live portrait frame on Monitor 2 in the dedicated
+    `Penelope Live Paint Studio` window with human-speed brushstroke playback.
+
+    NEVER touches the Windows clipboard and NEVER sends Ctrl+V / AppActivate,
+    so typing in chat or other apps on Monitor 1 is never interrupted or pasted into.
     """
-    import subprocess
-    import tempfile
-    from PIL import ImageDraw, ImageFont
+    del max_height  # Live Paint Studio auto-fits cleanly to Monitor 2 canvas
+    from backend.operator.live_canvas import publish_live_paint_frame
 
-    img = image.convert("RGB") if isinstance(image, Image.Image) else Image.open(image).convert("RGB")
-    if img.height > max_height:
-        nw = max(64, int(round(img.width * (max_height / float(img.height)))))
-        img = img.resize((nw, max_height), Image.Resampling.LANCZOS)
-
-    if banner:
-        hdr_h = 34
-        framed = Image.new("RGB", (img.width, img.height + hdr_h), (16, 20, 30))
-        d = ImageDraw.Draw(framed)
-        try:
-            font = ImageFont.truetype("segoeui.ttf", 14)
-        except Exception:
-            font = ImageFont.load_default()
-        d.text((10, 8), banner[:84], fill=(238, 245, 255), font=font)
-        framed.paste(img, (0, hdr_h))
-        img = framed
-
-    tmp_png = Path(tempfile.gettempdir()) / "penelope_live_paint_frame.png"
-    img.save(tmp_png, format="PNG")
-
-    ps = rf"""
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$img = [System.Drawing.Image]::FromFile('{str(tmp_png)}')
-[System.Windows.Forms.Clipboard]::SetImage($img)
-$img.Dispose()
-$p = Get-Process mspaint -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $p) {{
-    Start-Process mspaint.exe -ArgumentList '"{str(tmp_png)}"'
-    Start-Sleep -Milliseconds 1100
-}} else {{
-    $ws = New-Object -ComObject WScript.Shell
-    $null = $ws.AppActivate($p.Id)
-    Start-Sleep -Milliseconds 120
-    $ws.SendKeys('^a')
-    Start-Sleep -Milliseconds 60
-    $ws.SendKeys('{{DELETE}}')
-    Start-Sleep -Milliseconds 60
-    $ws.SendKeys('^v')
-    Start-Sleep -Milliseconds 140
-    $ws.SendKeys('{{ESC}}')
-}}
-"""
-    try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-STA", "-Command", ps],
-            capture_output=True,
-            timeout=10,
-        )
-        return res.returncode == 0
-    except Exception:
-        return False
+    res = publish_live_paint_frame(
+        image,
+        banner=banner,
+        speed=speed,
+        instant=instant,
+        ensure_window=True,
+    )
+    return bool(res.get("ok"))

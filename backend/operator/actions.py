@@ -1074,10 +1074,19 @@ def execute_desktop_action(
                 _set_opacity(stroke_opacity)
                 _set_brush(outline_brush)
                 _select_color(color_name or auto_fill or "black", color_el_id)
+                try:
+                    from backend.operator.live_canvas import get_paint_speed_config
+
+                    sp_cfg = get_paint_speed_config()
+                    p_speed = float(plan.get("paint_speed") or sp_cfg.get("speed") or 1.0)
+                    p_instant = bool(sp_cfg.get("instant", False))
+                    s_delay = 0.0008 if (p_instant or p_speed >= 9.5) else min(0.035, max(0.001, 0.006 / max(0.15, p_speed)))
+                except Exception:
+                    s_delay = 0.002
                 _win32_smooth_stroke(
                     pts,
                     step_px=5.0,
-                    step_delay=0.002,
+                    step_delay=s_delay,
                     should_cancel=should_cancel,
                 )
                 drawn += 1

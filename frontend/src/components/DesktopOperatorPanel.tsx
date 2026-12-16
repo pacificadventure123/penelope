@@ -60,6 +60,18 @@ export function DesktopOperatorPanel() {
   const [listening, setListening] = useState(false)
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null)
 
+  // Live Paint Studio & Human Paint Speed Slider state
+  const [paintSpeed, setPaintSpeed] = useState(1.0)
+  const [paintInstant, setPaintInstant] = useState(false)
+  const [studioOpen, setStudioOpen] = useState(false)
+  const [portraitPrompt, setPortraitPrompt] = useState(
+    'Weathered elderly sea captain in Rembrandt chiaroscuro lighting with expressive blue eyes and silver beard',
+  )
+  const [portraitMode, setPortraitMode] = useState<'turbo' | 'studio' | 'gallery'>('studio')
+  const [portraitLighting, setPortraitLighting] = useState('rembrandt')
+  const [paintingPortrait, setPaintingPortrait] = useState(false)
+  const [portraitStatus, setPortraitStatus] = useState<string | null>(null)
+
   const isRunning = status?.status === 'running' || status?.status === 'waiting_approval'
 
   const fetchStatus = async () => {
@@ -83,8 +95,74 @@ export function DesktopOperatorPanel() {
 
   useEffect(() => {
     fetchStatus()
+    api
+      .getPaintSpeed()
+      .then((cfg) => {
+        setPaintSpeed(cfg.speed)
+        setPaintInstant(cfg.instant)
+        setStudioOpen(cfg.studio_window_open)
+      })
+      .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  const describePaintSpeed = (sp: number, inst: boolean) => {
+    if (inst || sp >= 9.9) return 'Instant Reveal'
+    if (sp <= 0.35) return `${sp.toFixed(1)}x — Slow Atelier Study`
+    if (sp <= 0.75) return `${sp.toFixed(1)}x — Careful Human Brush`
+    if (sp <= 1.35) return `${sp.toFixed(1)}x — Natural Human Pace`
+    if (sp <= 3.0) return `${sp.toFixed(1)}x — Brisk Studio Pace`
+    return `${sp.toFixed(1)}x — Fast Timelapse`
+  }
+
+  const handlePaintSpeedChange = async (nextSpeed: number, nextInstant = paintInstant) => {
+    setPaintSpeed(nextSpeed)
+    setPaintInstant(nextInstant)
+    try {
+      const cfg = await api.setPaintSpeed(nextSpeed, nextInstant)
+      setStudioOpen(cfg.studio_window_open)
+    } catch {
+      // ignore transient errors while dragging
+    }
+  }
+
+  const handleOpenPaintStudio = async () => {
+    setError(null)
+    try {
+      const res = await api.openLivePaintStudio()
+      setStudioOpen(res.ok)
+      setPortraitStatus('Live Paint Studio opened on Monitor 2 (Zero Clipboard · Zero Focus Steal).')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not open Live Paint Studio')
+    }
+  }
+
+  const handlePaintPortrait = async () => {
+    if (!portraitPrompt.trim()) return
+    setPaintingPortrait(true)
+    setError(null)
+    setPortraitStatus('Painting on RX 7800 XT Vulkan & streaming brushstrokes to Monitor 2...')
+    try {
+      const res = await api.paintPortraitLive({
+        subject: portraitPrompt.trim(),
+        mode: portraitMode,
+        lighting: portraitLighting,
+        show_in_paint: true,
+        paint_speed: paintSpeed,
+        instant: paintInstant,
+      })
+      setStudioOpen(Boolean(res.shown_in_paint))
+      const sec = Number((res.meta as { total_s?: number })?.total_s || 0)
+      setPortraitStatus(
+        `Painted in ${sec.toFixed(2)}s (${portraitMode}) — playing live on Monitor 2 at ${describePaintSpeed(paintSpeed, paintInstant)}.`,
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Portrait painting failed')
+      setPortraitStatus(null)
+    } finally {
+      setPaintingPortrait(false)
+    }
+  }
 
   // Poll rapidly while task or UI-TARS install is running
   useEffect(() => {
@@ -523,6 +601,99 @@ export function DesktopOperatorPanel() {
                 />
               </div>
             </div>
+          </section>
+
+          {/* Live Paint Studio & Human Paint Speed Slider */}
+          <section className="rounded-2xl border border-indigo-400/20 bg-[#111625] p-4 shadow-lg shadow-black/20">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-sky-400" />
+                <h2 className="text-xs font-bold tracking-wide text-slate-100">
+                  Live Paint Studio · Human Speed Playback
+                </h2>
+                <span className="rounded-full border border-emerald-400/30 bg-emerald-500/12 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                  Zero Clipboard · Zero Focus Steal
+                </span>
+              </div>
+              <button
+                onClick={handleOpenPaintStudio}
+                className="flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1 text-[11px] font-semibold text-sky-200 transition hover:bg-sky-500/25"
+              >
+                <Monitor className="h-3.5 w-3.5" />
+                {studioOpen ? 'Monitor 2 Studio Active' : 'Open Studio on Monitor 2'}
+              </button>
+            </div>
+
+            {/* Paint Speed Slider */}
+            <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-white/8 bg-[#0d111d] px-3.5 py-2.5">
+              <span className="text-xs font-semibold text-slate-200">Paint Speed</span>
+              <input
+                type="range"
+                min={0.2}
+                max={10}
+                step={0.1}
+                value={paintSpeed}
+                onChange={(e) => handlePaintSpeedChange(Number(e.target.value), false)}
+                className="h-1.5 flex-1 cursor-pointer accent-sky-400"
+              />
+              <span className="min-w-[185px] font-mono text-[11px] font-semibold text-sky-300">
+                {describePaintSpeed(paintSpeed, paintInstant)}
+              </span>
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={paintInstant}
+                  onChange={(e) => handlePaintSpeedChange(paintSpeed, e.target.checked)}
+                  className="rounded border-white/20 bg-slate-900 accent-sky-400"
+                />
+                Instant
+              </label>
+            </div>
+
+            {/* Quick Live Portrait Painter */}
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={portraitPrompt}
+                onChange={(e) => setPortraitPrompt(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !paintingPortrait) handlePaintPortrait()
+                }}
+                placeholder="Describe a portrait to watch Penelope paint live at human speed..."
+                className="min-w-[260px] flex-1 rounded-xl border border-white/10 bg-[#0d111d] px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-sky-400/50"
+              />
+              <select
+                value={portraitMode}
+                onChange={(e) => setPortraitMode(e.target.value as 'turbo' | 'studio' | 'gallery')}
+                className="rounded-xl border border-white/10 bg-[#0d111d] px-2.5 py-2 text-xs text-slate-200 outline-none"
+              >
+                <option value="turbo">Turbo (~2.6s)</option>
+                <option value="studio">Studio (~3.4s)</option>
+                <option value="gallery">Gallery 2-Pass</option>
+              </select>
+              <select
+                value={portraitLighting}
+                onChange={(e) => setPortraitLighting(e.target.value)}
+                className="rounded-xl border border-white/10 bg-[#0d111d] px-2.5 py-2 text-xs text-slate-200 outline-none"
+              >
+                <option value="rembrandt">Rembrandt</option>
+                <option value="golden_hour">Golden Hour</option>
+                <option value="north_window">Baroque Window</option>
+                <option value="split_noir">Cyber Noir</option>
+                <option value="stage_spotlight">Stage Spotlight</option>
+              </select>
+              <button
+                onClick={handlePaintPortrait}
+                disabled={paintingPortrait || !portraitPrompt.trim()}
+                className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-3.5 py-2 text-xs font-bold text-white shadow-md shadow-sky-500/20 transition hover:from-sky-400 hover:to-indigo-400 disabled:opacity-50"
+              >
+                <Play className={`h-3.5 w-3.5 ${paintingPortrait ? 'animate-spin' : ''}`} />
+                {paintingPortrait ? 'Painting...' : 'Paint Live'}
+              </button>
+            </div>
+            {portraitStatus && (
+              <p className="mt-2 text-[11px] text-emerald-300/90">{portraitStatus}</p>
+            )}
           </section>
 
           {/* Pending Safety Confirmation Banner */}

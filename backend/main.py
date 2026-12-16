@@ -1844,6 +1844,11 @@ async def api_operator_paint_sim(req: OperatorPaintSimRequest) -> dict[str, Any]
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+class OperatorPaintSpeedRequest(BaseModel):
+    speed: float = 1.0
+    instant: bool = False
+
+
 class OperatorPaintPortraitRequest(BaseModel):
     subject: str
     mode: str = "studio"  # "turbo" (~2.6s) | "studio" (~3.4s) | "gallery" (2-pass hires)
@@ -1853,11 +1858,38 @@ class OperatorPaintPortraitRequest(BaseModel):
     use_underpainting: bool = False
     seed: int = 42
     show_in_paint: bool = True
+    paint_speed: float | None = None
+    instant: bool | None = None
+
+
+@app.get("/api/operator/paint/speed")
+async def api_operator_get_paint_speed() -> dict[str, Any]:
+    from backend.operator.live_canvas import get_paint_speed_config, is_live_canvas_running
+
+    cfg = get_paint_speed_config()
+    return {**cfg, "studio_window_open": is_live_canvas_running()}
+
+
+@app.post("/api/operator/paint/speed")
+async def api_operator_set_paint_speed(req: OperatorPaintSpeedRequest) -> dict[str, Any]:
+    from backend.operator.live_canvas import is_live_canvas_running, set_paint_speed_config
+
+    cfg = set_paint_speed_config(req.speed, instant=req.instant)
+    return {**cfg, "studio_window_open": is_live_canvas_running()}
+
+
+@app.post("/api/operator/paint/studio/open")
+async def api_operator_open_paint_studio() -> dict[str, Any]:
+    """Open the zero-clipboard, zero-focus-steal Monitor 2 Live Paint Studio window."""
+    from backend.operator.live_canvas import ensure_live_canvas_window, get_paint_speed_config
+
+    ok = await asyncio.to_thread(ensure_live_canvas_window)
+    return {"ok": ok, **get_paint_speed_config()}
 
 
 @app.post("/api/operator/paint/portrait")
 async def api_operator_paint_portrait(req: OperatorPaintPortraitRequest) -> dict[str, Any]:
-    """Fast pure-local RX 7800 XT Vulkan portrait painter with optional live MS Paint display."""
+    """Fast pure-local RX 7800 XT Vulkan portrait painter with zero-clipboard live Monitor 2 playback."""
     from backend.operator.portrait_painter import paint_portrait_local, push_image_to_mspaint
     from backend.operator.sd_refiner import is_local_sd_available
 
@@ -1886,6 +1918,8 @@ async def api_operator_paint_portrait(req: OperatorPaintPortraitRequest) -> dict
                 push_image_to_mspaint,
                 img,
                 banner=f"PENELOPE PORTRAIT ({req.mode}) | {meta['total_s']:.2f}s | {req.subject[:48]}",
+                speed=req.paint_speed,
+                instant=req.instant,
             )
         return {
             "ok": True,
