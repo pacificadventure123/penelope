@@ -289,14 +289,15 @@ def expand_painterly_strokes(strokes: list[dict[str, Any]]) -> list[dict[str, An
             cy = float(raw.get("cy", raw.get("y", 50.0)))
             r_max = min(22.0, float(raw.get("r", raw.get("rx", 10.0))))
             ry_max = raw.get("ry")
-            layers = max(4, min(int(raw.get("layers", 6)), 8))
+            layers = max(6, min(int(raw.get("layers", 8)), 10))
             base_rgb = resolve_color_rgb(color_spec or fill_spec or "#fff2a6")
             core_rgb = resolve_color_rgb(raw.get("core_color") or "#ffffff")
-            base_op = max(0.06, min(0.65, float(raw.get("opacity", 0.28))))
+            base_op = max(0.05, min(0.55, float(raw.get("opacity", 0.22))))
             for i in range(layers):
+                t = i / float(max(1, layers - 1))
                 frac = 1.0 - (i / float(layers))  # outer -> inner
-                layer_op = min(0.85, base_op * (0.28 + 0.85 * ((i / float(max(1, layers - 1))) ** 1.4)))
-                rgb = lerp_rgb(base_rgb, core_rgb, (i / float(max(1, layers - 1))) ** 1.8)
+                layer_op = min(0.88, base_op * (0.20 + 0.95 * (t ** 1.65)))
+                rgb = lerp_rgb(base_rgb, core_rgb, t ** 1.9)
                 item: dict[str, Any] = {
                     "type": "ellipse" if ry_max is not None else "circle",
                     "cx": cx,
@@ -344,7 +345,9 @@ def expand_painterly_strokes(strokes: list[dict[str, Any]]) -> list[dict[str, An
             ]
             if len(raw_pts) < 2:
                 continue
-            closed = bool(raw.get("closed")) or bool(fill_spec)
+            # shading_band is an open translucent brush ribbon unless closed=True is explicitly requested
+            is_band = stype == "shading_band"
+            closed = bool(raw.get("closed")) or (bool(fill_spec) and not is_band)
             if stype == "bezier" and len(raw_pts) == 4 and not closed:
                 eval_pts = eval_cubic_bezier(raw_pts[0], raw_pts[1], raw_pts[2], raw_pts[3], steps=22)
             elif len(raw_pts) >= 3:
@@ -356,11 +359,11 @@ def expand_painterly_strokes(strokes: list[dict[str, Any]]) -> list[dict[str, An
                     "type": "polyline",
                     "points": [[round(p[0], 2), round(p[1], 2)] for p in eval_pts],
                     "closed": closed,
-                    "color_name": color_spec,
-                    "fill_color": fill_spec,
-                    "no_outline": bool(raw.get("no_outline", False)),
-                    "brush_size": brush or (14.0 if stype == "shading_band" else None),
-                    "opacity": opacity if stype != "shading_band" else min(opacity, 0.45),
+                    "color_name": color_spec or (fill_spec if is_band else ""),
+                    "fill_color": "" if is_band and not closed else fill_spec,
+                    "no_outline": bool(raw.get("no_outline", False)) and not is_band,
+                    "brush_size": brush or (10.0 if is_band else None),
+                    "opacity": opacity if not is_band else min(opacity, 0.42),
                 }
             )
             continue

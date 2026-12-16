@@ -18,6 +18,7 @@ from backend.operator.painter import expand_painterly_strokes, render_strokes_of
 _PRIMITIVE_GUIDE = """
 COORDINATE SYSTEM (`canvas100`):
 - x: 0 (left) to 100 (right), y: 0 (top) to 100 (bottom), center = (50, 50).
+- ASPECT RATIO NOTE: Canvas is 2:1 widescreen (1200x600). Circles stay truly round using `r` in % of HEIGHT, so a circle of radius `r` spans `cx ± r/2` in X and `cy ± r` in Y! Keep spoke lines strictly inside `dx = ±(rim_r * 0.48)`, `dy = ±(rim_r * 0.95)`, and keep headlights compact (`r = 2.2..3.0`, NEVER `r >= 6`).
 - Use 24-bit hex colors (`"#RRGGBB"`) or rich names (`"crimson"`, `"navy"`, `"sunset orange"`, `"sky blue"`, `"charcoal"`, `"chrome"`, `"warm white"`, `"amber"`, `"forest green"`, `"asphalt"`).
 - Every stroke supports `opacity` (0.05..1.0) and `brush_size` (2..36). Set `"no_outline": true` for seamless fills/gradients/shadows/highlights!
 
@@ -219,6 +220,95 @@ async def critique_painting_local(
     return res
 
 
+class PaintSkillLibrary:
+    """
+    Persistent self-learning MS Paint art skill library (`data/paint_library/`).
+    Saves verified high-scoring multi-stage painterly stroke compositions and
+    artistic lessons so future local Paint prompts build on mastered techniques.
+    """
+
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = root or Path("data/paint_library")
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.index_path = self.root / "library.json"
+
+    def _load(self) -> list[dict[str, Any]]:
+        if not self.index_path.exists():
+            return []
+        try:
+            data = json.loads(self.index_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save(self, entries: list[dict[str, Any]]) -> None:
+        self.index_path.write_text(json.dumps(entries, indent=2), encoding="utf-8")
+
+    def list_entries(self) -> list[dict[str, Any]]:
+        return self._load()
+
+    def save_masterwork(
+        self,
+        *,
+        skill_id: str,
+        subject: str,
+        score: int,
+        strokes: list[dict[str, Any]],
+        critique: dict[str, Any],
+        image_path: str | None = None,
+    ) -> dict[str, Any]:
+        entries = self._load()
+        sf = self.root / f"{skill_id}.json"
+        sf.write_text(json.dumps({"subject": subject, "score": score, "strokes": strokes}, indent=2), encoding="utf-8")
+        tags = list(dict.fromkeys(re.findall(r"[a-z]{3,}", subject.lower())))[:12]
+        rec = {
+            "id": skill_id,
+            "subject": subject,
+            "tags": tags,
+            "score": int(score),
+            "stroke_count": len(strokes),
+            "strokes_path": str(sf.resolve()),
+            "image_path": image_path,
+            "strengths": (critique.get("strengths") or [])[:4],
+            "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        replaced = False
+        for i, e in enumerate(entries):
+            if e.get("id") == skill_id:
+                if int(score) >= int(e.get("score", 0)):
+                    entries[i] = rec
+                replaced = True
+                break
+        if not replaced:
+            entries.append(rec)
+        entries.sort(key=lambda x: -int(x.get("score", 0)))
+        self._save(entries)
+        return rec
+
+    def retrieve_relevant(self, subject: str, top_k: int = 1) -> list[dict[str, Any]]:
+        entries = self._load()
+        if not entries:
+            return []
+        q = set(re.findall(r"[a-z]{3,}", subject.lower()))
+        scored = []
+        for e in entries:
+            bag = set(e.get("tags") or []) | set(re.findall(r"[a-z]{3,}", str(e.get("subject", "")).lower()))
+            rank = len(q & bag) * 10.0 + float(e.get("score", 0)) / 10.0
+            scored.append((rank, e))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        out: list[dict[str, Any]] = []
+        for _, e in scored[:top_k]:
+            p = Path(e.get("strokes_path") or "")
+            sample = []
+            if p.exists():
+                try:
+                    sample = (json.loads(p.read_text(encoding="utf-8")).get("strokes") or [])[:18]
+                except Exception:
+                    pass
+            out.append({**e, "sample_strokes": sample})
+        return out
+
+
 async def run_local_masterwork_simulation(
     *,
     base_url: str,
@@ -230,20 +320,49 @@ async def run_local_masterwork_simulation(
     width: int = 1200,
     height: int = 600,
     status_callback: Any | None = None,
+    artist_is_vision: bool = True,
+    critic_base_url: str | None = None,
+    critic_model: str | None = None,
+    lmstudio_client: Any | None = None,
 ) -> dict[str, Any]:
     """
     Pure-Local 4-Stage Layered Artist + Vision Critic Self-Refinement Simulator.
-    Runs 100% on local LM Studio without hijacking the mouse; produces a masterwork
-    `strokes` program ready to paint live into MS Paint via `draw_strokes`.
+    Supports both single-model VLM mode (Gemma 4 12B) and Dual-Model Pro mode
+    (Qwen3-Coder-30B Artist at ~415 MB RAM + Gemma 4 12B Vision Critic) with
+    persistent PaintSkillLibrary learning.
     """
     run_id = f"paint_{uuid.uuid4().hex[:8]}"
     out_root = output_dir or (Path("data/sim_reports/paint_sim") / run_id)
     out_root.mkdir(parents=True, exist_ok=True)
+    paint_lib = PaintSkillLibrary()
+    refs = paint_lib.retrieve_relevant(subject, top_k=1)
+    ref_hint = ""
+    if refs:
+        rf = refs[0]
+        ref_hint = (
+            f"\nLEARNED MASTERED REFERENCE ({rf['subject']}, Score {rf['score']}/100):\n"
+            f"Strengths: {rf.get('strengths')}\n"
+            f"Example geometry patterns: {json.dumps(rf.get('sample_strokes', [])[:8])[:1200]}\n"
+        )
 
     t_start = time.perf_counter()
     all_strokes: list[dict[str, Any]] = []
     panels: list[tuple[str, Image.Image]] = []
     rounds_log: list[dict[str, Any]] = []
+
+    c_url = critic_base_url or base_url
+    c_model = critic_model or model
+    dual_swap = (lmstudio_client is not None) and (c_model != model)
+
+    async def _use_artist() -> tuple[str, str]:
+        if dual_swap:
+            return await lmstudio_client.ensure_chat_model(model, context_length=8192)
+        return base_url, model
+
+    async def _use_critic() -> tuple[str, str]:
+        if dual_swap:
+            return await lmstudio_client.ensure_chat_model(c_model, context_length=8192)
+        return c_url, c_model
 
     async def _notify(msg: str) -> None:
         if status_callback:
@@ -254,29 +373,32 @@ async def run_local_masterwork_simulation(
             except Exception:
                 pass
 
+    a_url, a_model = await _use_artist()
+
     # ------------------------------------------------------------------
-    # STAGE 1: Composition, Sky/Backdrop & Atmosphere
+    # STAGE 1: Composition, Sky/Backdrop & Full Ground Coverage (0..100%)
     # ------------------------------------------------------------------
     await _notify(f"Stage 1/4: Painting backdrop & atmosphere for '{subject[:48]}'...")
     s1_sys = (
         "You are a master digital illustrator painting STAGE 1 (Backdrop, Atmosphere & Ground) in MS Paint.\n"
-        "Do NOT paint the main hero subject yet — paint ONLY the rich atmospheric backdrop (sky gradient, "
-        "sun/moon glow, distant layered hills/mountains/cityscape, soft clouds, and ground/road/water surface "
-        "with subtle horizon perspective).\n"
-        f"{_PRIMITIVE_GUIDE}\n"
-        'Return ONLY valid JSON: {"palette_note": "...", "strokes": [ ... 8 to 14 strokes ... ]}'
+        "CRITICAL: Cover 100% of the canvas (y=0..100, x=0..100) — NEVER leave raw white background gaps at the bottom!\n"
+        "Paint ONLY the atmospheric backdrop: rich sky `gradient_rect` (y=0..62), subtle glowing sun/moon `glow` (r<=15), "
+        "layered distant mountain/mesa/horizon silhouettes (`polygon`, `no_outline: true`), soft dusk clouds, AND a full "
+        "ground/highway/lake surface (`gradient_rect` y=62..100 with road edge/perspective markings or water reflections).\n"
+        f"{_PRIMITIVE_GUIDE}{ref_hint}\n"
+        'Return ONLY valid JSON: {"palette_note": "...", "horizon_y": 62, "strokes": [ ... 10 to 16 strokes ... ]}'
     )
     s1_res = await _local_vlm_json(
-        base_url=base_url,
-        model=model,
+        base_url=a_url,
+        model=a_model,
         system_prompt=s1_sys,
         user_text=(
             f"SUBJECT TO PAINT: {subject}\n"
-            "Generate Stage 1 backdrop strokes (8-14 painterly strokes) filling the entire canvas (x=0..100, y=0..100) "
-            "with dramatic lighting, depth, and clean open space in the foreground/midground for the hero subject."
+            "Generate Stage 1 backdrop strokes (10-16 painterly strokes) covering y=0..100 completely "
+            "with dramatic sunset/twilight lighting, crisp horizon at y≈60..64, and a clean dark foreground surface y=62..100."
         ),
-        temperature=0.35,
-        max_tokens=2200,
+        temperature=0.32,
+        max_tokens=2400,
     )
     s1_strokes = [s for s in (s1_res.get("strokes") or []) if isinstance(s, dict)]
     all_strokes.extend(s1_strokes)
@@ -289,32 +411,32 @@ async def run_local_masterwork_simulation(
     # ------------------------------------------------------------------
     await _notify("Stage 2/4: Painting hero subject silhouette & layered forms...")
     s2_sys = (
-        "You are a master digital illustrator painting STAGE 2 (Hero Subject Forms & Proportions) on top of the "
-        "attached Stage 1 backdrop.\n"
-        "Commit to ONE crisp, unmistakable camera angle (e.g., clean SIDE PROFILE facing right for vehicles/animals, "
-        "or classic layered foreground/midground/background depth for landscapes — NEVER mix front and side views!).\n"
-        "Paint the main subject large, crisp, and accurately proportioned (occupying ~55-68% of canvas width, "
-        "grounded naturally with a soft translucent cast shadow underneath!).\n"
-        "For vehicles: sculpted lower body, clear sloped cabin greenhouse + tinted side windows, distinct dark charcoal "
-        "rubber tires + metallic silver rims + inner hubcaps, headlights on the FRONT right, taillights on the REAR left.\n"
-        "For landscapes: jagged snow-capped mountain peaks with lit/shadowed facets, dark foreground pine silhouettes "
-        "with tiered branches (NOT plain flat triangles!), and soft mirrored reflections on the water.\n"
-        "Use smooth `bezier` / `rounded_rect` / `polygon(smooth=true)` / `circle` / `ellipse` shapes.\n"
+        "You are a master digital illustrator painting STAGE 2 (Hero Subject Forms & Proportions).\n"
+        "Commit to ONE unmistakable camera angle (for vehicles: clean SIDE PROFILE facing RIGHT!).\n"
+        "For cars/vehicles — USE AUTHENTIC AUTOMOTIVE PROPORTIONS (NOT a flat cigar or rectangle!):\n"
+        "- Soft dark cast shadow ellipse under car at y=80..85 (`opacity: 0.45`, `no_outline: true`)\n"
+        "- Sculpted lower body (`bezier` closed=true, x=18..82, y=54..73) with curved front nose, rear deck, and raised fender arches\n"
+        "- Distinct tall cabin greenhouse/roofline (`bezier` closed=true, x=32..68, y=38..56) with raked windshield on right and fastback rear pillar on left!\n"
+        "- Dark blue-tinted side windows (`polygon`/`bezier`, x=36..64, y=42..54) separated by a crisp B-pillar post!\n"
+        "- Front & rear chrome bumpers (`rounded_rect`), recessed dark wheel wells, and TWO perfectly round dark charcoal rubber tires (`circle`, r=10.5 at cx=31,cy=73 and cx=69,cy=73), each with bright silver alloy rim (`r=6.5`), dark inner barrel (`r=4.8`), and chrome center hubcap (`r=2.0`)!\n"
+        "- Distinct headlight housing on RIGHT front nose (x≈81, y≈60) and ruby taillight on LEFT rear (x≈19, y≈60).\n"
         f"{_PRIMITIVE_GUIDE}\n"
-        'Return ONLY valid JSON: {"form_plan": "...", "strokes": [ ... 16 to 26 strokes ... ]}'
+        'Return ONLY valid JSON: {"form_plan": "...", "strokes": [ ... 18 to 28 strokes ... ]}'
     )
+    s1_summary = json.dumps(s1_strokes[:6])[:900]
     s2_res = await _local_vlm_json(
-        base_url=base_url,
-        model=model,
+        base_url=a_url,
+        model=a_model,
         system_prompt=s2_sys,
         user_text=(
             f"SUBJECT TO PAINT: {subject}\n"
-            "Look at the attached Stage 1 backdrop. Paint ONLY Stage 2 hero subject forms (14-24 clean layered strokes) "
-            "placed naturally in the scene with strong recognizable silhouette and accurate proportions."
+            f"STAGE 1 BACKDROP SUMMARY: horizon_y={s1_res.get('horizon_y', 62)}, palette={s1_res.get('palette_note', '')}, sample={s1_summary}\n"
+            "Paint ONLY Stage 2 hero subject forms (18-28 precise layered strokes) grounded cleanly on the road/surface "
+            "with strong 3-box/fastback silhouette, distinct roofline + windows, and crisp wheels."
         ),
-        image=img_s1,
-        temperature=0.28,
-        max_tokens=3000,
+        image=img_s1 if artist_is_vision else None,
+        temperature=0.22,
+        max_tokens=3400,
     )
     s2_strokes = [s for s in (s2_res.get("strokes") or []) if isinstance(s, dict)]
     all_strokes.extend(s2_strokes)
@@ -327,29 +449,31 @@ async def run_local_masterwork_simulation(
     # ------------------------------------------------------------------
     await _notify("Stage 3/4: Adding lighting, shadows, reflections & fine details...")
     s3_sys = (
-        "You are a master digital illustrator painting STAGE 3 (Shading, Reflections, Glow & Fine Details) "
-        "on top of the attached Stage 2 painting.\n"
-        "Elevate this from flat vector art into a rich, luminous illustration by adding:\n"
-        "- Translucent dark shadow bands (`opacity: 0.25..0.45`, `no_outline: true`) on lower/underside surfaces for 3D volume\n"
-        "- Glossy specular highlight ribbons (`shading_band` / `bezier`, `opacity: 0.28..0.60`, `#fff7ee` / `#ffffff`) on upper edges & glass\n"
-        "- Multi-layer light `glow` halos ONLY on actual light emitters (headlights r<=5, sun/moon r<=14, lamps — NEVER put white glow blobs on tires/wheels!)\n"
-        "- Crisp fine craft details (`brush_size: 2..3.5`): wheel spokes & lug hubs, chrome trim, panel seams, grille slats, ripples, foliage accents.\n"
-        "DO NOT cover up or redraw the whole subject — ONLY add shading, reflections, glow, and crisp detail strokes!\n"
+        "You are a master digital illustrator painting STAGE 3 (Shading, Reflections, Glow & Fine Details).\n"
+        "Elevate Stage 2 into a luminous, gallery-grade illustration by adding:\n"
+        "- Deep lower-body contour shadow (`shading_band`, `#3a040a`, `opacity: 0.38`, `no_outline: true`) along the lower door rocker panel\n"
+        "- Crisp glossy sunset specular highlight ribbons (`shading_band` / `bezier`, `#ffe8d6` / `#ffffff`, `opacity: 0.42..0.65`) along the upper fender shoulder, hood crest, and roofline!\n"
+        "- Diagonal sky-reflection glints across the side windows (`polygon`/`line`, `#ffd4a3`, `opacity: 0.35`, `no_outline: true`)\n"
+        "- 5 to 6 crisp radial chrome wheel spokes (`line`, `#e8eef5`, `brush_size: 2.2`) inside BOTH rims + lug nut center dot!\n"
+        "- Door shut-lines, chrome door handle, side mirror, subtle racing stripe or chrome side spear, and a tight forward-casting headlight beam cone (`polygon` `#fff0a8` `opacity: 0.20`, `no_outline: true`) + compact headlight `glow` (`r=4.5` ONLY on headlight, NEVER on wheels!) + soft red taillight `glow` (`r=3.5`).\n"
+        "DO NOT redraw or cover up the car body or wheels — ONLY add shading, speculars, spokes, trim, and light!\n"
         f"{_PRIMITIVE_GUIDE}\n"
-        'Return ONLY valid JSON: {"lighting_plan": "...", "strokes": [ ... 14 to 24 strokes ... ]}'
+        'Return ONLY valid JSON: {"lighting_plan": "...", "strokes": [ ... 16 to 26 strokes ... ]}'
     )
+    s2_coords = json.dumps(s2_strokes)[:2800]
     s3_res = await _local_vlm_json(
-        base_url=base_url,
-        model=model,
+        base_url=a_url,
+        model=a_model,
         system_prompt=s3_sys,
         user_text=(
             f"SUBJECT TO PAINT: {subject}\n"
-            "Inspect the attached Stage 2 canvas carefully. Add 14-24 shading, highlight, reflection, glow, "
-            "and fine-detail strokes aligned precisely to the subject already on screen."
+            f"STAGE 2 HERO STROKES ALREADY ON CANVAS:\n{s2_coords}\n\n"
+            "Add 16-26 shading, specular reflection, wheel spoke, chrome trim, and volumetric headlight/taillight strokes "
+            "aligned EXACTLY to the Stage 2 coordinates above."
         ),
-        image=img_s2,
-        temperature=0.28,
-        max_tokens=3000,
+        image=img_s2 if artist_is_vision else None,
+        temperature=0.22,
+        max_tokens=3200,
     )
     s3_strokes = [s for s in (s3_res.get("strokes") or []) if isinstance(s, dict)]
     all_strokes.extend(s3_strokes)
@@ -359,8 +483,9 @@ async def run_local_masterwork_simulation(
 
     # Initial Vision Critic grading
     await _notify("Stage 4/4: Local Vision Critic grading Stage 3 painting...")
+    cr_url, cr_model = await _use_critic()
     best_critique = await critique_painting_local(
-        base_url=base_url, model=model, subject=subject, image=best_img
+        base_url=cr_url, model=cr_model, subject=subject, image=best_img
     )
     best_score = int(best_critique["total_score"])
     panels.append((f"Stage 3: Detailed — Critic {best_score}/100", best_img))
@@ -379,11 +504,11 @@ async def run_local_masterwork_simulation(
     # STAGE 4: Closed-Loop Vision-Critic Iterative Refinement Rounds
     # ------------------------------------------------------------------
     refine_sys = (
-        "You are a master digital painter performing a targeted VISION-CRITIC POLISH PASS on the attached canvas.\n"
+        "You are a master digital painter performing a targeted VISION-CRITIC POLISH PASS.\n"
         "You are given the exact visual flaws and concrete fixes from the Art Director.\n"
-        "Add ONLY 8 to 16 surgical corrective/polish strokes (shading, highlights, cleaner curves, missing details, "
-        "better reflections, stronger contrast, or clean cover-up patches) that directly resolve the listed flaws.\n"
-        "NEVER cover the whole canvas or duplicate already-correct parts.\n"
+        "Add ONLY 8 to 16 surgical corrective/polish strokes (shading, highlights, spokes, cleaner window glints, "
+        "trim, road reflections, or stronger tonal contrast) that directly resolve the listed flaws.\n"
+        "NEVER cover the car with big solid boxes or duplicate already-correct wheels/bodies.\n"
         f"{_PRIMITIVE_GUIDE}\n"
         'Return ONLY valid JSON: {"fixes_applied": "...", "strokes": [ ... 8 to 16 strokes ... ]}'
     )
@@ -395,9 +520,10 @@ async def run_local_masterwork_simulation(
         flaws_txt = "\n".join(f"- {f}" for f in (best_critique.get("top_flaws") or []))
         fixes_txt = "\n".join(f"- {f}" for f in (best_critique.get("concrete_fixes") or []))
         try:
+            a_url, a_model = await _use_artist()
             ref_res = await _local_vlm_json(
-                base_url=base_url,
-                model=model,
+                base_url=a_url,
+                model=a_model,
                 system_prompt=refine_sys,
                 user_text=(
                     f"SUBJECT: {subject}\n"
@@ -407,10 +533,11 @@ async def run_local_masterwork_simulation(
                     f"Detail={best_critique['detail_craft']})\n\n"
                     f"TOP FLAWS TO FIX:\n{flaws_txt}\n\n"
                     f"CONCRETE FIXES:\n{fixes_txt}\n\n"
-                    "Inspect the attached image and output 8-16 surgical polish strokes that fix these flaws."
+                    f"HERO COORDINATE SUMMARY:\n{json.dumps(s2_strokes[:14])[:1800]}\n\n"
+                    "Output 8-16 surgical polish strokes that fix these flaws cleanly."
                 ),
-                image=best_img,
-                temperature=0.25,
+                image=best_img if artist_is_vision else None,
+                temperature=0.22,
                 max_tokens=2400,
             )
             delta_strokes = [s for s in (ref_res.get("strokes") or []) if isinstance(s, dict)]
@@ -421,8 +548,9 @@ async def run_local_masterwork_simulation(
             cand_img, cand_meta = render_strokes_offscreen(cand_strokes, width=width, height=height)
             cand_img.save(out_root / f"round{rnd}_candidate.png")
 
+            cr_url, cr_model = await _use_critic()
             cand_critique = await critique_painting_local(
-                base_url=base_url, model=model, subject=subject, image=cand_img
+                base_url=cr_url, model=cr_model, subject=subject, image=cand_img
             )
             cand_score = int(cand_critique["total_score"])
             accepted = cand_score > best_score
@@ -447,15 +575,24 @@ async def run_local_masterwork_simulation(
                 best_score = cand_score
                 panels.append((f"Polish R{rnd}: KEPT — Critic {best_score}/100", best_img))
             else:
-                panels.append((f"Polish R{rnd}: Reverted ({cand_score} < {best_score})", cand_img))
+                panels.append((f"Polish R{rnd}: Reverted ({cand_score} <= {best_score})", cand_img))
         except Exception as exc:
             rounds_log.append({"round": rnd, "error": str(exc), "accepted": False})
 
-    # Save final winning artifacts
+    # Save final winning artifacts + persist to PaintSkillLibrary if strong
     final_png = out_root / "final_masterwork.png"
     best_img.save(final_png)
     prog_jpg = out_root / "progression.jpg"
     _save_progression_sheet(panels[-4:] if len(panels) > 4 else panels, prog_jpg)
+    if best_score >= 65:
+        paint_lib.save_masterwork(
+            skill_id=run_id,
+            subject=subject,
+            score=best_score,
+            strokes=best_strokes,
+            critique=best_critique,
+            image_path=str(final_png.resolve()),
+        )
     strokes_json = out_root / "masterwork_strokes.json"
     strokes_json.write_text(
         json.dumps(

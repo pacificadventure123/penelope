@@ -894,17 +894,18 @@ def execute_desktop_action(
             h_px = max_y - min_y
             if h_px < 4:
                 return
-            # Choose thick brush proportional to shape height (fast + solid coverage)
-            fill_brush = max(10.0, min(42.0, h_px * 0.28))
-            step_y = max(6, int(fill_brush * 0.62))
+            # Choose crisp brush proportional to shape height with tight edge inset
+            # so curved polygons, hills, and cast shadows never bulge out with rounded pill-ends
+            fill_brush = max(8.0, min(22.0, h_px * 0.22))
+            step_y = max(5, int(fill_brush * 0.62))
             _ensure_tool("brush")
             _set_brush(fill_brush)
             _select_color(fcolor)
 
             # Horizontal scanline intersections
             n = len(poly_pts)
-            y = min_y + max(2, int(fill_brush * 0.35))
-            end_y = max_y - max(2, int(fill_brush * 0.35))
+            y = min_y + max(2, int(fill_brush * 0.45))
+            end_y = max_y - max(2, int(fill_brush * 0.45))
             if y > end_y:
                 y = (min_y + max_y) // 2
                 end_y = y
@@ -921,7 +922,8 @@ def execute_desktop_action(
                         xs.append(x1 + t * (x2 - x1))
                 xs.sort()
                 for k in range(0, len(xs) - 1, 2):
-                    inset = min(fill_brush * 0.32, (xs[k + 1] - xs[k]) * 0.25)
+                    span = xs[k + 1] - xs[k]
+                    inset = min(fill_brush * 0.48, span * 0.32)
                     lx = int(round(xs[k] + inset))
                     rx = int(round(xs[k + 1] - inset))
                     if rx - lx >= 2:
