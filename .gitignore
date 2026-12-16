@@ -1,5 +1,6 @@
 # Local data, SQLite DB, Google OAuth credentials/tokens, Tor binary, logs, uploads, screenshots
 data/
+tools/sd_cpp/
 *.db
 *.db-wal
 *.db-shm

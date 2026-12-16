@@ -61,3 +61,29 @@ def test_uia_element_resolution_and_sensitivity_guard() -> None:
     sens_del, reason = is_sensitive_action({"action": "click", "element_id": 2}, del_el, "Explorer")
     assert sens_del is True
     assert "delete" in reason.lower()
+
+
+def test_sd_refiner_command_builder(tmp_path) -> None:
+    from backend.operator.sd_refiner import build_sd_img2img_cmd
+
+    cmd = build_sd_img2img_cmd(
+        sd_cli=tmp_path / "sd-cli.exe",
+        model_path=tmp_path / "DreamShaperXL_Turbo_v2_1.safetensors",
+        init_img_path=tmp_path / "init.png",
+        out_img_path=tmp_path / "out.png",
+        prompt="sunset crimson fastback coupe on desert highway",
+        width=1200,
+        height=600,
+        steps=7,
+        cfg_scale=2.0,
+        strength=0.48,
+        seed=77,
+        vae_tiling=True,
+        vae_on_cpu=True,
+    )
+    assert cmd[0].endswith("sd-cli.exe")
+    assert "-W" in cmd and cmd[cmd.index("-W") + 1] == "1152"
+    assert "-H" in cmd and cmd[cmd.index("-H") + 1] == "576"
+    assert "--strength" in cmd and cmd[cmd.index("--strength") + 1] == "0.48"
+    assert "--vae-tiling" in cmd
+    assert "--backend" in cmd and cmd[cmd.index("--backend") + 1] == "vae=cpu"

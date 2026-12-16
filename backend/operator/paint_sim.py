@@ -725,6 +725,10 @@ async def run_local_dsl_masterwork(
     width: int = 1200,
     height: int = 600,
     out_dir: Path | None = None,
+    refine_with_local_sd: bool = False,
+    sd_strength: float = 0.48,
+    sd_steps: int = 7,
+    sd_seed: int = 42,
 ) -> dict[str, Any]:
     """
     100% pure-local gallery-grade painting loop using the sandboxed `PenelopePainter` Python DSL
@@ -804,6 +808,49 @@ async def run_local_dsl_masterwork(
         except Exception:
             continue
 
+    sd_meta: dict[str, Any] | None = None
+    if refine_with_local_sd:
+        from backend.operator.sd_refiner import is_local_sd_available, refine_painting_img2img
+
+        if is_local_sd_available():
+            sd_prompt = (
+                f"museum gallery masterwork oil and digital painting, {subject}, "
+                "rich atmospheric volumetric lighting, luminous reflections, crisp architectural and surface craft, "
+                "painterly brushwork, cinematic depth"
+            )
+            try:
+                sd_img, sd_meta = await refine_painting_img2img(
+                    best_img,
+                    sd_prompt,
+                    strength=sd_strength,
+                    steps=sd_steps,
+                    seed=sd_seed,
+                    free_vram_first=True,
+                )
+                sd_img.save(out_root / "sd_refined_candidate.png")
+                # Reload local critic safely after sd-cli exits and releases VRAM
+                try:
+                    from backend.llm.lmstudio import LMStudioClient
+
+                    c_url, c_model = await LMStudioClient().ensure_chat_model(
+                        c_model, context_length=8192
+                    )
+                except Exception:
+                    pass
+                sd_crit = await critique_painting_local(
+                    base_url=c_url, model=c_model, subject=subject, image=sd_img
+                )
+                sd_meta["score"] = int(sd_crit["total_score"])
+                if int(sd_crit["total_score"]) > best_score:
+                    best_img = sd_img
+                    best_critique = sd_crit
+                    best_score = int(sd_crit["total_score"])
+                    sd_meta["accepted"] = True
+                else:
+                    sd_meta["accepted"] = False
+            except Exception as exc:
+                sd_meta = {"error": str(exc), "accepted": False}
+
     final_png = out_root / "final_masterwork.png"
     best_img.save(final_png)
     (out_root / "masterwork.py").write_text(best_code, encoding="utf-8")
@@ -825,6 +872,7 @@ async def run_local_dsl_masterwork(
         "best_critique": best_critique,
         "stroke_count": len(best_strokes),
         "meta": best_meta,
+        "sd_refinement": sd_meta,
         "final_image": str(final_png.resolve()),
         "code": best_code,
         "strokes": best_strokes,
