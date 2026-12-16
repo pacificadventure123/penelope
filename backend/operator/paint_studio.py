@@ -69,13 +69,13 @@ _PORTRAIT_KEYWORDS = {
 }
 
 _STYLE_MEDIUMS: dict[str, str] = {
-    "oil": "museum-grade classical oil painting with rich tactile brushwork and volumetric lighting",
-    "portrait": "museum-grade Rembrandt and Sargent classical oil portrait painting",
-    "photo": "ultra-detailed cinematic photograph, natural 85mm lens optics, lifelike textures and lighting",
-    "watercolor": "luminous fine-art watercolor painting on textured cold-press paper, soft pigment washes and crisp ink details",
-    "charcoal": "expressive atelier charcoal and chalk study on warm toned paper, masterful cross-hatching and chiaroscuro",
-    "concept": "epic gallery-grade digital concept art painting, dramatic cinematic lighting and rich atmospheric depth",
-    "anime": "high-craft hand-painted studio anime illustration, expressive lighting and crisp linework",
+    "oil": "full-bleed edge-to-edge fine-art classical oil painting on canvas, rich tactile brushwork and volumetric lighting",
+    "portrait": "full-bleed edge-to-edge Rembrandt and Sargent classical oil portrait painting",
+    "photo": "full-bleed ultra-detailed cinematic photograph, natural 85mm lens optics, lifelike textures and lighting",
+    "watercolor": "full-bleed luminous fine-art watercolor artwork, soft pigment washes and crisp ink details",
+    "charcoal": "full-bleed expressive atelier charcoal and chalk study on toned paper, masterful cross-hatching and chiaroscuro",
+    "concept": "full-bleed epic digital concept art illustration, dramatic cinematic lighting and rich atmospheric depth",
+    "anime": "full-bleed high-craft hand-painted studio anime illustration, expressive lighting and crisp linework",
 }
 
 _ASPECT_DIMS: dict[str, dict[str, tuple[int, int]]] = {
@@ -201,10 +201,16 @@ def build_studio_prompt(
             medium=medium,
         )
     subj_clean = " ".join(str(subject).strip().split())
+    subj_clean = re.sub(
+        r"^(?:a\s+|an\s+)?(?:golden[- ]hour\s+)?(?:oil\s+|watercolor\s+|digital\s+|acrylic\s+|charcoal\s+)?(?:painting|picture|artwork|image|drawing)\s+of\s+",
+        "",
+        subj_clean,
+        flags=re.IGNORECASE,
+    ).strip()
     return (
         f"{medium}, {subj_clean}, "
         "rich atmospheric depth, dramatic volumetric lighting, coherent reflections and shadows, "
-        "crisp fine craft, museum gallery masterpiece"
+        "crisp fine craft, borderless full-canvas composition, masterpiece"
     )
 
 
