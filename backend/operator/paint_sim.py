@@ -18,29 +18,34 @@ from backend.operator.painter import expand_painterly_strokes, render_strokes_of
 _PRIMITIVE_GUIDE = """
 COORDINATE SYSTEM (`canvas100`):
 - x: 0 (left) to 100 (right), y: 0 (top) to 100 (bottom), center = (50, 50).
-- ASPECT RATIO NOTE: Canvas is 2:1 widescreen (1200x600). Circles stay truly round using `r` in % of HEIGHT, so a circle of radius `r` spans `cx ± r/2` in X and `cy ± r` in Y! Keep spoke lines strictly inside `dx = ±(rim_r * 0.48)`, `dy = ±(rim_r * 0.95)`, and keep headlights compact (`r = 2.2..3.0`, NEVER `r >= 6`).
-- Use 24-bit hex colors (`"#RRGGBB"`) or rich names (`"crimson"`, `"navy"`, `"sunset orange"`, `"sky blue"`, `"charcoal"`, `"chrome"`, `"warm white"`, `"amber"`, `"forest green"`, `"asphalt"`).
-- Every stroke supports `opacity` (0.05..1.0) and `brush_size` (2..36). Set `"no_outline": true` for seamless fills/gradients/shadows/highlights!
+- ASPECT RATIO NOTE: Canvas is 2:1 widescreen (1200x600). Circles stay truly round using `r` in % of HEIGHT (so a circle of radius `r` spans `cx ± r/2` in X and `cy ± r` in Y).
+- Use 24-bit hex colors (`"#RRGGBB"`). Every stroke supports `opacity` (0.05..1.0), `softness` (0.0 crisp .. 0.70 soft airbrush mist/shadow/glow), `brush_size` (1.5..24), `no_outline: true`, AND `fill_gradient: ["#top_hex", "#mid_hex", "#bottom_hex"]` for smooth 3D shaded volume on ANY closed shape!
 
-AVAILABLE PAINTERLY PRIMITIVES:
-1. Smooth vertical gradient wash:
-   {"type": "gradient_rect", "x": 0, "y": 0, "w": 100, "h": 60, "color_top": "#161b40", "color_mid": "#9b2c5c", "color_bottom": "#ff884b", "bands": 12, "opacity": 1.0}
-2. Smooth organic curve or closed filled contour (Catmull-Rom / cubic Bezier):
-   {"type": "bezier", "points": [[20,58], [32,46], [52,40], [72,46], [82,58]], "closed": true, "fill_color": "#c91c26", "color_name": "#2a0608", "brush_size": 3.5, "opacity": 1.0}
+PAINTERLY PRIMITIVES (use ONLY primitives that fit the requested subject!):
+1. Silky continuous vertical gradient wash:
+   {"type": "gradient_rect", "x": 0, "y": 0, "w": 100, "h": 62, "color_top": "#HEX1", "color_mid": "#HEX2", "color_bottom": "#HEX3"}
+2. Shaded organic curve or closed contour (`bezier`):
+   {"type": "bezier", "points": [[x0,y0], [x1,y1], [x2,y2], ...], "closed": true, "fill_gradient": ["#LIT", "#MID", "#DARK"], "no_outline": true}
 3. Rounded rectangle:
-   {"type": "rounded_rect", "x": 22, "y": 54, "w": 56, "h": 18, "radius": 4, "fill_color": "#d62229", "color_name": "#240608", "brush_size": 3.5}
-4. True round circle / tilted ellipse / arc:
-   {"type": "circle", "cx": 33, "cy": 72, "r": 10, "fill_color": "#1e2126", "color_name": "#0a0b0d", "brush_size": 3}
-   {"type": "ellipse", "cx": 50, "cy": 79, "rx": 34, "ry": 4.5, "fill_color": "#0b0d14", "no_outline": true, "opacity": 0.38}
-   {"type": "arc", "cx": 33, "cy": 72, "r": 7.5, "start_deg": 200, "end_deg": 340, "color_name": "#eef4ff", "brush_size": 2.5, "opacity": 0.7}
-5. Soft multi-layer light glow (headlights, sun, lamps, reflections):
-   {"type": "glow", "cx": 82, "cy": 60, "r": 9, "color_name": "#ffdf73", "core_color": "#ffffff", "opacity": 0.45, "layers": 4}
-6. Translucent shading / highlight / atmospheric band:
-   {"type": "shading_band", "points": [[28,55], [46,52], [68,53], [77,56]], "brush_size": 7, "color_name": "#fff5eb", "opacity": 0.32}
-7. Crisp line (spokes, panel lines, horizon, lane stripes, rigging):
-   {"type": "line", "x1": 20, "y1": 86, "x2": 32, "y2": 86, "color_name": "#ffd166", "brush_size": 3, "opacity": 0.9}
-8. Polygon (optional `"smooth": true`):
-   {"type": "polygon", "points": [[0,62], [18,44], [38,54], [60,38], [82,52], [100,45], [100,66], [0,66]], "fill_color": "#2b2147", "no_outline": true, "opacity": 0.9}
+   {"type": "rounded_rect", "x": X, "y": Y, "w": W, "h": H, "radius": R, "fill_gradient": ["#TOP", "#BOT"], "no_outline": true}
+4. Circle / tilted ellipse / arc:
+   {"type": "circle", "cx": CX, "cy": CY, "r": R, "fill_gradient": ["#LIT", "#DARK"], "no_outline": true}
+   {"type": "ellipse", "cx": CX, "cy": CY, "rx": RX, "ry": RY, "fill_color": "#HEX", "no_outline": true, "opacity": 0.45, "softness": 0.45}
+   {"type": "arc", "cx": CX, "cy": CY, "r": R, "start_deg": 200, "end_deg": 340, "color_name": "#HEX", "brush_size": 2.5}
+5. Soft volumetric light halo (`glow` — use ONLY on true light sources like sun, moon, lamps, headlights, fire):
+   {"type": "glow", "cx": CX, "cy": CY, "r": R, "color_name": "#HEX", "core_color": "#ffffff", "opacity": 0.45, "layers": 6}
+6. Open translucent airbrush ribbon (`shading_band` — NEVER closes into a blob; ideal for rim highlights, mist, clouds, reflections):
+   {"type": "shading_band", "points": [[x0,y0], [x1,y1], [x2,y2]], "brush_size": 4.0, "color_name": "#HEX", "opacity": 0.42, "softness": 0.25}
+7. Crisp detail line:
+   {"type": "line", "x1": X1, "y1": Y1, "x2": X2, "y2": Y2, "color_name": "#HEX", "brush_size": 2.5, "opacity": 0.9}
+8. Polygon (supports `fill_gradient`, `"smooth": true`, `softness`):
+   {"type": "polygon", "points": [[x0,y0], [x1,y1], [x2,y2], ...], "fill_gradient": ["#TOP", "#BOT"], "no_outline": true}
+9. Specialized helpers (ONLY when relevant to the subject!):
+   - `spoked_wheel` (ONLY for cars/vehicles!): {"type": "spoked_wheel", "cx": CX, "cy": CY, "r": 10.5, "spokes": 6, "tire_color": "#1c1f24", "rim_color": "#dce3ec", "caliper_color": "#c81d25"}
+   - `pine_tree` (ONLY for landscapes/forests!): {"type": "pine_tree", "x": X, "y": Y, "h": H, "w": W, "fill_color": "#0d261d", "highlight_color": "#265942"}
+   - `cloud_cluster` (soft volumetric clouds): {"type": "cloud_cluster", "cx": CX, "cy": CY, "w": W, "h": H, "color_top": "#HEX1", "color_bottom": "#HEX2", "opacity": 0.65}
+   - `starfield` (night/twilight sky stars): {"type": "starfield", "count": 45, "y_max": 48, "color_name": "#fff7e6", "seed": 7}
+   - `water_ripples` (ONLY on lakes/oceans/rivers!): {"type": "water_ripples", "cx": CX, "y_top": Y0, "y_bottom": Y1, "w_top": W0, "w_bottom": W1, "count": 18, "color_name": "#HEX", "opacity": 0.65}
 """
 
 
@@ -67,14 +72,51 @@ def _extract_json(raw: str) -> dict[str, Any]:
             if isinstance(obj, dict):
                 return obj
         except json.JSONDecodeError:
-            # Repair trailing comma or truncated array cleanly if possible
             repaired = re.sub(r",\s*([}\]])", r"\1", snippet)
+            repaired = re.sub(r"(:\s*)0+([1-9]\d*)(?=\s*[,}\]])", r"\1\2", repaired)
             try:
                 obj = json.loads(repaired)
                 if isinstance(obj, dict):
                     return obj
             except json.JSONDecodeError:
                 pass
+    # Rescue truncated `"strokes": [ {...}, {...}, ...` arrays cleanly
+    m_arr = re.search(r'"strokes"\s*:\s*\[', cleaned)
+    if m_arr:
+        tail = cleaned[m_arr.end() :]
+        rescued: list[dict[str, Any]] = []
+        depth = 0
+        in_str = False
+        esc = False
+        obj_start = -1
+        for i, ch in enumerate(tail):
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                if depth == 0:
+                    obj_start = i
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0 and obj_start != -1:
+                    chunk = re.sub(r",\s*([}\]])", r"\1", tail[obj_start : i + 1])
+                    try:
+                        parsed = json.loads(chunk)
+                        if isinstance(parsed, dict):
+                            rescued.append(parsed)
+                    except json.JSONDecodeError:
+                        pass
+                    obj_start = -1
+        if rescued:
+            return {"strokes": rescued, "_rescued_truncated": True}
     raise ValueError(f"Could not parse JSON from local model: {raw[:260]}")
 
 
@@ -180,11 +222,15 @@ async def critique_painting_local(
 ) -> dict[str, Any]:
     """Strict 100% local Vision Critic evaluating a simulated MS Paint canvas."""
     sys_prompt = (
-        "You are an exacting fine-art and illustration critic evaluating a digital MS Paint artwork.\n"
-        "Be honest and strict: simple flat clip-art scores 40-58, decent shaded illustration scores 65-78, "
-        "gallery-grade masterwork with rich lighting, accurate anatomy/proportions, depth, and fine details scores 85-96.\n"
+        "You are an exacting fine-art and illustration critic evaluating a digital painting created in Penelope Paint.\n"
+        "First carefully observe the actual rendered image (lighting, 3D volume, reflections, atmosphere, detail, and craft), "
+        "then score honestly and strictly on 5 dimensions (0..20 each):\n"
+        "- Simple flat clip-art scores 40-58\n"
+        "- Decent shaded illustration scores 65-78\n"
+        "- Gallery-grade masterwork with rich volumetric lighting, strong depth/reflections, accurate proportions, and fine craft scores 85-96.\n"
         "Return ONLY valid JSON:\n"
         "{\n"
+        '  "visual_observation": "2 concise sentences describing the actual lighting, 3D volume, reflections, and craft visible in the image",\n'
         '  "composition": 0-20,\n'
         '  "form_proportions": 0-20,\n'
         '  "shading_depth": 0-20,\n'
@@ -192,8 +238,8 @@ async def critique_painting_local(
         '  "detail_craft": 0-20,\n'
         '  "total_score": 0-100,\n'
         '  "strengths": ["..."],\n'
-        '  "top_flaws": ["specific visual flaw 1", "specific visual flaw 2", "specific visual flaw 3"],\n'
-        '  "concrete_fixes": ["exact stroke/shading/detail fix 1 with approximate canvas100 region", "fix 2", "fix 3"]\n'
+        '  "top_flaws": ["specific visual flaw 1", "specific visual flaw 2"],\n'
+        '  "concrete_fixes": ["exact stroke/shading/detail fix 1 with approximate canvas100 region", "fix 2"]\n'
         "}"
     )
     user_text = (
@@ -207,8 +253,9 @@ async def critique_painting_local(
         system_prompt=sys_prompt,
         user_text=user_text,
         image=image,
-        temperature=0.1,
-        max_tokens=700,
+        temperature=0.15,
+        max_tokens=2800,
+        allow_thinking=True,
     )
     subs = [
         int(max(0, min(20, float(res.get(k, 10)))))
@@ -407,21 +454,25 @@ async def run_local_masterwork_simulation(
     panels.append((f"Stage 1: Backdrop ({len(s1_strokes)} strokes)", img_s1))
 
     # ------------------------------------------------------------------
-    # STAGE 2: Hero Subject Silhouette, Anatomy & Core Forms
+    # STAGE 2: Hero Subject Silhouette, Anatomy & Core Forms (with 3D fill_gradient!)
     # ------------------------------------------------------------------
-    await _notify("Stage 2/4: Painting hero subject silhouette & layered forms...")
+    await _notify("Stage 2/4: Painting hero subject silhouette & 3D shaded forms...")
     s2_sys = (
-        "You are a master digital illustrator painting STAGE 2 (Hero Subject Forms & Proportions).\n"
-        "Commit to ONE unmistakable camera angle (for vehicles: clean SIDE PROFILE facing RIGHT!).\n"
-        "For cars/vehicles — USE AUTHENTIC AUTOMOTIVE PROPORTIONS (NOT a flat cigar or rectangle!):\n"
-        "- Soft dark cast shadow ellipse under car at y=80..85 (`opacity: 0.45`, `no_outline: true`)\n"
-        "- Sculpted lower body (`bezier` closed=true, x=18..82, y=54..73) with curved front nose, rear deck, and raised fender arches\n"
-        "- Distinct tall cabin greenhouse/roofline (`bezier` closed=true, x=32..68, y=38..56) with raked windshield on right and fastback rear pillar on left!\n"
-        "- Dark blue-tinted side windows (`polygon`/`bezier`, x=36..64, y=42..54) separated by a crisp B-pillar post!\n"
-        "- Front & rear chrome bumpers (`rounded_rect`), recessed dark wheel wells, and TWO perfectly round dark charcoal rubber tires (`circle`, r=10.5 at cx=31,cy=73 and cx=69,cy=73), each with bright silver alloy rim (`r=6.5`), dark inner barrel (`r=4.8`), and chrome center hubcap (`r=2.0`)!\n"
-        "- Distinct headlight housing on RIGHT front nose (x≈81, y≈60) and ruby taillight on LEFT rear (x≈19, y≈60).\n"
+        "You are a master digital illustrator painting STAGE 2 (Hero Subject Forms, 3D Shaded Volume & Proportions).\n"
+        "Use `fill_gradient` (`[lit_top, midtone, shadowed_bottom]`) on EVERY major 3D surface (car body, mountains, "
+        "lighthouse tower, rocket hull, torii pillars, foliage) so forms look sculpted and dimensional — NEVER flat clip-art!\n"
+        "Use `softness: 0.35..0.55` on cast shadows and atmospheric reflections.\n"
+        "Subject craft rules:\n"
+        "- For CARS/VEHICLES: clean SIDE PROFILE facing right; soft blurred cast shadow under car (`softness: 0.45`); "
+        "sculpted lower body `bezier` with 3-stop `fill_gradient` (bright top shoulder -> rich midtone -> dark rocker); "
+        "distinct sloped cabin roofline + tinted dark-blue `fill_gradient` side windows split by a crisp B-pillar; "
+        "TWO `spoked_wheel` primitives (NEVER hand-draw crooked spokes!) with `r=10..11`; compact headlight lens (`r=2.2`, NOT `r=5`!) on right nose + ruby taillight (`r=2.0`) on left.\n"
+        "- For LANDSCAPES: jagged multi-facet mountains (separate sunlit warm polygon + shadowed cool-indigo polygon on each peak!), "
+        "snow caps, layered `pine_tree` clusters at varying scales/depths, and soft mirrored reflections + `water_ripples` in the lake!\n"
+        "- For ARCHITECTURE/ROCKETS/SCENES: crisp structural perspective, shaded cylindrical `fill_gradient` towers/hulls, "
+        "dramatic foreground silhouette framing, and grounded shadows/reflections.\n"
         f"{_PRIMITIVE_GUIDE}\n"
-        'Return ONLY valid JSON: {"form_plan": "...", "strokes": [ ... 18 to 28 strokes ... ]}'
+        'Return ONLY valid JSON: {"form_plan": "...", "strokes": [ ... 18 to 30 strokes ... ]}'
     )
     s1_summary = json.dumps(s1_strokes[:6])[:900]
     s2_res = await _local_vlm_json(
@@ -449,14 +500,13 @@ async def run_local_masterwork_simulation(
     # ------------------------------------------------------------------
     await _notify("Stage 3/4: Adding lighting, shadows, reflections & fine details...")
     s3_sys = (
-        "You are a master digital illustrator painting STAGE 3 (Shading, Reflections, Glow & Fine Details).\n"
-        "Elevate Stage 2 into a luminous, gallery-grade illustration by adding:\n"
-        "- Deep lower-body contour shadow (`shading_band`, `#3a040a`, `opacity: 0.38`, `no_outline: true`) along the lower door rocker panel\n"
-        "- Crisp glossy sunset specular highlight ribbons (`shading_band` / `bezier`, `#ffe8d6` / `#ffffff`, `opacity: 0.42..0.65`) along the upper fender shoulder, hood crest, and roofline!\n"
-        "- Diagonal sky-reflection glints across the side windows (`polygon`/`line`, `#ffd4a3`, `opacity: 0.35`, `no_outline: true`)\n"
-        "- 5 to 6 crisp radial chrome wheel spokes (`line`, `#e8eef5`, `brush_size: 2.2`) inside BOTH rims + lug nut center dot!\n"
-        "- Door shut-lines, chrome door handle, side mirror, subtle racing stripe or chrome side spear, and a tight forward-casting headlight beam cone (`polygon` `#fff0a8` `opacity: 0.20`, `no_outline: true`) + compact headlight `glow` (`r=4.5` ONLY on headlight, NEVER on wheels!) + soft red taillight `glow` (`r=3.5`).\n"
-        "DO NOT redraw or cover up the car body or wheels — ONLY add shading, speculars, spokes, trim, and light!\n"
+        "You are a master digital illustrator painting STAGE 3 (Volumetric Lighting, Specular Reflections, Atmosphere & Fine Details).\n"
+        "Elevate Stage 2 into a luminous, gallery-grade masterwork by adding:\n"
+        "- Sleek open `shading_band` specular highlight ribbons (`brush_size: 3..5`, `#fff3e0`, `opacity: 0.35..0.55`, `softness: 0.22`) tracing upper contours — NEVER giant closed white domes!\n"
+        "- Soft ambient occlusion & ground reflection shadows (`ellipse`/`polygon`, `softness: 0.45`, `opacity: 0.25..0.45`, `no_outline: true`)\n"
+        "- Volumetric light cones & compact `glow` halos ONLY on true light sources (headlight `r=4.5` + forward light beam polygon `opacity: 0.18, softness: 0.45`; lighthouse searchlight beam; rocket exhaust plume; glowing lanterns; water sparkles)\n"
+        "- Crisp fine craft details (`brush_size: 1.8..3.0`): chrome side trim, door handles, window specular slashes, distant birds/stars, mist layers (`softness: 0.65`, `opacity: 0.18`), foreground silhouettes.\n"
+        "DO NOT cover up or redraw Stage 2's main silhouette — ONLY enhance lighting, depth, reflections, and craft details!\n"
         f"{_PRIMITIVE_GUIDE}\n"
         'Return ONLY valid JSON: {"lighting_plan": "...", "strokes": [ ... 16 to 26 strokes ... ]}'
     )
@@ -629,4 +679,154 @@ async def run_local_masterwork_simulation(
         "progression_image": str(prog_jpg.resolve()),
         "strokes_file": str(strokes_json.resolve()),
         "strokes": best_strokes,
+    }
+
+
+def _strip_painter_dsl_code(raw: str) -> str:
+    txt = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+    m = re.search(r"```(?:python|py)?\s*(.*?)```", txt, flags=re.S | re.I)
+    if m:
+        txt = m.group(1).strip()
+    cleaned: list[str] = []
+    started = False
+    for ln in txt.splitlines():
+        s = ln.strip()
+        if re.match(r"^(import|from)\s+", s):
+            continue
+        if not started:
+            if not s:
+                continue
+            if s.startswith(("#", "p.", "for ", "while ", "if ", "def ")) or re.match(r"^[a-zA-Z_][a-zA-Z0-9_]*\s*=", s):
+                started = True
+            else:
+                continue
+        cleaned.append(ln)
+    code = "\n".join(cleaned).strip()
+    lines = code.splitlines()
+    while lines:
+        cand = "\n".join(lines).strip()
+        try:
+            compile(cand, "<penelope_painter>", "exec")
+            return cand
+        except SyntaxError:
+            lines.pop()
+    return code
+
+
+async def run_local_dsl_masterwork(
+    *,
+    subject: str,
+    base_url: str,
+    artist_model: str,
+    critic_model: str | None = None,
+    critic_base_url: str | None = None,
+    polish_rounds: int = 2,
+    target_score: int = 86,
+    width: int = 1200,
+    height: int = 600,
+    out_dir: Path | None = None,
+) -> dict[str, Any]:
+    """
+    100% pure-local gallery-grade painting loop using the sandboxed `PenelopePainter` Python DSL
+    + 3D heightfield/Fresnel/clearcoat/Milky-Way shaders (`painter_shaders.py`) + strict local
+    Vision Critic refinement, saving verified winners into `PaintSkillLibrary`.
+    """
+    from backend.operator.painter import execute_painter_script
+
+    t_start = time.perf_counter()
+    run_id = f"dsl_{int(time.time())}"
+    out_root = out_dir or (Path("data/sim_reports/paint_sim") / run_id)
+    out_root.mkdir(parents=True, exist_ok=True)
+    paint_lib = PaintSkillLibrary()
+
+    dsl_sys = (
+        "You are a world-class digital illustrator who paints gallery-grade masterworks using Python and the "
+        "`PenelopePainter` object `p` (already provided in scope — DO NOT import anything!).\n"
+        "Canvas coordinates: x=0..100 (left->right), y=0..100 (top->bottom), 2:1 widescreen.\n"
+        "Always start with `p.sky_gradient(top, mid, bottom, y_start=0, y_end=horizon+2)` and ground/water covering "
+        "`horizon..100` (ZERO white gaps). Paint strictly back-to-front.\n"
+        "Available methods on `p`: sky_gradient, ground_gradient, stars, sun, sunbeams, crescent_moon, cloud, "
+        "mist_band, mountain (profile='alpine'|'volcano'), rocky_cliff, tapered_tower, cottage, ringed_planet, "
+        "fastback_body, desert_highway, rocket_ship, lattice_tower, launchpad_deck, torii_gate, light_beam, "
+        "smoke_plume, sparks, pine_forest_bank, pine_tree, foliage_cluster, ocean_surf, distant_ship, birds, "
+        "foreground_cove, wooden_pier, stone_lantern, floating_lanterns, reflect_region, water_ripples, "
+        "polygon, triangle, bezier, rect, rounded_rect, circle, ellipse, arc, line, ribbon, glow.\n"
+        "Return ONLY concise executable Python code (35-65 lines, NO prose, NO imports)."
+    )
+
+    async def _gen_code(user_prompt: str, temp: float = 0.22) -> str:
+        url = assert_loopback_url(base_url) + "/chat/completions"
+        payload = {
+            "model": artist_model,
+            "messages": [{"role": "system", "content": dsl_sys}, {"role": "user", "content": user_prompt}],
+            "temperature": temp,
+            "max_tokens": 3600,
+            "stream": False,
+            "reasoning_effort": "none",
+        }
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=10.0)) as client:
+            resp = await client.post(url, json=payload)
+            if resp.status_code == 400:
+                payload.pop("reasoning_effort", None)
+                resp = await client.post(url, json=payload)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Local DSL artist HTTP {resp.status_code}: {resp.text[:260]}")
+            data = resp.json()
+            return _strip_painter_dsl_code(str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""))
+
+    best_code = await _gen_code(f"SUBJECT TO PAINT:\n{subject}\n\nWrite a clean 35-65 line PenelopePainter script.")
+    best_strokes = execute_painter_script(best_code)
+    best_img, best_meta = render_strokes_offscreen(best_strokes, width=width, height=height)
+    c_url = critic_base_url or base_url
+    c_model = critic_model or artist_model
+    best_critique = await critique_painting_local(base_url=c_url, model=c_model, subject=subject, image=best_img)
+    best_score = int(best_critique["total_score"])
+
+    for rnd in range(1, max(0, int(polish_rounds)) + 1):
+        if best_score >= target_score:
+            break
+        flaws = "\n".join(f"- {f}" for f in (best_critique.get("top_flaws") or []))
+        fixes = "\n".join(f"- {f}" for f in (best_critique.get("concrete_fixes") or []))
+        try:
+            cand_code = await _gen_code(
+                f"SUBJECT: {subject}\nSCORE: {best_score}/100\nFLAWS:\n{flaws}\nFIXES:\n{fixes}\n"
+                f"PREVIOUS CODE:\n```python\n{best_code}\n```\nUpgrade the script cleanly. Return ONLY Python code.",
+                temp=0.18,
+            )
+            cand_strokes = execute_painter_script(cand_code)
+            cand_img, cand_meta = render_strokes_offscreen(cand_strokes, width=width, height=height)
+            cand_crit = await critique_painting_local(base_url=c_url, model=c_model, subject=subject, image=cand_img)
+            if int(cand_crit["total_score"]) > best_score:
+                best_code, best_strokes, best_img, best_meta, best_critique = (
+                    cand_code, cand_strokes, cand_img, cand_meta, cand_crit
+                )
+                best_score = int(cand_crit["total_score"])
+        except Exception:
+            continue
+
+    final_png = out_root / "final_masterwork.png"
+    best_img.save(final_png)
+    (out_root / "masterwork.py").write_text(best_code, encoding="utf-8")
+    if best_score >= 70:
+        paint_lib.save_masterwork(
+            skill_id=run_id,
+            subject=subject,
+            score=best_score,
+            strokes=best_strokes,
+            critique=best_critique,
+            image_path=str(final_png.resolve()),
+        )
+        (paint_lib.root / f"{run_id}.py").write_text(best_code, encoding="utf-8")
+    return {
+        "ok": True,
+        "run_id": run_id,
+        "subject": subject,
+        "best_score": best_score,
+        "best_critique": best_critique,
+        "stroke_count": len(best_strokes),
+        "meta": best_meta,
+        "final_image": str(final_png.resolve()),
+        "code": best_code,
+        "strokes": best_strokes,
+        "elapsed_s": round(time.perf_counter() - t_start, 1),
     }

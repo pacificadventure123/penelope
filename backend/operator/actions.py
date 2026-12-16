@@ -961,10 +961,10 @@ def execute_desktop_action(
             ]
             _painter_fill_polygon(ring_pts, fcolor)
 
-        expanded_strokes = expand_painterly_strokes(strokes)
+        expanded_strokes = expand_painterly_strokes(strokes, for_live_paint=True)
         drawn = 0
         filled = 0
-        for stroke in expanded_strokes[:220]:
+        for stroke in expanded_strokes[:240]:
             if should_cancel and should_cancel():
                 break
             if not isinstance(stroke, dict):
@@ -973,7 +973,8 @@ def execute_desktop_action(
             stype = str(stroke.get("type") or "polyline").lower()
             color_el_id = stroke.get("color_element_id")
             color_name = str(stroke.get("color_name") or stroke.get("color") or "").strip()
-            fill_color = str(stroke.get("fill_color") or "").strip()
+            raw_fg = stroke.get("fill_gradient")
+            fill_color = str(stroke.get("fill_color") or (raw_fg[len(raw_fg) // 2] if isinstance(raw_fg, list) and raw_fg else "") or "").strip()
             no_outline = bool(stroke.get("no_outline", False))
             stroke_opacity = max(0.05, min(1.0, float(stroke.get("opacity", 1.0))))
             outline_brush = float(stroke.get("brush_size") or default_brush)
