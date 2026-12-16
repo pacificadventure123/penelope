@@ -206,6 +206,9 @@ def _discover_paint_ui() -> dict[str, Any]:
             if not win.Exists(0.6, 0):
                 return info
             info["found"] = True
+            wr = win.BoundingRectangle
+            if wr and wr.width() > 200 and wr.height() > 200:
+                info["window_rect"] = (int(wr.left), int(wr.top), int(wr.right), int(wr.bottom))
             try:
                 win.SetFocus()
             except Exception:
@@ -290,49 +293,35 @@ def _set_paint_opacity(opacity_0_1: float) -> bool:
 def _set_paint_custom_hex(hex_color: str, paint_ui: dict[str, Any]) -> bool:
     """
     Sets any 24-bit #RRGGBB color in Windows 11 MS Paint via the Edit colours
-    dialog's HexTextBox AutomationId.
+    modal using direct window-centered geometry (zero slow UIA modal traversal!).
     """
     edit_btn = (paint_ui.get("tools") or {}).get("edit_colors")
-    if not edit_btn:
+    wr = paint_ui.get("window_rect")
+    if not edit_btn or not wr:
         return False
     clean_hex = hex_color.lstrip("#").upper()
     if len(clean_hex) != 6:
         return False
-    try:
-        import uiautomation as auto  # type: ignore
-    except Exception:
-        return False
 
     try:
-        _win32_click(edit_btn[0], edit_btn[1], settle=0.06)
-        time.sleep(0.28)
-        with auto.UIAutomationInitializerInThread():
-            win = auto.WindowControl(searchDepth=1, SubName="Paint")
-            if not win.Exists(0.5, 0):
-                return False
-            dlg = win.WindowControl(Name="Edit colours")
-            if not dlg.Exists(0.4, 0):
-                dlg = win.WindowControl(Name="Edit colors")
-            if not dlg.Exists(0.5, 0):
-                return False
-            hex_box = dlg.EditControl(AutomationId="HexTextBox")
-            if not hex_box.Exists(0.5, 0):
-                pyautogui.press("escape")
-                return False
-            r = hex_box.BoundingRectangle
-            _win32_click((r.left + r.right) // 2, (r.top + r.bottom) // 2, settle=0.04)
-            pyautogui.hotkey("ctrl", "a")
-            time.sleep(0.03)
-            pyautogui.write(clean_hex, interval=0.01)
-            time.sleep(0.05)
-            ok_btn = dlg.ButtonControl(Name="OK")
-            if ok_btn.Exists(0.3, 0):
-                rb = ok_btn.BoundingRectangle
-                _win32_click((rb.left + rb.right) // 2, (rb.top + rb.bottom) // 2, settle=0.05)
-            else:
-                pyautogui.press("enter")
-            time.sleep(0.18)
-            return True
+        wl, wt, wri, wb = wr
+        wcx = (wl + wri) // 2
+        wcy = (wt + wb) // 2
+        # Windows 11 Paint Edit colours ContentDialog is fixed-size & centered in Paint window:
+        # Measured at 2048x864 window (center 1345,588): HexTextBox=(1493,302), OK=(1149,957)
+        hex_pos = (wcx + 148, wcy - 286)
+        ok_pos = (wcx - 196, wcy + 369)
+
+        _win32_click(edit_btn[0], edit_btn[1], settle=0.05)
+        time.sleep(0.24)
+        _win32_click(hex_pos[0], hex_pos[1], settle=0.03)
+        pyautogui.hotkey("ctrl", "a")
+        time.sleep(0.02)
+        pyautogui.write(clean_hex, interval=0.008)
+        time.sleep(0.05)
+        _win32_click(ok_pos[0], ok_pos[1], settle=0.05)
+        time.sleep(0.16)
+        return True
     except Exception:
         try:
             pyautogui.press("escape")
@@ -937,7 +926,7 @@ def execute_desktop_action(
                     rx = int(round(xs[k + 1] - inset))
                     if rx - lx >= 2:
                         seg = [(rx, y), (lx, y)] if flip else [(lx, y), (rx, y)]
-                        _win32_smooth_stroke(seg, step_px=14.0, step_delay=0.0012, should_cancel=should_cancel)
+                        _win32_smooth_stroke(seg, step_px=20.0, step_delay=0.0008, should_cancel=should_cancel)
                         flip = not flip
                 y += step_y
 
