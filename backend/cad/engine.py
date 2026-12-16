@@ -650,8 +650,9 @@ Available API:
 
 CRITICAL ENGINEERING RULES:
 1. Honor the user's exact requested dimensions in millimeters (mm) and expose 4-7 clean top-level numeric variables (e.g. `car_length = 160.0`, `car_width = 72.0`, `wing_height = 7.5`) so Penelope's live parametric sliders work immediately.
-2. FOR ALL VEHICLES (sports car, hypercar, supercar, cyberpunk car, concept car, cybertruck, SUV, F1/Le Mans racer, or hovercar):
+2. FOR MODERN WEDGE SPORTS CARS / HYPERCARS / CYBER SUVs / F1 / HOVERCARS ONLY (NOT vintage/classic 1920s-1970s cars like a 1934 Ford Model A or classic muscle car!):
    - `cad.sculpt_vehicle(...)` is a **100% COMPLETE, self-contained showroom assembly** — it ALREADY builds and registers the lofted fuselage, wheel arches, floor pan, 4 spoked alloy+rubber wheels (or hover pods), wrap-around tinted glass canopy, carbon splitter/skirts/multi-fin rear diffuser, swan-neck/GT/ducktail wing, dorsal fin, aero mirrors, chrome exhausts, and glowing LED headlights & taillights!
+   - NEVER use `cad.sculpt_vehicle(...)` for vintage/antique/classic pre-1980 cars (they have upright tall grilles, curved fenders, running boards, and flat roofs, NOT modern wedge canopies!), and NEVER pass `height > length * 0.36` into `cad.sculpt_vehicle(...)`!
    - NEVER call `cad.part(body, ...)`, `cad.add_axle_pair(...)`, `cad.add_spoiler(...)`, `cad.add_side_mirrors(...)`, `cad.loft_profile(...)`, or add a second `floor_pan` / `greenhouse` / `headlights` / `taillights` when using `cad.sculpt_vehicle(...)` — that creates duplicate floating parts!
    - Example complete hypercar script:
      ```python
@@ -697,9 +698,10 @@ _PRECISION_CAD_RE = re.compile(
     re.I,
 )
 _COMPLEX_SCULPT_OVERRIDE_RE = re.compile(
-    r"\b(roadster|tesla|car|truck|motorcycle|bike|aircraft|jet|turbofan|radial.*engine|v-twin|microscope|"
+    r"\b(roadster|tesla|car|coupe|sedan|ford|mustang|chevy|corvette|porsche|ferrari|hot\s+rod|model\s+a|model\s+t|"
+    r"vintage|classic|antique|truck|pickup|motorcycle|bike|aircraft|jet|turbofan|radial.*engine|v-twin|microscope|"
     r"telescope|espresso|microphone|desk\s+lamp|bench\s+vise|milling\s+machine|robotic\s+arm|bottle\s+jack|"
-    r"clockwork|air\s+compressor|cnc\s+router|drone|gimbal|dragon|helmet|guitar|camera|skull|statue|figurine)\b",
+    r"clockwork|air\s+compressor|cnc\s+router|drone|gimbal|dragon|helmet|guitar|camera|skull|statue|figurine|boat|ship)\b",
     re.I,
 )
 
@@ -1862,8 +1864,10 @@ class CADStudioEngine:
             "write pure, natural engineering & visual design prose so it works equally well for AI 3D Sculpting and OpenCASCADE B-Rep CAD.\n"
             "3. Output ONLY ONE clean paragraph (3 to 4 sentences, ~50-95 words). No markdown headers, no bullet lists, "
             "no code blocks, no preamble.\n"
-            "4. Use tabletop-scale millimeters (mm) exclusively — ALL overall dimensions MUST stay between 15 mm and 200 mm "
-            "resting cleanly on z=0 with Z-up orientation (X = length, Y = width, Z = height).\n"
+            "4. Use tabletop-scale millimeters (mm) exclusively with REALISTIC REAL-WORLD PROPORTIONS — ALL overall dimensions "
+            "MUST stay between 15 mm and 200 mm resting cleanly on z=0 with Z-up orientation (X = length, Y = width, Z = height). "
+            "For example, a classic 1930s coupe or sedan at 150 mm length is ~60 mm wide and ~56 mm tall (NEVER taller than it is wide!), "
+            "and NEVER invent unrequested spoilers, wings, or futuristic parts on classic/vintage objects.\n"
             "5. Include realistic materials matching the object (e.g., brushed aluminum, cast steel, painted body, brass, "
             "matte black rubber, clear glass, oak wood) and 3-5 lowercase parametric variable names.\n"
             f"6. {mode_rules}"
@@ -2157,16 +2161,18 @@ class CADStudioEngine:
             or design_mode == "2d_drawing"
             or bool(existing_code.strip())
         )
-        has_3d_ai_backend = bool(web_access_enabled or gen3d_custom_url.strip())
+        private_colab_3d = _gen3d.discover_private_colab_3d_url()
+        has_3d_ai_backend = bool(web_access_enabled or gen3d_custom_url.strip() or private_colab_3d)
         if em == "ai_3d" or (em == "auto" and has_3d_ai_backend and not is_precision_mech and self.lmstudio is not None):
             m_mm = re.search(r"\b(\d{2,3})\s*mm\b", clean_prompt, re.I)
             target_mm = float(m_mm.group(1)) if m_mm else 180.0
-            prov = "custom_local" if (gen3d_custom_url.strip() and not web_access_enabled) else gen3d_provider
+            eff_custom = gen3d_custom_url.strip() or private_colab_3d
+            prov = "custom_local" if (eff_custom and not web_access_enabled) else gen3d_provider
             try:
                 return await self.generate_from_open_source_3d(
                     provider_id=prov,
                     prompt=clean_prompt,
-                    custom_url=gen3d_custom_url,
+                    custom_url=eff_custom,
                     target_length_mm=target_mm,
                     with_texture=True,
                     web_access_enabled=web_access_enabled,

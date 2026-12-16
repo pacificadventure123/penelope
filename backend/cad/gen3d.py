@@ -14,15 +14,108 @@ scaled to exact mm dimensions, grounded on z=0, and converted to .STL / .GLB / .
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
+import json
 import os
+import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 from PIL import Image
 
 from backend.config import assert_loopback_url
+
+_COLAB_3D_CACHE: tuple[float, str] = (0.0, "")
+
+
+def discover_private_colab_3d_url(*, force: bool = False) -> str:
+    """
+    Auto-discovers the user's private Google Colab A100/GPU 3D server (`penelope-colab-3d`)
+    over encrypted Tailscale (`http://100.x.y.z:7860/health`) or local loopback (`127.0.0.1:7860`).
+    Zero external public internet calls — works even when Penelope is in 100% Offline mode!
+    """
+    global _COLAB_3D_CACHE
+    now = time.monotonic()
+    if not force and (now - _COLAB_3D_CACHE[0]) < 20.0:
+        return _COLAB_3D_CACHE[1]
+
+    candidates: list[str] = []
+    env_url = (os.environ.get("PENELOPE_COLAB_3D_URL") or "").strip().rstrip("/")
+    if env_url:
+        candidates.append(env_url)
+
+    try:
+        out = subprocess.check_output(
+            ["tailscale", "status", "--json"],
+            timeout=3,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        parsed = json.loads(out)
+        peers = (parsed.get("Peer") or {}).values()
+        colab_ips: list[str] = []
+        for p in peers:
+            h = str(p.get("HostName") or "").lower()
+            if "colab" in h and p.get("Online"):
+                ips = p.get("TailscaleIPs") or []
+                if ips:
+                    colab_ips.append(str(ips[0]))
+        for ip in colab_ips:
+            candidates.append(f"http://{ip}:7860")
+    except Exception:
+        pass
+
+    found = ""
+    for base in candidates:
+        try:
+            r = httpx.get(f"{base}/health", timeout=1.5)
+            if r.status_code == 200 and r.json().get("service") == "penelope-colab-3d":
+                found = base
+                break
+        except Exception:
+            continue
+
+    _COLAB_3D_CACHE = (now, found)
+    return found
+
+
+def _run_penelope_colab_3d_sync(
+    *,
+    base_url: str,
+    prompt: str,
+    image_bytes: bytes | None,
+    steps: int = 25,
+    octree_resolution: int = 256,
+) -> tuple[bytes, str, str, bytes | None]:
+    """Calls Penelope's private Colab A100 FastAPI 3D server (`/generate_3d`)."""
+    payload: dict[str, Any] = {
+        "prompt": prompt,
+        "image_b64": base64.b64encode(_normalize_image_to_png(image_bytes)).decode("ascii") if image_bytes else None,
+        "steps": int(steps),
+        "octree_resolution": int(octree_resolution),
+        "seed": int(time.time()) % 100000,
+    }
+    r = httpx.post(
+        f"{base_url.rstrip('/')}/generate_3d",
+        json=payload,
+        timeout=httpx.Timeout(360.0, connect=10.0),
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"Colab 3D server returned HTTP {r.status_code}: {r.text[:260]}")
+    data = r.json()
+    glb_b64 = data.get("glb_b64")
+    if not glb_b64:
+        raise RuntimeError("Colab 3D server returned no GLB payload.")
+    glb_bytes = base64.b64decode(glb_b64)
+    ref_b64 = data.get("ref_png_b64")
+    ref_png = base64.b64decode(ref_b64) if ref_b64 else image_bytes
+    label = str(data.get("engine") or f"Colab Private 3D ({base_url})")
+    return glb_bytes, ".glb", label, ref_png
 
 GEN3D_PROVIDERS: list[dict[str, Any]] = [
     {
@@ -356,25 +449,49 @@ async def generate_open_source_3d_mesh(
 
     prov = next((p for p in GEN3D_PROVIDERS if p["id"] == provider_id), GEN3D_PROVIDERS[0])
 
-    if prov["id"] == "custom_local":
-        url = custom_url.strip()
-        if not url:
-            raise ValueError(
-                "Enter your private local or Google Colab Gradio server URL (e.g. http://127.0.0.1:7860)."
-            )
+    # 1) Prefer user's private Google Colab A100 / GPU 3D Server over encrypted Tailscale (ZERO quotas, 100% private!)
+    explicit_url = custom_url.strip().rstrip("/")
+    private_colab_url = explicit_url if prov["id"] == "custom_local" and explicit_url else discover_private_colab_3d_url()
+    if prov["id"] in {"auto_studio", "custom_local"} and private_colab_url:
         if not web_access_enabled:
-            if not (url.startswith("http://127.0.0.1") or url.startswith("http://localhost") or url.startswith("http://100.")):
-                assert_loopback_url(url)
-        data, ext = await asyncio.to_thread(
-            _run_gradio_3d_sync,
-            target=url,
-            prompt=clean_prompt,
-            image_bytes=image_bytes,
-            image_filename=image_filename,
-            with_texture=with_texture,
-            hf_token=hf_token,
+            if not (
+                private_colab_url.startswith("http://127.0.0.1")
+                or private_colab_url.startswith("http://localhost")
+                or private_colab_url.startswith("http://100.")
+            ):
+                assert_loopback_url(private_colab_url)
+        # Check if it's Penelope's native FastAPI 3D server (/health -> penelope-colab-3d)
+        is_native_colab = False
+        try:
+            hr = httpx.get(f"{private_colab_url}/health", timeout=2.0)
+            is_native_colab = hr.status_code == 200 and hr.json().get("service") == "penelope-colab-3d"
+        except Exception:
+            is_native_colab = False
+
+        if is_native_colab:
+            return await asyncio.to_thread(
+                _run_penelope_colab_3d_sync,
+                base_url=private_colab_url,
+                prompt=clean_prompt,
+                image_bytes=image_bytes,
+            )
+        if prov["id"] == "custom_local":
+            data, ext = await asyncio.to_thread(
+                _run_gradio_3d_sync,
+                target=private_colab_url,
+                prompt=clean_prompt,
+                image_bytes=image_bytes,
+                image_filename=image_filename,
+                with_texture=with_texture,
+                hf_token=hf_token,
+            )
+            return data, ext, f"custom-3d ({private_colab_url})", image_bytes
+
+    if prov["id"] == "custom_local":
+        raise ValueError(
+            "No private Colab 3D server detected over Tailscale, and no custom URL was provided. "
+            "Start Cell 1 on your Colab A100 notebook or paste its URL (e.g. http://100.x.y.z:7860)."
         )
-        return data, ext, f"custom-3d ({url})", image_bytes
 
     if prov["requires_online"] and not web_access_enabled:
         raise ValueError(
