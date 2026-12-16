@@ -756,6 +756,61 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Universal Penelope Paint & Picture Studio
+  createPainting: (payload: {
+    prompt: string
+    style?: string
+    aspect?: string
+    mode?: 'turbo' | 'studio' | 'gallery'
+    lighting?: string
+    seed?: number
+    show_on_monitor2?: boolean
+    paint_speed?: number
+    instant?: boolean
+  }) =>
+    jsonFetch<{
+      filename: string
+      image_url: string
+      image_path: string
+      subject: string
+      category: string
+      style: string
+      aspect: string
+      width: number
+      height: number
+      elapsed_s: number
+      shown_on_monitor2: boolean
+    }>('/api/paint/create', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getPaintGallery: (limit = 16) =>
+    jsonFetch<{
+      items: Array<{
+        filename: string
+        image_url: string
+        subject: string
+        category: string
+        style: string
+        aspect: string
+        elapsed_s?: number
+        created_at?: number
+      }>
+    }>(`/api/paint/gallery?limit=${limit}`),
+
+  replayPaintingOnMonitor2: (filename: string, banner = '', speed?: number, instant?: boolean) =>
+    jsonFetch<{ ok: boolean; window_active: boolean }>('/api/paint/replay-monitor2', {
+      method: 'POST',
+      body: JSON.stringify({ filename, banner, speed, instant }),
+    }),
+
+  openPaintingInMsPaint: (filename: string) =>
+    jsonFetch<{ ok: boolean; file: string }>('/api/paint/open-mspaint', {
+      method: 'POST',
+      body: JSON.stringify({ filename }),
+    }),
 }
 
 export interface StreamCallbacks {

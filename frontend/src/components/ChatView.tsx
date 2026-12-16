@@ -10,12 +10,15 @@ import {
   Cpu,
   FileText,
   ImagePlus,
+  Monitor,
+  Palette,
   Send,
   Sparkles,
   Square,
   Wrench,
   X,
 } from 'lucide-react'
+import { api } from '../api'
 import type {
   Attachment,
   ChatMessage,
@@ -24,6 +27,7 @@ import type {
   ToolEvent,
 } from '../types'
 import { ApprovalCard, DiffText } from './DiffViewer'
+import { InlinePaintCanvas } from './InlinePaintCanvas'
 
 export interface StreamingDraft {
   statusText: string
@@ -174,8 +178,68 @@ export function ChatView({
   const [useTools, setUseTools] = useState(true)
   const [capturing, setCapturing] = useState(false)
 
+  // Inline Paint Studio drawer inside Chat
+  const [paintDrawerOpen, setPaintDrawerOpen] = useState(false)
+  const [paintStyle, setPaintStyle] = useState('auto')
+  const [paintAspect, setPaintAspect] = useState('auto')
+  const [paintSpeed, setPaintSpeed] = useState(1.0)
+  const [paintInstant, setPaintInstant] = useState(false)
+  const [galleryItems, setGalleryItems] = useState<
+    Array<{ filename: string; image_url: string; subject: string; style: string }>
+  >([])
+  const [playedIds] = useState(() => new Set<string>())
+
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    api
+      .getPaintSpeed()
+      .then((cfg) => {
+        setPaintSpeed(cfg.speed)
+        setPaintInstant(cfg.instant)
+      })
+      .catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    if (!paintDrawerOpen) return
+    api
+      .getPaintGallery(12)
+      .then((res) => setGalleryItems(res.items || []))
+      .catch(() => {})
+  }, [paintDrawerOpen, messages.length])
+
+  const handleChatPaintSpeed = (sp: number, inst = paintInstant) => {
+    setPaintSpeed(sp)
+    setPaintInstant(inst)
+    api.setPaintSpeed(sp, inst).catch(() => {})
+  }
+
+  const handleQuickPaintSubmit = () => {
+    const raw = input.trim()
+    if (!raw || isStreaming) return
+    const stylePrefix =
+      paintStyle === 'auto'
+        ? 'Paint a '
+        : paintStyle === 'photo'
+          ? 'Create a photorealistic picture of '
+          : paintStyle === 'portrait'
+            ? 'Paint a portrait of '
+            : `Paint a ${paintStyle} painting of `
+    const aspectNote = paintAspect === 'auto' ? '' : ` (${paintAspect})`
+    const finalText = /^(paint|draw|make|create|generate|show)\b/i.test(raw)
+      ? `${raw}${aspectNote}`
+      : `${stylePrefix}${raw}${aspectNote}`
+    onSend({
+      text: finalText,
+      attachments: [],
+      deepThink: false,
+      useRag: false,
+      useTools,
+    })
+    setInput('')
+  }
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -233,19 +297,19 @@ export function ChatView({
 
   const quickPrompts = [
     {
-      title: 'Deep Reasoning (GPT-OSS 20B)',
+      title: 'Paint a Rembrandt Portrait (Live)',
+      prompt: 'Paint me a Rembrandt oil portrait of an elderly sea captain with expressive blue eyes and silver beard',
+      deep: false,
+    },
+    {
+      title: 'Paint a Sunset Landscape (Live)',
+      prompt: 'Paint a golden-hour oil painting of a cozy alpine cabin beside a mirror-calm mountain lake',
+      deep: false,
+    },
+    {
+      title: 'Deep Reasoning (Local LLM)',
       prompt: 'Design a clean Python architecture for a local background file backup script with atomic writes.',
       deep: true,
-    },
-    {
-      title: 'Personal Memory',
-      prompt: 'Remember that my main PC runs Windows 11 with an AMD RX 7800 XT and I prefer Python with uv.',
-      deep: false,
-    },
-    {
-      title: 'Search Local Knowledge',
-      prompt: 'Search my indexed local knowledge base and summarize what documents are available.',
-      deep: false,
     },
     {
       title: 'Inspect My Screen (Gemma 4)',
@@ -302,7 +366,9 @@ export function ChatView({
             </div>
           )}
 
-          {messages.map((msg) => (
+          {messages.map((msg, msgIdx) => {
+            const isLatestMsg = msgIdx === messages.length - 1
+            return (
             <div
               key={msg.id}
               className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
@@ -347,7 +413,28 @@ export function ChatView({
 
                 {msg.role === 'assistant' ? (
                   <div className="penelope-prose">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      components={{
+                        img: ({ src, alt }) => {
+                          const s = String(src || '')
+                          if (s.startsWith('/api/paint/image/')) {
+                            const shouldAuto = isLatestMsg && !playedIds.has(msg.id)
+                            if (shouldAuto) playedIds.add(msg.id)
+                            return <InlinePaintCanvas src={s} alt={alt || 'Penelope Painting'} autoPlay={shouldAuto} />
+                          }
+                          return (
+                            <img
+                              src={s}
+                              alt={alt || ''}
+                              className="my-2 max-h-96 rounded-xl border border-white/10 object-contain"
+                            />
+                          )
+                        },
+                      }}
+                    >
+                      {msg.content}
+                    </ReactMarkdown>
                   </div>
                 ) : (
                   <div className="whitespace-pre-wrap text-sm leading-relaxed">{msg.content}</div>
@@ -366,7 +453,8 @@ export function ChatView({
                 )}
               </div>
             </div>
-          ))}
+            )
+          })}
 
           {/* Live Streaming Assistant Draft */}
           {draft && (
@@ -402,7 +490,26 @@ export function ChatView({
 
                 {draft.content && (
                   <div className="penelope-prose">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{draft.content}</ReactMarkdown>
+                    <ReactMarkdown
+                      remarkPlugins={[remarkGfm]}
+                      components={{
+                        img: ({ src, alt }) => {
+                          const s = String(src || '')
+                          if (s.startsWith('/api/paint/image/')) {
+                            return <InlinePaintCanvas src={s} alt={alt || 'Penelope Painting'} autoPlay />
+                          }
+                          return (
+                            <img
+                              src={s}
+                              alt={alt || ''}
+                              className="my-2 max-h-96 rounded-xl border border-white/10 object-contain"
+                            />
+                          )
+                        },
+                      }}
+                    >
+                      {draft.content}
+                    </ReactMarkdown>
                   </div>
                 )}
 
@@ -455,6 +562,116 @@ export function ChatView({
             </div>
           )}
 
+          {/* Inline Paint Studio Drawer (Speed Slider, Style, Aspect, Recent Gallery) */}
+          {paintDrawerOpen && (
+            <div className="mb-2.5 rounded-2xl border border-sky-400/25 bg-[#111728] p-3 text-xs shadow-lg">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-semibold text-sky-200">
+                  <Palette className="h-3.5 w-3.5 text-sky-400" />
+                  Penelope Paint &amp; Picture Studio (100% Local RX 7800 XT)
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => api.openLivePaintStudio().catch(() => {})}
+                    className="flex items-center gap-1 rounded-lg border border-emerald-400/30 bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-semibold text-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    <Monitor className="h-3 w-3" />
+                    Monitor 2 Studio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaintDrawerOpen(false)}
+                    className="text-slate-400 hover:text-slate-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                <select
+                  value={paintStyle}
+                  onChange={(e) => setPaintStyle(e.target.value)}
+                  className="rounded-lg border border-white/10 bg-[#0c101d] px-2 py-1 text-[11px] text-slate-200 outline-none"
+                >
+                  <option value="auto">Style: Auto</option>
+                  <option value="oil">Oil Painting</option>
+                  <option value="portrait">Rembrandt Portrait</option>
+                  <option value="photo">Photorealistic Picture</option>
+                  <option value="watercolor">Watercolor</option>
+                  <option value="charcoal">Charcoal Sketch</option>
+                  <option value="concept">Concept Art</option>
+                  <option value="anime">Anime Illustration</option>
+                </select>
+                <select
+                  value={paintAspect}
+                  onChange={(e) => setPaintAspect(e.target.value)}
+                  className="rounded-lg border border-white/10 bg-[#0c101d] px-2 py-1 text-[11px] text-slate-200 outline-none"
+                >
+                  <option value="auto">Aspect: Auto</option>
+                  <option value="portrait">Portrait (4:5)</option>
+                  <option value="landscape">Landscape (3:2)</option>
+                  <option value="widescreen">Widescreen (16:9)</option>
+                  <option value="square">Square (1:1)</option>
+                </select>
+                <div className="flex flex-1 min-w-[210px] items-center gap-2 rounded-lg border border-white/8 bg-[#0c101d] px-2.5 py-1">
+                  <span className="text-[10.5px] text-slate-400">Speed</span>
+                  <input
+                    type="range"
+                    min={0.2}
+                    max={10}
+                    step={0.1}
+                    value={paintSpeed}
+                    onChange={(e) => handleChatPaintSpeed(Number(e.target.value), false)}
+                    className="h-1 flex-1 cursor-pointer accent-sky-400"
+                  />
+                  <span className="font-mono text-[10.5px] text-sky-300">
+                    {paintInstant || paintSpeed >= 9.9 ? 'Instant' : `${paintSpeed.toFixed(1)}x`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!input.trim() || isStreaming}
+                  onClick={handleQuickPaintSubmit}
+                  className="flex items-center gap-1 rounded-lg bg-sky-500 px-3 py-1 text-[11px] font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-40"
+                >
+                  <Palette className="h-3 w-3" />
+                  Paint Prompt
+                </button>
+              </div>
+
+              {galleryItems.length > 0 && (
+                <div className="mt-2.5">
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Recent Paintings (click to watch brushstrokes on Monitor 2)
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {galleryItems.slice(0, 8).map((g) => (
+                      <button
+                        key={g.filename}
+                        type="button"
+                        onClick={() =>
+                          api
+                            .replayPaintingOnMonitor2(g.filename, g.subject, paintSpeed, paintInstant)
+                            .catch(() => {})
+                        }
+                        title={`Replay "${g.subject}" on Monitor 2`}
+                        className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-white/12 bg-black/40 transition hover:border-sky-400/60"
+                      >
+                        <img
+                          src={g.image_url}
+                          alt={g.subject}
+                          className="h-full w-full object-cover transition group-hover:scale-105"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="rounded-2xl border border-white/10 bg-[#141826] p-2.5 focus-within:border-indigo-400/45">
             <textarea
               rows={2}
@@ -467,7 +684,7 @@ export function ChatView({
                   submit()
                 }
               }}
-              placeholder="Ask Penelope anything... (paste screenshots with Ctrl+V)"
+              placeholder="Ask Penelope anything — or say 'Paint a sunset cabin...' to watch her paint live!"
               className="max-h-44 w-full resize-none bg-transparent px-1.5 py-1 text-sm text-slate-100 placeholder-slate-500 outline-none"
             />
 
@@ -501,6 +718,19 @@ export function ChatView({
                 >
                   <Camera className="h-3.5 w-3.5" />
                   <span>{capturing ? 'Capturing...' : 'Screen'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaintDrawerOpen((v) => !v)}
+                  title="Open Penelope Paint & Picture Studio (Human Speed Slider + Gallery)"
+                  className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                    paintDrawerOpen
+                      ? 'bg-sky-500/25 text-sky-200 ring-1 ring-sky-400/40'
+                      : 'text-slate-400 hover:bg-white/8 hover:text-sky-200'
+                  }`}
+                >
+                  <Palette className="h-3.5 w-3.5" />
+                  <span>Paint</span>
                 </button>
 
                 <span className="mx-1 h-4 w-px bg-white/10" />

@@ -153,3 +153,35 @@ def test_live_canvas_zero_clipboard_and_speed_config(tmp_path) -> None:
     assert res["ok"] is True
     assert res["state"]["speed"] == 1.0
     assert res["state"]["banner"] == "Unit Test Frame"
+
+
+def test_paint_studio_intent_detection_and_security() -> None:
+    from backend.operator.paint_studio import (
+        build_studio_prompt,
+        detect_paint_intent,
+        resolve_paint_image_file,
+    )
+
+    p1 = detect_paint_intent("Paint me a Rembrandt portrait of an elderly fisherman")
+    assert p1 is not None
+    assert p1["category"] == "portrait"
+    assert p1["aspect"] == "portrait"
+    assert "fisherman" in p1["subject"].lower()
+
+    p2 = detect_paint_intent("Create a realistic picture of a red sports car on a desert highway at sunset")
+    assert p2 is not None
+    assert p2["category"] == "artwork"
+    assert p2["style"] == "photo"
+    assert p2["aspect"] == "landscape"
+
+    # Must NOT trigger on non-painting questions or CAD/code requests
+    assert detect_paint_intent("How do you paint house walls?") is None
+    assert detect_paint_intent("Who painted the Mona Lisa?") is None
+    assert detect_paint_intent("Design a 3D print CAD model of a gear") is None
+
+    prompt = build_studio_prompt("snowy alpine cabin", category="artwork", style="watercolor")
+    assert "watercolor" in prompt.lower() and "snowy alpine cabin" in prompt.lower()
+
+    # Path traversal guard
+    assert resolve_paint_image_file("../secret.txt") is None
+    assert resolve_paint_image_file("..\\..\\Windows\\win.ini") is None

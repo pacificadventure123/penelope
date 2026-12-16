@@ -522,6 +522,67 @@ async def chat_stream(req: ChatStreamRequest) -> StreamingResponse:
         if explicit_mem:
             yield _sse("memory_saved", {"memory": explicit_mem})
 
+        # 0. Direct Pure-Local Paint & Picture Studio fast path (no LLM load overhead!)
+        if not has_images and req.message.strip():
+            from backend.operator.paint_studio import detect_paint_intent, paint_picture_local
+            from backend.operator.sd_refiner import is_local_sd_available
+
+            paint_req = detect_paint_intent(req.message)
+            if paint_req and is_local_sd_available():
+                yield _sse(
+                    "route",
+                    {
+                        "model_key": "DreamShaperXL-Turbo-Vulkan",
+                        "role": "painter",
+                        "reason": f"Pure-local RX 7800 XT Paint Studio ({paint_req['style']} · {paint_req['aspect']})",
+                    },
+                )
+                yield _sse(
+                    "status",
+                    {
+                        "message": f"Painting locally on RX 7800 XT ({paint_req['style']}, {paint_req['aspect']})..."
+                    },
+                )
+                try:
+                    painted = await paint_picture_local(
+                        paint_req["subject"],
+                        style=paint_req["style"],
+                        aspect=paint_req["aspect"],
+                        lighting=paint_req["lighting"],
+                        mode="studio",
+                        show_on_monitor2=True,
+                    )
+                    alt_label = paint_req["subject"].replace("]", "").replace("[", "")[:90]
+                    md = (
+                        f"![Penelope Paint: {alt_label}]({painted['image_url']})\n\n"
+                        f"Painted locally on your **RX 7800 XT (Vulkan)** in **{painted['elapsed_s']:.2f}s** "
+                        f"(`{painted['width']}×{painted['height']}`, `{painted['style']}`)."
+                    )
+                    saved_msg = db.add_message(
+                        req.conversation_id,
+                        "assistant",
+                        md,
+                        model_used="DreamShaperXL-Turbo-Vulkan",
+                    )
+                    if len(existing_messages) == 0 and conv["title"] == "New Chat":
+                        auto_title = f"Paint: {paint_req['subject'][:48]}"
+                        db.rename_conversation(req.conversation_id, auto_title)
+                        yield _sse("conversation_renamed", {"id": req.conversation_id, "title": auto_title})
+                    yield _sse("token", {"text": md})
+                    yield _sse("done", {"message": saved_msg})
+                    return
+                except Exception as exc:
+                    yield _sse("error", {"message": f"Local Paint Studio error: {exc}"})
+                    return
+
+        # Stop warm Vulkan SD server cleanly before loading any LM Studio LLM so VRAM never collides
+        try:
+            from backend.operator.sd_refiner import stop_local_sd_server
+
+            await stop_local_sd_server()
+        except Exception:
+            pass
+
         # 1. Decide which local model to use
         try:
             decision = await router.decide(
@@ -1931,6 +1992,99 @@ async def api_operator_paint_portrait(req: OperatorPaintPortraitRequest) -> dict
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+class PaintStudioCreateRequest(BaseModel):
+    prompt: str
+    style: str = "auto"  # auto | oil | portrait | photo | watercolor | charcoal | concept | anime
+    aspect: str = "auto"  # auto | portrait | landscape | widescreen | square
+    mode: str = "studio"  # turbo | studio | gallery
+    lighting: str = "auto"
+    seed: int | None = None
+    show_on_monitor2: bool = True
+    paint_speed: float | None = None
+    instant: bool | None = None
+
+
+class PaintStudioFileRequest(BaseModel):
+    filename: str
+    banner: str = ""
+    speed: float | None = None
+    instant: bool | None = None
+
+
+@app.post("/api/paint/create")
+async def api_paint_create(req: PaintStudioCreateRequest) -> dict[str, Any]:
+    """Create any painting or picture 100% locally on RX 7800 XT Vulkan and stream to Monitor 2."""
+    from backend.operator.paint_studio import paint_picture_local
+
+    if not req.prompt.strip():
+        raise HTTPException(status_code=400, detail="Please enter a painting or picture description.")
+    try:
+        return await paint_picture_local(
+            req.prompt.strip(),
+            style=req.style,
+            aspect=req.aspect,
+            mode=req.mode,
+            lighting=req.lighting,
+            seed=req.seed,
+            show_on_monitor2=req.show_on_monitor2,
+            paint_speed=req.paint_speed,
+            instant=req.instant,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/paint/gallery")
+async def api_paint_gallery(limit: int = 24) -> dict[str, Any]:
+    from backend.operator.paint_studio import list_paint_gallery
+
+    return {"items": list_paint_gallery(limit=limit)}
+
+
+@app.get("/api/paint/image/{filename}")
+async def api_paint_image(filename: str) -> FileResponse:
+    from backend.operator.paint_studio import resolve_paint_image_file
+
+    path = resolve_paint_image_file(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Painting image not found")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.post("/api/paint/replay-monitor2")
+async def api_paint_replay_monitor2(req: PaintStudioFileRequest) -> dict[str, Any]:
+    """Replay any saved painting on Monitor 2 Live Paint Studio (zero clipboard, zero focus steal)."""
+    from backend.operator.live_canvas import publish_live_paint_frame
+    from backend.operator.paint_studio import resolve_paint_image_file
+
+    path = resolve_paint_image_file(req.filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Painting image not found")
+    return await asyncio.to_thread(
+        publish_live_paint_frame,
+        path,
+        banner=req.banner or f"PENELOPE REPLAY | {path.name}",
+        speed=req.speed,
+        instant=req.instant,
+        ensure_window=True,
+    )
+
+
+@app.post("/api/paint/open-mspaint")
+async def api_paint_open_mspaint(req: PaintStudioFileRequest) -> dict[str, Any]:
+    """Open a saved painting file cleanly in Microsoft Paint via CLI path only (never touches clipboard)."""
+    from backend.operator.live_canvas import open_in_mspaint_safely
+    from backend.operator.paint_studio import resolve_paint_image_file
+
+    path = resolve_paint_image_file(req.filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Painting image not found")
+    ok = await asyncio.to_thread(open_in_mspaint_safely, path)
+    return {"ok": ok, "file": str(path.resolve())}
 
 
 @app.post("/api/operator/ui-tars/install")
